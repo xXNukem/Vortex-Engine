@@ -36,3 +36,7 @@ if(VORTEX_BUILD_RENDER_BENCHMARK)
     target_include_directories(vortex_render_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(vortex_render_profile PRIVATE VORTEX_RENDER_PROFILE)
 endif()
+
+add_executable(vortex_grid_traversal grid_traversal.cpp)
+target_link_libraries(vortex_grid_traversal PRIVATE Vortex::CPU)
+add_test(NAME vortex_grid_traversal COMMAND vortex_grid_traversal)

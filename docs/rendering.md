@@ -218,3 +218,20 @@ Applications needing finer control can use the individual APIs:
 `first_person::visitWallColumns()` exposes per-column `RayHit` and `ProjectedColumn` results via a visitor callback. `first_person::Timing` can collect duration samples for `Rays`, `Walls`, `Planes` and `Sprites`, using caller-supplied `now` and `sample` callbacks. The API does not choose a clock or units for you.
 
 **Source of truth:** [`tests/vortex/cpu_scene.cpp`](../tests/vortex/cpu_scene.cpp) exercises the full render path with a room perimeter, inner geometry, textured planes, sprite occlusion and the fisheye effect.
+
+### Ordered cell queries
+
+Construct a `vortex::GridRayTraversal` with square-cell grid bounds and a
+caller-supplied origin and direction. Each successful `next(interval)`
+returns an in-bounds cell with positive ray length. The half-open interval
+starts at `enter` and ends at `leave`, in units of the supplied direction.
+For an origin inside a cell, the first entry face mask is zero. At an
+exact corner both face bits are set and the next cell is diagonal. The
+final interval reports the exit face at the edge of the map.
+
+A consumer may test any number of surfaces with `intersectPreparedRay`,
+retain hits within the current interval, or stop requesting cells.
+`RenderWorkers::visitGridRays` uses the existing pool and synchronously
+visits independent cursors by input index. Keep input rays immutable
+and give each index its own result storage. Traversal state fits on the
+stack. See `first_person/raycast/grid_traversal.h` for numeric limits.
