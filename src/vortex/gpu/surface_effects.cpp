@@ -1,5 +1,6 @@
 #include "vortex/gpu/surface_effects.h"
 #include "paint_shaders.h"
+#include "vortex/gpu/diagnostics.h"
 #include "../render/first_person/decals/decal_masks.h"
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
@@ -343,6 +344,7 @@ bool SurfaceEffects::upload(SDL_GPUCommandBuffer* cmd) {
     auto memory=[&]{return size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+s.columns.capacity+s.maps.capacity+s.transferSize;};
     s.statistics={s.instances.size(),dirty,pal,verts+cols+maps,memory(),s.statistics.paintUpdateNS};
     if(!total) return true;
+    traceOperation("upload paint buffers",s.gpu);
     if(total>UINT32_MAX) return SDL_SetError("Effect upload too large");
     if(total>s.transferSize) {
         SDL_GPUTransferBufferCreateInfo ci{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,Uint32(total)};
@@ -392,6 +394,7 @@ void SurfaceEffects::draw(SDL_GPUCommandBuffer* cmd,SDL_GPURenderPass* pass) con
     SDL_PushGPUFragmentUniformData(cmd,0,&s.frame,sizeof(s.frame));
     SDL_GPUBuffer* stores[]{s.ink.handle,s.palette.handle,s.columns.handle,s.maps.handle};
     SDL_BindGPUFragmentStorageBuffers(pass,0,stores,4);
+    traceOperation("record paint batches",s.gpu);
     for(auto r:s.batches) {
         SDL_BindGPUGraphicsPipeline(pass,s.pipeline[r.legacy]);
         SDL_GPUBufferBinding bind{s.vertices.handle,Uint32(r.first*sizeof(Instance))};

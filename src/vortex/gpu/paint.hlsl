@@ -1,3 +1,15 @@
+// SDL D3D12 exposes storage as raw SRVs. HLSL loads use byte offsets.
+#if defined(__METAL_VERSION__) || defined(__spirv__)
+#define READ_COLUMNS(i) columns[(i)]
+#define READ_INK(i) ink[(i)]
+#define READ_PALETTE(i) palette[(i)]
+#define READ_MAPS(i) maps[(i)]
+#else
+#define READ_COLUMNS(i) asfloat(columns.Load4(uint(i) * 16u))
+#define READ_INK(i) ink.Load2(uint(i) * 8u)
+#define READ_PALETTE(i) palette.Load2(uint(i) * 8u)
+#define READ_MAPS(i) maps.Load2(uint(i) * 8u)
+#endif
 // Vertex inputs: clipped screen rectangle, world origin, U/V axes divided by
 // extents, normal, resident sample address, surface class and material ID.
 #ifdef __METAL_VERSION__
@@ -44,14 +56,30 @@ fragment float4 fs(V i [[stage_in]],constant Frame& f [[buffer(0)]],
     device const float4* columns [[buffer(3)]],device const uint2* maps [[buffer(4)]]) {
 #else
 #define REJECT discard
+#ifdef __spirv__
 StructuredBuffer<uint2> ink:register(t0,space2);
+#else
+ByteAddressBuffer ink:register(t0,space2);
+#endif
+#ifdef __spirv__
 StructuredBuffer<uint2> palette:register(t1,space2);
+#else
+ByteAddressBuffer palette:register(t1,space2);
+#endif
+#ifdef __spirv__
 StructuredBuffer<float4> columns:register(t2,space2);
+#else
+ByteAddressBuffer columns:register(t2,space2);
+#endif
+#ifdef __spirv__
 StructuredBuffer<uint2> maps:register(t3,space2);
+#else
+ByteAddressBuffer maps:register(t3,space2);
+#endif
 cbuffer ViewFS:register(b0,space3) {Frame ff;}
 float4 fs(V i):SV_Target { Frame f=ff;
 #endif
-    float4 col=columns[uint(i.pos.x)];
+    float4 col=READ_COLUMNS(uint(i.pos.x));
     float offset=i.pos.y-f.screen.y*.5;
     bool covered=i.pos.y>=col.y && i.pos.y<col.z;
     float3 delta;
@@ -82,21 +110,21 @@ float4 fs(V i):SV_Target { Frame f=ff;
     if(any(abs(cell-nearest)<.05f)) {
         uint index=uint(i.origin.w)*9;
         uint2 pixel=uint2(i.pos.xy);
-        uint2 z=wideAdd(wideAdd(wideMul(maps[index+6],pixel.x),wideMul(maps[index+7],pixel.y)),maps[index+8]);
+        uint2 z=wideAdd(wideAdd(wideMul(READ_MAPS(index+6),pixel.x),wideMul(READ_MAPS(index+7),pixel.y)),READ_MAPS(index+8));
         for(uint axis=0;axis<2;++axis) {
             if(abs(cell[axis]-nearest[axis])>=.05f) continue;
-            uint2 a=wideAdd(wideAdd(wideMul(maps[index+axis*3],pixel.x),wideMul(maps[index+axis*3+1],pixel.y)),maps[index+axis*3+2]);
+            uint2 a=wideAdd(wideAdd(wideMul(READ_MAPS(index+axis*3),pixel.x),wideMul(READ_MAPS(index+axis*3+1),pixel.y)),READ_MAPS(index+axis*3+2));
             int k=int(nearest[axis]);
             cellId[axis]=k-int(below(a,wideMul(z,uint(k))));
         }
     }
     if(any(cellId<0) || any(cellId>=int(n))) { REJECT; }
     uint2 xy=uint2(cellId);
-    uint2 t=ink[i.meta.x+xy.y*n+xy.x];
+    uint2 t=READ_INK(i.meta.x+xy.y*n+xy.x);
     uint coverage=t.y&255;
     uint material=n==32?t.x:i.meta.w;
     if(coverage==0 || material>=uint(f.screen.z)) { REJECT; }
-    uint2 m=palette[material];
+    uint2 m=READ_PALETTE(material);
     uint a=(coverage*(m.x>>24)+127)/255;
     if(a==0) { REJECT; }
     uint mixValue=n==32?48+min(t.y>>8,7u)*23:t.y>>8;

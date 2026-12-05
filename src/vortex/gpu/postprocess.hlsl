@@ -1,3 +1,9 @@
+// SDL D3D12 exposes storage as raw SRVs. HLSL loads use byte offsets.
+#if defined(__METAL_VERSION__) || defined(__spirv__)
+#define READ_BOUNDARIES(i) boundaries[(i)]
+#else
+#define READ_BOUNDARIES(i) boundaries.Load2(uint(i) * 8u)
+#endif
 // x*(width-1-x) is cx*cx-dx*dx. Evaluate the distance from the
 // nearest half-texel threshold, retaining the low coefficient and product bits.
 #ifdef __METAL_VERSION__
@@ -71,7 +77,11 @@ Texture2D scene:register(t0,space2);
 [[vk::combinedImageSampler]]
 #endif
 SamplerState pointSampler:register(s0,space2);
+#ifdef __spirv__
 StructuredBuffer<uint2> boundaries:register(t1,space2);
+#else
+ByteAddressBuffer boundaries:register(t1,space2);
+#endif
 cbuffer Params:register(b0,space3) {Frame f;}
 float4 fs(float4 pos:SV_Position):SV_Target {
 #endif
@@ -85,10 +95,10 @@ float4 fs(float4 pos:SV_Position):SV_Target {
         uint key=uint(pixel.y)*f.width+uint(pixel.x),lo=0,hi=f.count;
         while(lo<hi) {
             uint mid=lo+(hi-lo)/2;
-            if(boundaries[mid].x<key) lo=mid+1; else hi=mid;
+            if(READ_BOUNDARIES(mid).x<key) lo=mid+1; else hi=mid;
         }
-        if(lo<f.count && boundaries[lo].x==key) {
-            uint address=boundaries[lo].y;
+        if(lo<f.count && READ_BOUNDARIES(lo).x==key) {
+            uint address=READ_BOUNDARIES(lo).y;
             source=int2(address%f.width,address/f.width);
         }
     }

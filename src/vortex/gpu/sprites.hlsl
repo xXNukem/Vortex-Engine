@@ -1,3 +1,9 @@
+// SDL D3D12 exposes storage as raw SRVs. HLSL loads use byte offsets.
+#if defined(__METAL_VERSION__) || defined(__spirv__)
+#define READ_WORDS(i) words[(i)]
+#else
+#define READ_WORDS(i) words.Load(uint(i) * 4u)
+#endif
 // SDL compiles this source as MSL on Metal and DXC compiles it as HLSL elsewhere.
 #ifdef __METAL_VERSION__
 #include <metal_stdlib>
@@ -20,27 +26,31 @@ Texture2D atlas : register(t0,space2);
 [[vk::combinedImageSampler]]
 #endif
 SamplerState pointSampler : register(s0,space2);
+#ifdef __spirv__
 StructuredBuffer<uint> words : register(t1,space2);
+#else
+ByteAddressBuffer words : register(t1,space2);
+#endif
 cbuffer Frame : register(b0,space3) { uint4 frame; }
 struct Pixel { float4 color : SV_Target; float depth : SV_Depth; };
 Pixel fs(float4 pos : SV_Position) {
 #endif
     uint2 p = uint2(pos.xy);
     uint bin = frame.y + 2*((p.y/32)*frame.x + p.x/32);
-    uint first = words[bin], count = words[bin+1];
-    uint wall = words[p.x], live = wall;
+    uint first = READ_WORDS(bin), count = READ_WORDS(bin+1);
+    uint wall = READ_WORDS(p.x), live = wall;
     Pixel result;
     result.color = float4(0,0,0,0);
     for (uint i=0;i<count;++i) {
-        uint s = words[first+i];
-        uint2 offset = p-uint2(words[s],words[s+1]);
-        if (offset.x>=words[s+2] || offset.y>=words[s+3]) continue;
-        uint rank = words[s+6], overlayMin = words[s+7], impact = words[s+8];
+        uint s = READ_WORDS(first+i);
+        uint2 offset = p-uint2(READ_WORDS(s),READ_WORDS(s+1));
+        if (offset.x>=READ_WORDS(s+2) || offset.y>=READ_WORDS(s+3)) continue;
+        uint rank = READ_WORDS(s+6), overlayMin = READ_WORDS(s+7), impact = READ_WORDS(s+8);
         if (impact!=0) {
             uint range = impact + 2*offset.x;
-            if (live<words[range] || live>=words[range+1]) continue;
+            if (live<READ_WORDS(range) || live>=READ_WORDS(range+1)) continue;
         } else if (rank>=wall || (rank>=live && (live<overlayMin || live==wall))) continue;
-        uint2 texel = uint2(words[words[s+4]+offset.x],words[words[s+5]+offset.y]);
+        uint2 texel = uint2(READ_WORDS(READ_WORDS(s+4)+offset.x),READ_WORDS(READ_WORDS(s+5)+offset.y));
 #ifdef __METAL_VERSION__
         float4 color = atlas.read(texel);
 #else
@@ -54,10 +64,10 @@ Pixel fs(float4 pos : SV_Position) {
     }
 #ifdef __METAL_VERSION__
     if (result.color.a==0) discard_fragment();
-    result.depth = as_type<float>(words[frame.z+live]);
+    result.depth = as_type<float>(READ_WORDS(frame.z+live));
 #else
     if (result.color.a==0) discard;
-    result.depth = asfloat(words[frame.z+live]);
+    result.depth = asfloat(READ_WORDS(frame.z+live));
 #endif
     return result;
 }

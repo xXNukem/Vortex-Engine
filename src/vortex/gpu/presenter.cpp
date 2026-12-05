@@ -1,4 +1,5 @@
 #include "vortex/gpu/presenter.h"
+#include "vortex/gpu/diagnostics.h"
 #include <SDL3/SDL.h>
 #include <memory>
 #include <string>
@@ -39,11 +40,16 @@ SDL_Renderer* createPresenter(SDL_Window* window, SDL_GPUShaderFormat formats,
         SDL_SetBooleanProperty(props,SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN,formats & SDL_GPU_SHADERFORMAT_MSL) &&
         SDL_SetBooleanProperty(props,SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN,formats & SDL_GPU_SHADERFORMAT_DXIL) &&
         SDL_SetBooleanProperty(props,SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN,formats & SDL_GPU_SHADERFORMAT_SPIRV);
+    traceOperation("create SDL GPU renderer");
     std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> candidate(
         configured ? SDL_CreateRendererWithProperties(props) : nullptr,SDL_DestroyRenderer);
     SDL_DestroyProperties(props);
-    if (!candidate) return nullptr;
+    if (!candidate) {
+        traceOperation("create SDL GPU renderer failed",nullptr,SDL_GetError());
+        return nullptr;
+    }
     auto* device=presenterDevice(candidate.get());
+    traceOperation("validate presenter",device);
     if (!device || !(SDL_GetGPUShaderFormats(device) & formats))
         SDL_SetError("GPU presenter does not support the requested shader formats");
     else if (!validate || validate(candidate.get())) {
@@ -54,7 +60,9 @@ SDL_Renderer* createPresenter(SDL_Window* window, SDL_GPUShaderFormat formats,
             return candidate.release();
     }
     const std::string error=SDL_GetError();
+    traceOperation("discard rejected presenter",device,error.c_str());
     candidate.reset();
+    traceOperation("rejected presenter destroyed");
     SDL_SetError("%s",error.c_str());
     return nullptr;
 #endif

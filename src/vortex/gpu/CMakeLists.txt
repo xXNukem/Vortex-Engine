@@ -1,4 +1,4 @@
-add_library(vortex_gpu STATIC device.cpp presenter.cpp)
+add_library(vortex_gpu STATIC device.cpp presenter.cpp diagnostics.cpp)
 add_library(Vortex::GPU ALIAS vortex_gpu)
 set_target_properties(vortex_gpu PROPERTIES EXPORT_NAME GPU CXX_EXTENSIONS NO)
 target_compile_features(vortex_gpu PUBLIC cxx_std_17)

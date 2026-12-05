@@ -1,4 +1,5 @@
 #include "vortex/gpu/sprites.h"
+#include "vortex/gpu/diagnostics.h"
 #include "sprites_shaders.h"
 #include <algorithm>
 #include <cmath>
@@ -275,6 +276,7 @@ bool Sprites::upload(SDL_GPUCommandBuffer* cmd) {
     Uint32 bytes=Uint32(uploadBytes());
     if (!bytes) return true;
     if (s.capacity<bytes) {
+        traceOperation("grow sprite buffers",s.gpu);
         SDL_GPUTransferBufferCreateInfo t{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes};
         auto* transfer=SDL_CreateGPUTransferBuffer(s.gpu,&t);
         if (!transfer) return false;
@@ -301,6 +303,7 @@ bool Sprites::upload(SDL_GPUCommandBuffer* cmd) {
 void Sprites::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) const {
     auto& s=*state_;
     if (s.draws.empty()) return;
+    traceOperation("record sprite draw",s.gpu);
     SDL_BindGPUGraphicsPipeline(pass,s.pipeline);
     SDL_PushGPUFragmentUniformData(cmd,0,s.frame,sizeof(s.frame));
     SDL_BindGPUFragmentStorageBuffers(pass,0,&s.buffer,1);
