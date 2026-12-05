@@ -271,7 +271,7 @@ InkInterval planeInkInterval(const effects::StainLayer& layer, double u, double 
     const double minV=std::min(v,vLast)-ev, maxV=std::max(v,vLast)+ev;
     if (maxV < 0 || minV > 1) return {};
     const auto clampIndex=[](double t) {
-        return int(std::clamp(std::floor(t),0.0,double(N-1)));
+        return int(std::clamp(std::floor(t),0.0,double(effects::StainLayer::resolution-1)));
     };
     const int firstRow=clampIndex(minV*N-1);
     const int lastRow=clampIndex(maxV*N+1);
