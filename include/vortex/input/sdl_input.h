@@ -36,6 +36,7 @@ public:
     void requestCaptureReset();
     // For a blocking host UI. Invalidate the context before resuming input updates.
     void releaseRelativeMouse();
+    void rebindWindow(SDL_Window* window);
 
     // Call after dispatching events. Waiting frames discard relative motion.
     CaptureStatus updateCapture(bool desired);

@@ -7,6 +7,10 @@ namespace vortex::gpu {
 // Release scene resources before SDL_DestroyRenderer; the window must outlive both.
 SDL_Renderer* createPresenter(SDL_Window* window, SDL_GPUShaderFormat formats,
                               bool (*validate)(SDL_Renderer*) = nullptr);
+// Create a fresh top-level presentation window and its software renderer before
+// retiring the old window. Caller owns both and must rebind borrowed handles.
+// The old window remains usable on failure. Intended for DXGI flip -> GDI.
+SDL_Window* createSoftwarePresentationWindow(SDL_Window* old, SDL_Renderer** software);
 SDL_GPUDevice* presenterDevice(SDL_Renderer* renderer);
 const char* presenterApi(SDL_Renderer* renderer);
 }

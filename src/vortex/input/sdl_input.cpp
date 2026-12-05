@@ -61,6 +61,14 @@ void SDLInput::requestCaptureReset()
     reset_ = true;
 }
 
+void SDLInput::rebindWindow(SDL_Window* window)
+{
+    if (active_) releaseRelativeMouse();
+    window_=window;
+    active_=false;
+    invalidateContext();
+}
+
 void SDLInput::releaseRelativeMouse()
 {
     SDL_SetWindowRelativeMouseMode(window_, false);
