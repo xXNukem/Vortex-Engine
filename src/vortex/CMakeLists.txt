@@ -11,6 +11,7 @@ add_library(vortex_cpu STATIC
     render/first_person/raycast/grid_traversal.cpp
     render/first_person/raycast/raycast.cpp
     render/first_person/walls/wall_raster.cpp
+    render/first_person/walls/vertical_spans.cpp
     render/first_person/postprocess/fisheye_effect.cpp
     render/first_person/planes/plane_renderer.cpp
     render/first_person/planes/plane_material.cpp

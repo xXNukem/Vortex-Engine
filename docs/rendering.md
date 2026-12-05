@@ -235,3 +235,14 @@ retain hits within the current interval, or stop requesting cells.
 visits independent cursors by input index. Keep input rays immutable
 and give each index its own result storage. Traversal state fits on the
 stack. See `first_person/raycast/grid_traversal.h` for numeric limits.
+
+### Ordered vertical spans
+
+RenderWorkers::composeVerticalSpans composites caller-supplied RGBA atlas
+samples over a populated framebuffer. Each column references an ordered
+range of VerticalSpan values. Later writes cover earlier ones. Independent
+write bounds and signed rational sample coordinates preserve phase through
+clipping. The addition uses the existing CPU worker pool without per-pass
+scratch allocations. The default scene renderer and GPU pipeline keep their
+existing entry points. Scalar descriptors and flat array offsets also permit
+a future backend to upload the same batch.

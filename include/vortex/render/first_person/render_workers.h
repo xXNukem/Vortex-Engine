@@ -4,6 +4,8 @@
 
 #include "vortex/render/first_person/raycast/grid_traversal.h"
 
+#include "vortex/render/first_person/walls/vertical_spans.h"
+
 #include <cstddef>
 #include <memory>
 
@@ -30,6 +32,15 @@ public:
     // may stop early. Use disjoint result slots or synchronize shared writes.
     void visitGridRays(RayGridBounds grid, const GridRay* rays, std::size_t count,
                        GridRayVisitor visitor, void* context);
+
+    // Synchronous ordered overwrite, independent per column. Caller owns all
+    // storage. Serialize pool calls; inputs and output must not alias. Clip to
+    // the viewport without changing the source phase. Invalid batches return
+    // false before writing. Empty column ranges leave existing pixels intact.
+    bool composeVerticalSpans(std::vector<std::uint32_t>& pixels, int width, int height,
+                              const ColumnSpans* columns, const VerticalSpan* spans,
+                              std::size_t spanCount, const std::uint32_t* atlas,
+                              std::size_t atlasSize);
 
 private:
     std::unique_ptr<detail::WorkerPool> pool_;
