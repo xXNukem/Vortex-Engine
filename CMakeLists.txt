@@ -7,16 +7,33 @@ project(VortexEngine
 
 option(VORTEX_ENABLE_SDL3 "Build the SDL3 audio and input backends" ON)
 
+option(VORTEX_ENABLE_GPU "Build the SDL3 GPU backend and prototype" OFF)
+
 if(VORTEX_ENABLE_SDL3)
     find_package(SDL3 CONFIG REQUIRED)
 endif()
 
 include(CTest)
 
+include(cmake/VortexShaders.cmake)
 add_subdirectory(src/vortex)
 
 if(BUILD_TESTING)
     add_subdirectory(tests/vortex)
+endif()
+
+if(VORTEX_ENABLE_GPU)
+    find_package(SDL3 3.2 CONFIG REQUIRED)
+    add_subdirectory(src/vortex/gpu)
+    option(VORTEX_BUILD_GPU_DEMO "Build the standalone textured triangle" ON)
+    if(VORTEX_BUILD_GPU_DEMO)
+        add_subdirectory(examples/gpu)
+    endif()
+endif()
+
+option(VORTEX_INSTALL "Install the Vortex libraries, headers and CMake package" ON)
+if(NOT VORTEX_INSTALL)
+    return()
 endif()
 
 # Installable Vortex Engine package.
@@ -32,6 +49,10 @@ install(TARGETS vortex_cpu vortex_audio
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+
+if(VORTEX_ENABLE_GPU)
+    install(TARGETS vortex_gpu EXPORT VortexTargets)
+endif()
 
 set(VORTEX_HAS_AUDIO_SDL OFF)
 set(VORTEX_HAS_INPUT_SDL OFF)
@@ -87,6 +108,7 @@ write_basic_package_version_file(
 )
 
 install(FILES
+    cmake/VortexShaders.cmake cmake/VortexEmbedBytes.cmake
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex

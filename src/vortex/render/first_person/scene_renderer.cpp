@@ -2,6 +2,7 @@
 
 #include "../worker_pool.h"
 #include "planes/plane_pass.h"
+#include "decals/decal_pass.h"
 #include "postprocess/fisheye_pass.h"
 #include "raycast/grid_query.h"
 #include "sprites/sprite_pass.h"
@@ -80,6 +81,8 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     if (p.width <= 0 || p.height <= 0) return false;
 
     const bool requiresDepth = style.layerCount != 0;
+    const bool requiresDecals = style.decals && !style.decals->empty() &&
+        style.decalMaterials && style.decalMaterialCount;
     auto& depth = buffers.depth;
     {
         VORTEX_MEASURE(Setup);
@@ -94,9 +97,13 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         std::fill_n(depth.begin(), p.width, std::numeric_limits<double>::infinity());
     }
 
-    if (style.planes) {
+    if (style.planes || requiresDecals) {
         VORTEX_MEASURE(Setup);
         buffers.wallCoverage.assign(std::size_t(p.width), {p.height, 0});
+    }
+    if (requiresDecals) {
+        buffers.wallDepthColumns.assign(std::size_t(p.width),
+            std::numeric_limits<double>::infinity());
     }
 
     const auto drawWall = [&](int column, const RayHit& hit, const ProjectedColumn& projected) {
@@ -114,7 +121,8 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
             VORTEX_MEASURE(Depth);
             depth[column] = hit.distance;
         }
-        if (style.planes) buffers.wallCoverage[column] = rows;
+        if (style.planes || requiresDecals) buffers.wallCoverage[column] = rows;
+        if (requiresDecals) buffers.wallDepthColumns[column] = hit.distance;
         return true;
     };
     if (pool && p.width > 64) {
@@ -145,6 +153,11 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     }
 
     const Sample<Timed> sample(timing, Stage::Sprites);
+    if (requiresDecals) {
+        decals::renderPass(view, *style.decals, style.decalMaterials,
+                           style.decalMaterialCount, pixels,
+                           buffers.wallDepthColumns, buffers.wallCoverage, pool);
+    }
     if (requiresDepth) {
         {
             VORTEX_MEASURE(Depth);

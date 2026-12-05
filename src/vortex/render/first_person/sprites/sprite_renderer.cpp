@@ -275,7 +275,11 @@ std::optional<Rectangle> project(const Instance& object, const Image& image,
     const double c = std::cos(camera.angle), s = std::sin(camera.angle);
     const double depth = dx * c + dy * s;
     if (!std::isfinite(depth) || depth < 0.01) return std::nullopt;
-    const double scale = object.height * p.focal / (depth * image.texture.height);
+    double scale = object.height * p.focal / (depth * image.texture.height);
+    if (object.maxProjectedPixels) {
+        const double maxPixels = std::max(1.0, double(object.maxProjectedPixels) * p.height / 150.0);
+        scale = std::min(scale, maxPixels / std::max(image.texture.width, image.texture.height));
+    }
     const double anchorX = object.flipX
         ? image.texture.width - image.anchorX : image.anchorX;
     const double anchorY = object.flipY

@@ -1,3 +1,43 @@
+add_executable(vortex_particle_visuals particle_visuals.cpp)
+target_link_libraries(vortex_particle_visuals PRIVATE Vortex::CPU)
+set_target_properties(vortex_particle_visuals PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_particle_visuals COMMAND vortex_particle_visuals)
+
+add_executable(vortex_effect_attachments effect_attachments.cpp)
+target_link_libraries(vortex_effect_attachments PRIVATE Vortex::CPU)
+set_target_properties(vortex_effect_attachments PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_effect_attachments COMMAND vortex_effect_attachments)
+
+add_executable(vortex_paint_atlas_v9 paint_atlas_v9.cpp)
+target_link_libraries(vortex_paint_atlas_v9 PRIVATE Vortex::CPU)
+set_target_properties(vortex_paint_atlas_v9 PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_paint_atlas_v9 COMMAND vortex_paint_atlas_v9)
+
+add_executable(vortex_gore_v8_regressions gore_v8_regressions.cpp)
+target_link_libraries(vortex_gore_v8_regressions PRIVATE Vortex::CPU)
+set_target_properties(vortex_gore_v8_regressions PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_gore_v8_regressions COMMAND vortex_gore_v8_regressions)
+
+add_executable(vortex_stain_accumulation stain_accumulation.cpp)
+target_link_libraries(vortex_stain_accumulation PRIVATE Vortex::CPU)
+set_target_properties(vortex_stain_accumulation PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_stain_accumulation COMMAND vortex_stain_accumulation)
+
+add_executable(vortex_impact_response impact_response.cpp)
+target_link_libraries(vortex_impact_response PRIVATE Vortex::CPU)
+set_target_properties(vortex_impact_response PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_impact_response COMMAND vortex_impact_response)
+
+add_executable(vortex_effect_system effect_system.cpp)
+target_link_libraries(vortex_effect_system PRIVATE Vortex::CPU)
+set_target_properties(vortex_effect_system PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_effect_system COMMAND vortex_effect_system)
+
+add_executable(vortex_cpu_decals decal_renderer.cpp)
+target_link_libraries(vortex_cpu_decals PRIVATE Vortex::CPU)
+set_target_properties(vortex_cpu_decals PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_cpu_decals COMMAND vortex_cpu_decals)
+
 add_executable(vortex_cpu_scene cpu_scene.cpp)
 target_link_libraries(vortex_cpu_scene PRIVATE Vortex::CPU)
 set_target_properties(vortex_cpu_scene PROPERTIES CXX_EXTENSIONS NO)
@@ -36,3 +76,7 @@ if(VORTEX_BUILD_RENDER_BENCHMARK)
     target_include_directories(vortex_render_profile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(vortex_render_profile PRIVATE VORTEX_RENDER_PROFILE)
 endif()
+
+add_executable(vortex_decal_multithread decal_multithread.cpp)
+target_link_libraries(vortex_decal_multithread PRIVATE Vortex::CPU)
+add_test(NAME vortex_decal_multithread COMMAND vortex_decal_multithread)

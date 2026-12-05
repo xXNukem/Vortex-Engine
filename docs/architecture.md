@@ -7,6 +7,7 @@ Vortex provides libraries for rendering, audio and SDL input. The application ow
 | Target | Main entry points | Requires SDL3? |
 |:--|:--|:--|
 | `Vortex::CPU` | `vortex::first_person::render`, `visitWallColumns`; lower-level raycasting, plane, wall and sprite APIs | No |
+| `Vortex::GPU` | `vortex::gpu::Device`, SDL GPU command recording and presentation | Yes, optional |
 | `Vortex::Audio` | `vortex::audio::Mixer` | No |
 | `Vortex::AudioSDL` | `vortex::audio::Player` | Yes; also links `Vortex::Audio` |
 | `Vortex::InputSDL` | `vortex::input::SDLInput` | Yes |
@@ -91,3 +92,17 @@ Vortex originated in [Extremis RE](https://github.com/xXNukem/Extremis-RE), but 
 `first_person::RenderWorkers` is an optional, persistent worker pool inside `Vortex::CPU`. It reuses threads across frames and executes suitable render phases on disjoint color/depth regions. Small or order-sensitive tasks can remain on the caller, and the render call joins its work before returning. Ordered layers and observing callbacks preserve the caller-visible synchronization contract. No gameplay logic or SDL window ownership enters the CPU renderer. See [rendering](rendering.md).
 
 For the extracted device backend and host ownership contract, see [SDL3 input](input.md).
+
+The optional [GPU wall pass](gpu-walls.md) consumes projected ray hits from CPU and records instanced rasterization into a host-owned render pass.
+
+The [GPU plane pass](gpu-planes.md) records floor and ceiling together after walls in the same render pass. Materials select rectangles in a caller-owned resident atlas.
+
+[GPU sprite rendering](gpu-sprites.md) follows the wall and plane draws. The host supplies all mutually occluding billboards in composition order, sharing the existing camera, projection, color and D32 attachments.
+
+[GPU materials](gpu-materials.md) supplies a resident atlas shared by the wall and plane passes. The sprite pass owns the atlas with its transparency mask.
+
+GPU particles reuse the ordered sprite batch. The GPU module owns persistent paint storage and decal composition. The effects module owns simulation, contacts, surface attachment and accumulated source texels. See [GPU surface effects](gpu-effects.md).
+
+[GPU postprocessing](gpu-fisheye.md) follows all world layers, including particles. Postprocess selects the world color target and composites into the caller's output on the same command buffer. The caller retains the depth attachment and the subsequent HUD pass.
+
+The optional GPU target also supports mixed SDL presentation and embedding consumer shaders for both source-tree and installed-package users. See [GPU foundation](gpu-foundation.md#mixed-sdl-presentation-and-consumer-shaders).

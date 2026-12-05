@@ -1,0 +1,30 @@
+#pragma once
+#include "vortex/gpu/planes.h"
+#include "vortex/gpu/walls.h"
+
+namespace vortex::gpu {
+// A null texture selects the flat RGB value. Textures contain resolved palette RGB.
+struct SurfaceMaterial { const Texture* texture; Rgb color; };
+
+// Immutable, linear RGBA8 atlas for opaque wall and plane materials. Material
+// IDs are indices into the supplied list. Only creation borrows the source pixels.
+// Create and destroy on the rendering thread while the SDL GPU device is alive.
+class Materials {
+public:
+    explicit Materials(SDL_GPUDevice* device) : device_(device) {}
+    ~Materials();
+    Materials(const Materials&) = delete;
+    Materials& operator=(const Materials&) = delete;
+    bool initialize(const std::vector<SurfaceMaterial>&);
+    bool update(size_t id,const Texture&); // Replace texels within an existing tile.
+    // Material ID must be valid; textureX is a column in the source material.
+    WallTexels wall(size_t id,int textureX) const;
+    PlaneTile tile(size_t id) const { return tiles_.at(id); }
+    SDL_GPUTextureSamplerBinding binding() const { return {atlas_,sampler_}; }
+private:
+    SDL_GPUDevice* device_;
+    SDL_GPUTexture* atlas_{};
+    SDL_GPUSampler* sampler_{};
+    std::vector<PlaneTile> tiles_;
+};
+}

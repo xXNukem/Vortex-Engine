@@ -1,0 +1,56 @@
+# GPU-002 wall pass
+
+Build GPU-001 with GPU enabled in Release. Run the existing demo with
+`--walls metal` for the moving camera, or `--verify-walls metal` for the fixed
+poses, comparisons and isolated timings. The diagnostic uses an additional
+odd-size window to exercise a different aspect ratio.
+
+`gpu::Walls::prepare` visits the nearest CPU ray hits, resolves atlas columns
+through a host callback, and clips the projected edges using the CPU pixel-center
+rule. The persistent staging and vertex buffers hold 40 bytes per visible column
+and cycle when still in flight. One instanced triangle strip draw covers the batch.
+The atlas can contain differently sized materials. The caller supplies the
+absolute texel X and the first row and height of each selected material.
+Metal reads integer texels. HLSL samples mip zero at texel centers with the
+host's nearest sampler. Both paths apply the existing CPU distance attenuation.
+
+Supply a linear color attachment and a same-size D32_FLOAT depth attachment
+cleared to zero. A covered pixel stores 1/(1+perpendicular ray distance) and
+uses a strict greater comparison. Subsequent passes can load depth and use the
+same encoding. Pixels outside the projected wall retain the incoming depth.
+The CPU sprite path also uses wall distances outside the projected vertical span;
+future sprite integration needs its column occlusion rule in addition to surface depth.
+
+The verification draws the scene into a matching offscreen target, then loads
+both attachments and redraws distant walls behind the foreground wall. It reads
+the resulting color once and compares every pixel against first_person::render.
+The diagnostic requires identical coverage, at most one differing pixel per
+10,000, and a matching float reconstruction for every difference. The interactive
+loop uses the swapchain directly.
+
+## Measured on Apple M5, macOS 26.6.2, Metal, Release
+
+Means over eight fixed-camera iterations following one warmup at each size.
+Preparation includes surface preparation, CPU raycasting, projection and packing.
+Transfer and execution below are hardware intervals from Instruments Metal System
+Trace, measured in a separate run. For each isolated command buffer use the span
+from first GPU activity to last, including color/depth attachment work for draws.
+Exclude presentation, reference rendering, depth replay and readback. The
+demo's own upload/draw timers measure elapsed time through a fence and include
+submission and host scheduling.
+
+| Drawable | Upload bytes | CPU prep ms | GPU transfer ms | GPU draw ms | Color differences | Coverage differences |
+|---|---:|---:|---:|---:|---:|---:|
+| 1920×1080 | 76,800 | 0.0402 | 0.0069 | 0.411 | 1 | 0 |
+| 2560×1440 | 102,400 | 0.0504 | 0.0069 | 0.727 | 4 | 0 |
+| 3840×2160 | 153,600 | 0.0641 | 0.0088 | 1.644 | 7 | 0 |
+| 997×701 | 39,880 | 0.0183 | 0.0063 | 0.154 | 1 | 0 |
+
+All 13 differing pixels matched the neighboring texture row predicted from the
+float shader coefficients at a texel boundary. CPU sampling uses double.
+Maximum absolute single-channel differences were 18, 122, 125 and 1
+respectively. No shade-only difference was observed in these poses.
+
+The wall shaders are embedded in Vortex::GPU. Non-Apple GPU library builds
+require DXC with SPIR-V support to generate DXIL and SPIR-V. D3D12 and Vulkan
+await native validation. The default CPU-only target has no shader build step.

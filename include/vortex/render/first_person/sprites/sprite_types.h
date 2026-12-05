@@ -22,6 +22,9 @@ struct Instance {
     bool wallImpact = false; // Surface effect; ordinary sprites retain normal depth testing.
     // Surface overlay for the NoNaN path with a wall-only column depth limit.
     bool overlaySpriteAtEqualDepth = false;
+    // Optional on-screen size cap in 320x150 logical-view pixels.
+    // Zero retains the native size for all existing game sprites.
+    std::uint8_t maxProjectedPixels = 0;
 };
 
 }

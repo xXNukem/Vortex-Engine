@@ -1,0 +1,89 @@
+#include "vortex/effects/effect_system.h"
+#include "vortex/render/first_person/render_workers.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace vortex;
+using namespace vortex::effects;
+using namespace vortex::first_person;
+
+void require(bool ok) { if (!ok) throw std::runtime_error("decal multithread parity failed"); }
+
+void invalidate(const std::vector<Decal>& marks)
+{
+    // Duplicate shared_ptr entries deliberately invalidate the same layer;
+    // this tests that the parallel preparation deduplicates shared tiles.
+    for (const auto& d:marks) if (d.stain) {
+        d.stain->preparedRevision=std::numeric_limits<std::uint64_t>::max();
+        d.stain->paletteSignature=0;
+        d.stain->packed.fill(0);
+    }
+}
+}
+
+int main()
+{
+    PreparedRayScene scene;
+    scene.walls.push_back(prepareRaySurface({180,-2000},{180,2000},{0,0},1,1.0));
+    const ColumnProjection projection{320,200,1,0,0.7,160,120};
+    View view{{0,0,0},projection,256,160,scene,nullptr};
+    decals::Material materials[2]{{{240,45,20},{80,10,5},255},
+                                  {{20,240,40},{4,60,10},200}};
+    std::vector<Decal> marks;
+    marks.reserve(256);
+    for (unsigned i=0;i<240;++i) {
+        Decal d;
+        d.surface=Surface::Wall;
+        d.point={180.0,double((i*37)%140)-70.0,98.0+double(i%7)*7};
+        d.normal={-1,0,0};
+        d.width=d.height=96;
+        d.material=i%2;
+        d.rotation=0;
+        d.stain=std::make_shared<StainLayer>();
+        auto& layer=*d.stain;
+        layer.revision=1;layer.left=2;layer.right=30;layer.top=3;layer.bottom=29;
+        for (int y=3;y<29;++y) for (int x=2;x<30;++x) {
+            auto& texel=layer.texels[std::size_t(y)*32+x];
+            if ((unsigned(x)+unsigned(y)+i)%4==0) continue;
+            texel.coverage=std::uint8_t(100+(unsigned(x)*7+unsigned(y)+i)%145);
+            texel.material=(unsigned(x)+i)%2;
+            texel.shade=std::uint8_t((unsigned(y)+i)%8);
+        }
+        marks.push_back(std::move(d));
+    }
+    marks.push_back(marks.front()); // same stain shared across visible decals
+    SceneStyle style{};
+    style.ceilingColor=packOpaqueRgb(20,23,32);
+    style.floorColor=packOpaqueRgb(45,39,34);
+    style.decalMaterials=materials;style.decalMaterialCount=2;
+    style.decals=&marks;
+    RenderWorkers workers(4);
+    const auto draw=[&](bool threaded) {
+        std::vector<std::uint32_t> pixels;
+        RenderBuffers buffers;
+        require(threaded ? workers.render(view,style,pixels,buffers)
+                         : render(view,style,pixels,buffers));
+        return pixels;
+    };
+    const auto original=draw(false);
+    invalidate(marks);
+    require(draw(true)==original); // rebakes all 240 layers on the worker pool
+    require(draw(true)==original); // cached layers are reused
+    // Palette and tile revision changes must invalidate the baked colors.
+    materials[0].primary.r=87;
+    marks[0].stain->texels[5*32+5].coverage=255;
+    ++marks[0].stain->revision;
+    const auto updated=draw(false);
+    invalidate(marks);
+    require(draw(true)==updated);
+    require(draw(false)==updated);
+    require(updated!=original);
+    style.decals=nullptr;
+    require(draw(true)!=original);
+}

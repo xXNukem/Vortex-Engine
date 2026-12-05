@@ -1,0 +1,29 @@
+#pragma once
+#include "vortex/render/first_person/sprites/sprite_renderer.h"
+#include <SDL3/SDL_gpu.h>
+#include <memory>
+
+namespace vortex::gpu {
+// One ordered batch of masked billboards. The immutable Bank and device outlive
+// the renderer. Submit all mutually occluding instances together in layer order.
+// Main/render thread only. Attach the GPU-002/003 color and D32 targets.
+class Sprites {
+public:
+    explicit Sprites(SDL_GPUDevice*);
+    ~Sprites();
+    Sprites(const Sprites&) = delete;
+    Sprites& operator=(const Sprites&) = delete;
+    bool initialize(SDL_GPUTextureFormat, const sprites::Bank&);
+    // columnDepthLimit contains the nearest wall ray distance for each column,
+    // including rows outside its silhouette. A null pointer means open space.
+    bool prepare(const CameraPose&, const sprites::Projection&, const std::vector<sprites::Instance>&);
+    bool upload(SDL_GPUCommandBuffer*);
+    void draw(SDL_GPUCommandBuffer*, SDL_GPURenderPass*) const;
+    size_t uploadBytes() const;
+    // Requested atlas, instance buffer and transfer buffer payload capacity.
+    size_t deviceBytes() const;
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+}

@@ -1,0 +1,8 @@
+file(WRITE "${output}" "// Generated shader bytes.\n")
+foreach(input IN LISTS inputs)
+    get_filename_component(name "${input}" NAME)
+    string(REPLACE "." "_" name "${name}")
+    file(READ "${input}" bytes HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," bytes "${bytes}")
+    file(APPEND "${output}" "static constexpr unsigned char ${name}[] = {${bytes}0};\n")
+endforeach()

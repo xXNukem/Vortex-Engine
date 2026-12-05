@@ -1,6 +1,8 @@
 #pragma once
 
 #include "vortex/render/first_person/camera_pose.h"
+#include "vortex/effects/effect_system.h"
+#include "vortex/render/first_person/decals/decal_material.h"
 #include "vortex/render/first_person/planes/plane_material.h"
 #include "vortex/render/first_person/postprocess/fisheye_effect.h"
 #include "vortex/render/first_person/raycast/static_ray_grid.h"
@@ -66,6 +68,10 @@ struct SceneStyle {
     double planeRepeat = 0;
     const SpriteLayer* layers = nullptr;
     std::size_t layerCount = 0;
+    // Optional, caller-owned world-space decals and per-game materials.
+    const std::vector<effects::Decal>* decals = nullptr;
+    const decals::Material* decalMaterials = nullptr;
+    std::size_t decalMaterialCount = 0;
     FisheyeEffect* fisheye = nullptr;
     // Optional observation before and after each active sprite layer.
     void (*observeLayer)(void*, std::size_t, bool after, const std::vector<std::uint32_t>&) = nullptr;
