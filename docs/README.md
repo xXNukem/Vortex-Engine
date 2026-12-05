@@ -1,8 +1,8 @@
 # Technical documentation
 
-Vortex Engine exposes three C++17 libraries: a software first-person renderer, a PCM mixer, and an optional SDL3 audio output layer. This documentation describes the APIs available in the current source tree. It does not define a stable compatibility contract.
+Vortex Engine exposes modular C++17 libraries for CPU and GPU rendering, effects, PCM audio and SDL3 input. This documentation describes the APIs available in the current source tree. It does not define a stable compatibility contract.
 
-In addition to the original three components described above, the current source tree includes the optional SDL3 input component `Vortex::InputSDL`.
+The optional `Vortex::GPU` component provides hardware-accelerated rendering and mixed SDL presentation. CPU-only builds remain supported.
 
 | Guide | Contents |
 |:--|:--|

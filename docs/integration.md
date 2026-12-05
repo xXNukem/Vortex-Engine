@@ -1,6 +1,6 @@
 # CMake integration
 
-Vortex uses CMake 3.21 or newer and requires a C++17-capable compiler. The installed package exports `Vortex::CPU`, `Vortex::Audio` and, with SDL3 enabled, `Vortex::AudioSDL` and `Vortex::InputSDL`.
+Vortex uses CMake 3.21 or newer and requires a C++17-capable compiler. The installed package exports `Vortex::CPU`, `Vortex::Audio` and, with SDL3 enabled, `Vortex::AudioSDL` and `Vortex::InputSDL`. GPU-enabled installations also export `Vortex::GPU`.
 
 ## Build from source
 
@@ -23,6 +23,16 @@ ctest --test-dir build/cpu-only --output-on-failure
 ```
 
 The root option `VORTEX_ENABLE_SDL3` defaults to `ON`. When enabled, CMake must be able to resolve `find_package(SDL3 CONFIG REQUIRED)`. When disabled, the CPU renderer and base PCM mixer have no SDL3 dependency. Tests are added when `BUILD_TESTING` is enabled.
+
+## Optional GPU integration
+
+Configure with `-DVORTEX_ENABLE_GPU=ON` to enable the GPU library. Request the GPU component through `find_package(Vortex CONFIG REQUIRED COMPONENTS CPU GPU)` and link `Vortex::GPU`.
+
+Mixed presentation requires SDL3 3.4 or newer. The public presenter API exposes the borrowed GPU device and active graphics API. Release scene GPU resources before destroying their presenter.
+
+On Windows, `createSoftwarePresentationWindow` supports DXGI flip-model to GDI software transitions by creating a replacement window and renderer before retiring the previous pair. The host owns both objects and must rebind its borrowed window handles and input state.
+
+The shared `vortex_embed_shader` CMake function supports shader embedding for GPU consumers.
 
 ## Install to an isolated prefix
 

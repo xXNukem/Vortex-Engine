@@ -2,7 +2,7 @@
 
 <img src="docs/images/vortex-engine-logo.png" alt="Vortex Engine" width="360">
 
-**Software rendering and audio libraries for first-person games.**
+**Hybrid CPU/GPU rendering, effects, audio and input libraries for first-person games.**
 
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-0b140d?style=for-the-badge&labelColor=173b26&color=48de78)](https://isocpp.org/)
 [![CMake](https://img.shields.io/badge/CMake-3.21%2B-0b140d?style=for-the-badge&labelColor=173b26&color=48de78)](https://cmake.org/)
@@ -29,7 +29,7 @@ If you'd like to support development:
 
 ## Overview
 
-Vortex Engine is a set of C++17 libraries for software-rendered first-person games. It began as the rendering and audio code developed for [Extremis RE](https://github.com/xXNukem/Extremis-RE), an independent reconstruction of the DOS game *In Extremis*.
+Vortex Engine is a modular set of C++17 libraries for first-person games, providing multithreaded software rendering and optional hardware-accelerated rendering. It began as the rendering and audio code developed for [Extremis RE](https://github.com/xXNukem/Extremis-RE), an independent reconstruction of the DOS game *In Extremis*.
 
 The engine is maintained separately from the game so that its rendering and audio systems can be reused in other projects. Vortex handles scene rendering and PCM playback; the application supplies its own world data, assets, gameplay rules, input and user interface.
 
@@ -40,11 +40,37 @@ Vortex is **not a complete game framework** or a replacement for the original lo
 | CMake target | Description | Dependencies |
 |:--|:--|:--|
 | `Vortex::CPU` | CPU first-person renderer: raycasting, textured walls, floors and ceilings, sprite rendering, depth/occlusion and optional fisheye processing. | C++17 |
+| `Vortex::GPU` | Optional SDL3 GPU rendering, textured geometry, sprites, persistent surface effects and postprocessing. | SDL3 GPU |
 | `Vortex::Audio` | PCM audio mixer with multiple voices, gain control, looping and volume ramps. | C++17 |
 | `Vortex::AudioSDL` | SDL3 output backend for audio produced by the mixer. | `Vortex::Audio`, SDL3 |
 | `Vortex::InputSDL` | Keyboard and relative mouse input for an SDL window. | SDL3 |
 
-The renderer writes to a CPU framebuffer. Presenting that framebuffer in a window, and interpreting game-specific maps, materials and resources, remain the responsibility of the host application.
+The CPU renderer writes to a software framebuffer. The optional GPU backend renders directly on the graphics device. Game-specific maps, resources, gameplay and interface composition remain the responsibility of the host application.
+
+### Hardware-accelerated rendering
+
+- Metal, Direct3D 12 and Vulkan backend architecture.
+- GPU rendering of walls, floors, ceilings, sprites and surface decals.
+- Persistent surface painting and reusable particle systems.
+- GPU-accelerated fisheye postprocessing.
+- Runtime CPU/GPU switching infrastructure.
+- Automatic software fallback in supported host applications.
+- Shared HLSL shader compilation and embedding infrastructure.
+- DXIL RAW storage buffer compatibility.
+- Safe native window replacement for Windows DXGI-to-GDI transitions.
+- Optional GPU diagnostics.
+
+Metal has been validated natively on macOS. Windows x64 builds and automated tests have passed, with additional fixes developed through native D3D12 gameplay testing. Wider platform validation remains ongoing.
+
+Enable the optional GPU library with:
+
+```sh
+cmake -S . -B build/gpu -DCMAKE_BUILD_TYPE=Release -DVORTEX_ENABLE_GPU=ON
+cmake --build build/gpu --parallel
+ctest --test-dir build/gpu --output-on-failure
+```
+
+The CPU-only configuration remains fully supported.
 
 The audio mixer operates on decoded samples. Original game sound formats and gameplay sound events are handled outside Vortex.
 
@@ -56,7 +82,9 @@ The audio mixer operates on decoded samples. Original game sound formats and gam
 
 - C++17-compatible compiler
 - CMake 3.21 or later
-- SDL3 development libraries for the optional `AudioSDL` and `InputSDL` backends
+- SDL3 development libraries for optional audio, input and GPU backends
+- SDL3 3.4+ for mixed SDL GPU presentation
+- DXC with SPIR-V support for DXIL/SPIR-V shader builds
 
 Development and manual validation have primarily taken place on macOS. Other platforms may require additional testing.
 
@@ -110,6 +138,13 @@ target_link_libraries(my_game PRIVATE Vortex::AudioSDL Vortex::InputSDL)
 
 An installation built with `VORTEX_ENABLE_SDL3=ON` also needs SDL3 discoverable by CMake when loading its package configuration. To distribute or consume only the CPU renderer and mixer without SDL3, use a build configured with `VORTEX_ENABLE_SDL3=OFF`.
 
+For GPU-enabled installations:
+
+```cmake
+find_package(Vortex CONFIG REQUIRED COMPONENTS CPU GPU)
+target_link_libraries(my_game PRIVATE Vortex::CPU Vortex::GPU)
+```
+
 ## Technical documentation
 
 The [technical guide](docs/README.md) covers [architecture](docs/architecture.md),
@@ -135,8 +170,8 @@ Future work will be driven by real integration requirements and compatibility te
 
 ## Projects using Vortex Engine
 
-- [**Extremis RE**](https://github.com/xXNukem/Extremis-RE) — the first project built around Vortex Engine, reconstructing *In Extremis* (1993). Its first public beta is available for macOS and Windows x64.
-- [**Wrath of Earth RE**](https://github.com/xXNukem/Wrath-of-Earth-RE) — the next announced reconstruction, based on the 1995 DOS science-fiction FPS *Wrath of Earth*. It is planned as the engine's second game and will help define reusable extensions for its different rendering and world-geometry requirements. Development has not yet begun.
+- [**Extremis RE**](https://github.com/xXNukem/Extremis-RE) — the first project built around Vortex Engine, reconstructing *In Extremis* (1993). Public beta releases are available for macOS and Windows x64, including hardware-accelerated rendering and optional enhanced alien gore.
+- [**Wrath of Earth RE**](https://github.com/xXNukem/Wrath-of-Earth-RE) — the next announced reconstruction, based on the 1995 DOS science-fiction FPS *Wrath of Earth*. It is planned as the engine's second game and will help define reusable extensions for its different rendering and world-geometry requirements. Development is underway.
 
 Game-specific DOS resource readers, gameplay implementations, cinematics and interfaces remain outside Vortex Engine. New features will be driven by verified integration requirements, preserving existing consumers.
 
