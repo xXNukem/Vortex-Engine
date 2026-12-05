@@ -2,6 +2,9 @@
 
 #include "vortex/render/first_person/scene_renderer.h"
 
+#include "vortex/render/first_person/raycast/grid_traversal.h"
+
+#include <cstddef>
 #include <memory>
 
 namespace vortex::detail { class WorkerPool; }
@@ -20,6 +23,13 @@ public:
     // Sprite inputs must stay immutable while their layer runs.
     bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
                 RenderBuffers& buffers);
+
+    using GridRayVisitor = void (*)(void*, std::size_t, GridRayTraversal&);
+    // Synchronous batch. Serialize calls on this pool. Provide count immutable
+    // rays and a valid visitor. Each callback owns its cursor for the call and
+    // may stop early. Use disjoint result slots or synchronize shared writes.
+    void visitGridRays(RayGridBounds grid, const GridRay* rays, std::size_t count,
+                       GridRayVisitor visitor, void* context);
 
 private:
     std::unique_ptr<detail::WorkerPool> pool_;

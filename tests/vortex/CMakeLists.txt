@@ -80,3 +80,7 @@ endif()
 add_executable(vortex_decal_multithread decal_multithread.cpp)
 target_link_libraries(vortex_decal_multithread PRIVATE Vortex::CPU)
 add_test(NAME vortex_decal_multithread COMMAND vortex_decal_multithread)
+
+add_executable(vortex_grid_traversal grid_traversal.cpp)
+target_link_libraries(vortex_grid_traversal PRIVATE Vortex::CPU)
+add_test(NAME vortex_grid_traversal COMMAND vortex_grid_traversal)

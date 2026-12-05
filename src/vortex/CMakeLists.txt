@@ -8,6 +8,7 @@ add_library(vortex_cpu STATIC
     render/worker_pool.cpp
     render/first_person/scene_renderer.cpp
     render/first_person/decals/decal_renderer.cpp
+    render/first_person/raycast/grid_traversal.cpp
     render/first_person/raycast/raycast.cpp
     render/first_person/walls/wall_raster.cpp
     render/first_person/postprocess/fisheye_effect.cpp
