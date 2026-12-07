@@ -63,3 +63,9 @@ verification path.
 Native D3D12 and Vulkan execution remain pending. GPU plane coordinates use
 32-bit float; extreme distance-to-repeat ratios can lose more precision than
 these measured views.
+
+## Prepared horizontal spans
+
+Initialize a separate gpu::Planes owner with initializeHorizontalSpans. Submit HorizontalSpan records in painter's order using prepareHorizontalSpans. Rectangle coordinates address a persistent gpu::Materials atlas. Signed 16.16 UVs are relative to the supplied screen origin and wrap modulo 2^32 before extracting the integer texel and repeating within the tile. Clipping preserves this origin. An optional alternate rectangle uses its own UV progression when the primary texel has zero alpha. To retain an indexed mask through palette conversion, encode it explicitly in the atlas alpha channel. An empty alternate leaves all four primary channels intact.
+
+Upload outside the render pass, then call drawHorizontalSpans with the same atlas binding. Use a matching viewport and a linear RGBA8 target without depth; load existing color to preserve untouched pixels. Upload buffers persist across frames. The native GPU equivalence test is vortex_gpu_horizontal_spans.

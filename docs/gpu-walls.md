@@ -54,3 +54,7 @@ respectively. No shade-only difference was observed in these poses.
 The wall shaders are embedded in Vortex::GPU. Non-Apple GPU library builds
 require DXC with SPIR-V support to generate DXIL and SPIR-V. D3D12 and Vulkan
 await native validation. The default CPU-only target has no shader build step.
+
+## Prepared vertical spans
+
+Use a separate Walls instance initialized with initializeVerticalSpans. Upload the CPU sample array once with Materials::initializeSamples (row-major packed RGBA). Each frame, pass the same ColumnSpans and VerticalSpan arrays used by composeVerticalSpans to prepareVerticalSpans, upload outside the render pass and draw with the material binding. Use a matching viewport and a linear RGBA8 color target without a depth attachment. Load existing color to preserve uncovered pixels. Later spans overwrite earlier ones, including alpha. Integer sampling retains phase after clipping and supports negative steps. Instance and transfer buffers are reused across frames. The native GPU regression is vortex_gpu_vertical_spans.

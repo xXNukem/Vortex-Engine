@@ -1,8 +1,10 @@
 #pragma once
 #include "vortex/render/first_person/scene_renderer.h"
+#include "vortex/render/first_person/walls/vertical_spans.h"
 #include <SDL3/SDL_gpu.h>
 
 namespace vortex::gpu {
+class Materials;
 // Atlas texel coordinates for one hit, resolved by the host from its material.
 struct WallTexels { int x, firstRow, rows; };
 using ResolveWall = WallTexels (*)(const void*, const RayHit&);
@@ -18,6 +20,13 @@ public:
     Walls& operator=(const Walls&) = delete;
 
     bool initialize(SDL_GPUTextureFormat colorFormat);
+    // Alternative pipeline for ordered prepared spans. Use a linear RGBA8 target
+    // without depth and a Materials::initializeSamples atlas. Load the target
+    // to preserve untouched pixels. Prepare, upload, then draw with its binding.
+    bool initializeVerticalSpans(SDL_GPUTextureFormat colorFormat);
+    bool prepareVerticalSpans(int width, int height, const first_person::ColumnSpans* columns,
+                              const first_person::VerticalSpan* spans, size_t count,
+                              const Materials& atlas);
     // Resolve each nearest hit to a valid atlas column and contiguous row range.
     // After a successful prepare, upload outside a pass, then draw inside one.
     // Bind an RGBA8 linear atlas with a nearest sampler. The instance data and
@@ -31,6 +40,10 @@ public:
     size_t uploadBytes() const;
 private:
     struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows; };
+    bool initializePipeline(SDL_GPUTextureFormat format, bool prepared);
+    struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; };
+    std::vector<SpanInstance> spans_;
+    bool prepared_{};
     SDL_GPUDevice* device_;
     SDL_GPUGraphicsPipeline* pipeline_{};
     SDL_GPUTransferBuffer* transfer_{};

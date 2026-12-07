@@ -9,9 +9,9 @@ target_include_directories(vortex_gpu PUBLIC
 
 target_sources(vortex_gpu PRIVATE walls.cpp planes.cpp sprites.cpp materials.cpp surface_effects.cpp postprocess.cpp)
 target_link_libraries(vortex_gpu PUBLIC Vortex::CPU)
-foreach(pass IN ITEMS walls planes sprites paint postprocess)
+foreach(pass IN ITEMS walls horizontal prepared planes sprites paint postprocess)
     set(msl ${pass}.hlsl)
-    if(pass STREQUAL walls OR pass STREQUAL planes)
+    if(pass STREQUAL horizontal OR pass STREQUAL prepared OR pass STREQUAL walls OR pass STREQUAL planes)
         set(msl ${pass}.metal)
     endif()
     vortex_embed_shader(TARGETS vortex_gpu HEADER ${pass}_shaders.h HLSL ${pass}.hlsl MSL ${msl})

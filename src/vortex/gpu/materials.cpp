@@ -37,6 +37,23 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
             p[3]=255;
         }
     }
+    if (!uploadAtlas(width,height,rgba.data())) return false;
+    tiles_=std::move(tiles);
+    return true;
+}
+
+bool Materials::initializeSamples(Uint32 width, Uint32 height, const std::vector<Uint32>& samples) {
+    if (atlas_ || !width || !height || Uint64(width)*height != samples.size() ||
+        samples.size() > UINT32_MAX/4) return SDL_SetError("Invalid sample atlas");
+    std::vector<Uint8> rgba(samples.size()*4);
+    for (size_t i=0; i<samples.size(); ++i)
+        for (unsigned c=0; c<4; ++c) rgba[4*i+c]=Uint8(samples[i] >> (24-8*c));
+    if (!uploadAtlas(width,height,rgba.data())) return false;
+    sampleCount_=samples.size();
+    return true;
+}
+
+bool Materials::uploadAtlas(Uint32 width, Uint32 height, const Uint8* rgba) {
     SDL_GPUTextureCreateInfo info{};
     info.type=SDL_GPU_TEXTURETYPE_2D;
     info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -48,15 +65,21 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
     if (!atlas) return false;
     SDL_GPUSamplerCreateInfo point{};
     auto* sampler=SDL_CreateGPUSampler(device_,&point);
-    if (!sampler || !uploadRgba(device_,atlas,rgba.data(),width,height)) {
+    if (!sampler || !uploadRgba(device_,atlas,rgba,width,height)) {
         if (sampler) SDL_ReleaseGPUSampler(device_,sampler);
         SDL_ReleaseGPUTexture(device_,atlas);
         return false;
     }
+    width_=width;
+    height_=height;
     atlas_=atlas;
     sampler_=sampler;
-    tiles_=std::move(tiles);
     return true;
+}
+
+bool Materials::contains(PlaneTile t) const {
+    return t.width && t.height && t.x<=width_ && t.y<=height_ &&
+           t.width<=width_-t.x && t.height<=height_-t.y;
 }
 
 bool Materials::update(size_t id,const Texture& texture) {
