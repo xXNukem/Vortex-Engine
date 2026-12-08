@@ -1,0 +1,32 @@
+#pragma once
+#include <vortex/core/graphics/overlay_layout.h>
+#include <SDL3/SDL_gpu.h>
+#include <memory>
+
+namespace vortex::gpu {
+// In the overlay, zero preserves the world sample. A configurable second key
+// may select a color by the sum of quantized world RGB channels. The optional
+// three channel tables transform the final color. All inputs are borrowed.
+struct OverlayLayers {
+    const std::vector<Uint32>* pixels{};
+    const std::vector<Uint32>* edgeColors{}; // left/right per extension row
+    const ChannelTables* channels{};
+    const std::vector<Uint32>* backdrop{};
+    Uint32 backdropKey{},channelMaximum{};
+    bool logicalTarget{}; // render directly at the overlay's logical resolution
+};
+class OverlayPass {
+public:
+    explicit OverlayPass(SDL_GPUDevice*);
+    ~OverlayPass();
+    bool initialize();
+    // Serialized on the device thread. Source and target must be distinct.
+    // The target matches physical width and total rows (world height with no
+    // overlay), or logicalWidth x logicalRows for a logical target.
+    bool draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const OverlayLayout&,
+              const std::vector<int>& rowMargins,const OverlayLayers&);
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+}

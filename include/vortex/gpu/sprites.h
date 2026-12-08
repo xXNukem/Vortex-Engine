@@ -14,6 +14,9 @@ public:
     Sprites(const Sprites&) = delete;
     Sprites& operator=(const Sprites&) = delete;
     bool initialize(SDL_GPUTextureFormat, const sprites::Bank&);
+    // Update an existing atlas rectangle without reallocating its pipeline or
+    // neighbouring images. The caller updates the borrowed bank after success.
+    bool updateImage(std::size_t index, const sprites::Image&);
     // columnDepthLimit contains the nearest wall ray distance for each column,
     // including rows outside its silhouette. A null pointer means open space.
     bool prepare(const CameraPose&, const sprites::Projection&, const std::vector<sprites::Instance>&);

@@ -1,4 +1,5 @@
 #pragma once
+#include <vortex/gpu/copy_pass.h>
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <vector>
@@ -7,13 +8,16 @@ namespace span_test {
 constexpr int width=64, height=13;
 inline bool check(SDL_GPUDevice* device, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target,
                   SDL_GPUTransferBuffer* download, const std::vector<Uint32>& expected, int frame) {
-    auto* copy=SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureRegion src{};
     src.texture=target; src.w=width; src.h=height; src.d=1;
     SDL_GPUTextureTransferInfo dst{};
     dst.transfer_buffer=download;
-    SDL_DownloadFromGPUTexture(copy,&src,&dst);
-    SDL_EndGPUCopyPass(copy);
+    if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+        SDL_DownloadFromGPUTexture(copy,&src,&dst);
+    })) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return false;
+    }
     auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
     if (!fence) return false;
     bool ok=SDL_WaitForGPUFences(device,true,&fence,1);

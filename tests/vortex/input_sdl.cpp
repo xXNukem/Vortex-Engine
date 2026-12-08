@@ -57,6 +57,13 @@ void testButtonEvents(SDLInput& input)
 
 void testCapture(SDL_Window* window)
 {
+    vortex::input::ModalKeyboard modal(false);
+    check(!modal.update(SDL_SCANCODE_E,true,false),"Unfocused press");
+    modal.focus(true);
+    check(modal.update(SDL_SCANCODE_E,true,false) && modal[SDL_SCANCODE_E],"Modal press");
+    check(!modal.update(SDL_SCANCODE_E,true,true) && modal[SDL_SCANCODE_E],"Modal repeat");
+    modal.focus(false);
+    check(!modal[SDL_SCANCODE_E],"Lost focus retained held key");
     SDLInput input(window, {SDL_SCANCODE_W}, SDL_BUTTON_LEFT);
     check(input.updateCapture(false) == CaptureStatus::Waiting, "Inactive capture was ready");
     check(input.updateCapture(true) == CaptureStatus::Waiting, "Initial activation did not wait");

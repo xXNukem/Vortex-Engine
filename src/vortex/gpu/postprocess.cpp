@@ -1,3 +1,5 @@
+#include <vortex/gpu/copy_pass.h>
+#include "vortex/gpu/render_pass.h"
 #include "vortex/gpu/postprocess.h"
 #include "postprocess_shaders.h"
 #include <algorithm>
@@ -75,12 +77,13 @@ bool Postprocess::cacheBoundaries(int width,int height,FisheyeEffect::Settings s
             SDL_memcpy(data,entries.data(),info.size);
             SDL_UnmapGPUTransferBuffer(device_,transfer);
             if (auto* cmd=SDL_AcquireGPUCommandBuffer(device_)) {
-                auto* copy=SDL_BeginGPUCopyPass(cmd);
                 SDL_GPUTransferBufferLocation src{transfer,0};
                 SDL_GPUBufferRegion dst{buffer,0,info.size};
-                SDL_UploadToGPUBuffer(copy,&src,&dst,false);
-                SDL_EndGPUCopyPass(copy);
-                ok=SDL_SubmitGPUCommandBuffer(cmd);
+                ok=vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+                    SDL_UploadToGPUBuffer(copy,&src,&dst,false);
+                });
+                if (ok) ok=SDL_SubmitGPUCommandBuffer(cmd);
+                else SDL_CancelGPUCommandBuffer(cmd);
             }
         }
         if (transfer) SDL_ReleaseGPUTransferBuffer(device_,transfer);
@@ -165,18 +168,22 @@ bool Postprocess::prepare(SDL_GPUTextureFormat format,int width,int height,Fishe
 }
 
 void Postprocess::composite(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* output) const {
-    if (!active_) return;
+    (void)tryComposite(cmd,output);
+}
+
+bool Postprocess::tryComposite(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* output) const {
+    if (!active_) return true;
     SDL_GPUColorTargetInfo target{};
     target.texture=output;
     target.load_op=SDL_GPU_LOADOP_DONT_CARE;
     target.store_op=SDL_GPU_STOREOP_STORE;
-    auto* pass=SDL_BeginGPURenderPass(cmd,&target,1,nullptr);
-    SDL_BindGPUGraphicsPipeline(pass,pipeline_);
-    SDL_GPUTextureSamplerBinding source{scene_,sampler_};
-    SDL_BindGPUFragmentSamplers(pass,0,&source,1);
-    SDL_BindGPUFragmentStorageBuffers(pass,0,&boundaries_,1);
-    SDL_PushGPUFragmentUniformData(cmd,0,&frame_,sizeof(frame_));
-    SDL_DrawGPUPrimitives(pass,3,1,0,0);
-    SDL_EndGPURenderPass(pass);
+    return recordRenderPass(cmd,target,nullptr,[&](SDL_GPURenderPass* pass) {
+        SDL_BindGPUGraphicsPipeline(pass,pipeline_);
+        SDL_GPUTextureSamplerBinding source{scene_,sampler_};
+        SDL_BindGPUFragmentSamplers(pass,0,&source,1);
+        SDL_BindGPUFragmentStorageBuffers(pass,0,&boundaries_,1);
+        SDL_PushGPUFragmentUniformData(cmd,0,&frame_,sizeof(frame_));
+        SDL_DrawGPUPrimitives(pass,3,1,0,0);
+    });
 }
 }

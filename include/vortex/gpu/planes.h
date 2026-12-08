@@ -1,6 +1,7 @@
 #pragma once
 #include "vortex/render/first_person/planes/plane_renderer.h"
 #include <SDL3/SDL_gpu.h>
+#include "vortex/render/first_person/planes/horizontal_span.h"
 #include <vector>
 
 namespace vortex::gpu {
@@ -10,7 +11,7 @@ struct PlaneTile { Uint32 x, y, width, height; };
 class Materials;
 // Signed 16.16 coordinates at origin, advanced per screen pixel modulo 2^32.
 // Integer texels repeat within the selected atlas rectangle.
-struct HorizontalUV { Sint32 u, v, du, dv; };
+using first_person::HorizontalUV;
 struct HorizontalSpan {
     Sint32 row, begin, end, origin; // Half-open screen interval, independent of UV origin.
     PlaneTile material, alternate;

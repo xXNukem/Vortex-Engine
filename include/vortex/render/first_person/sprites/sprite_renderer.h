@@ -13,6 +13,7 @@ struct Projection {
     // Optional immutable upper bound on depth for every row of each column.
     // The array has width entries and is used only with DepthInput::NoNaN.
     const double* columnDepthLimit = nullptr;
+    double referenceHeight = 150; // Positive logical height used by maxProjectedPixels.
 };
 
 struct Rectangle {

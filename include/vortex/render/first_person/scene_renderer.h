@@ -1,13 +1,16 @@
 #pragma once
+#include <cmath>
+#include <map>
 
 #include "vortex/render/first_person/camera_pose.h"
-#include "vortex/effects/effect_system.h"
+#include "vortex/effects/decal.h"
 #include "vortex/render/first_person/decals/decal_material.h"
 #include "vortex/render/first_person/planes/plane_material.h"
 #include "vortex/render/first_person/postprocess/fisheye_effect.h"
 #include "vortex/render/first_person/raycast/static_ray_grid.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
 #include "vortex/render/first_person/walls/wall_raster.h"
+
 
 namespace vortex::first_person {
 
@@ -16,6 +19,21 @@ struct ColumnProjection {
     double forwardX, forwardY;
     double plane, focal, eyeHeight;
 };
+
+struct StandardProjection {
+    ColumnProjection columns;
+    double planeAndSpriteFocal;
+};
+
+// Horizontal FOV in radians. A positive reference width expands the visible
+// horizontal interval. Plane and sprite focal length has its own reference.
+inline StandardProjection standardProjection(int width,int height,double angle,double eyeHeight,
+        double fov,int referenceWidth=0,int focalWidth=0) {
+    const double tangent=std::tan(fov*.5);
+    const double plane=tangent*double(width)/(referenceWidth>0 ? referenceWidth : width);
+    return {{width,height,std::cos(angle),std::sin(angle),plane,width/(2*plane),eyeHeight},
+            (focalWidth>0 ? focalWidth : width)/(2*tangent)};
+}
 
 // Kept inline for both the renderer and clients that query individual columns.
 constexpr Point columnRay(const ColumnProjection& projection, int column)
@@ -42,6 +60,8 @@ struct View {
     double planeAndSpriteFocal;
     const PreparedRayScene& scene;
     StaticRayGrid* grid = nullptr;
+    WallAttenuation wallAttenuation{};
+    double spriteReferenceHeight = 150; // Positive logical height for sprite size caps.
 };
 
 using ColumnVisitor = bool (*)(void*, int, const RayHit&, const ProjectedColumn&);
@@ -78,12 +98,23 @@ struct SceneStyle {
     void* layerContext = nullptr;
 };
 
+// Derived color and coverage belong to one rendering context. A weak key
+// distinguishes layer lifetimes even when an allocator reuses its address.
+struct PreparedStain {
+    static constexpr int resolution=effects::StainLayer::resolution;
+    std::array<std::uint32_t,resolution*resolution> packed{};
+    std::array<std::uint8_t,resolution> inkFirst{},inkLast{};
+    bool inkBoundsReady=false;
+    std::uint64_t revision=0, paletteSignature=0;
+};
+using StainCache=std::map<std::weak_ptr<const effects::StainLayer>,std::map<const effects::StainLayer*,PreparedStain>,std::owner_less<>>;
 struct RenderBuffers {
     // Depth is populated when sprite layers are supplied. Coverage is populated
     // when planes are supplied. Both use world framebuffer coordinates.
     std::vector<double> depth;
     std::vector<std::pair<int, int>> wallCoverage;
     std::vector<double> wallDepthColumns;
+    StainCache stains;
 };
 
 // Pixels must contain exactly width * height entries.

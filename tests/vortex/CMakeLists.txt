@@ -81,6 +81,10 @@ add_executable(vortex_decal_multithread decal_multithread.cpp)
 target_link_libraries(vortex_decal_multithread PRIVATE Vortex::CPU)
 add_test(NAME vortex_decal_multithread COMMAND vortex_decal_multithread)
 
+add_executable(vortex_grid_planes grid_planes.cpp)
+target_link_libraries(vortex_grid_planes PRIVATE Vortex::CPU)
+add_test(NAME vortex_grid_planes COMMAND vortex_grid_planes)
+
 add_executable(vortex_grid_traversal grid_traversal.cpp)
 target_link_libraries(vortex_grid_traversal PRIVATE Vortex::CPU)
 add_test(NAME vortex_grid_traversal COMMAND vortex_grid_traversal)
@@ -88,3 +92,50 @@ add_test(NAME vortex_grid_traversal COMMAND vortex_grid_traversal)
 add_executable(vortex_vertical_spans vertical_spans.cpp)
 target_link_libraries(vortex_vertical_spans PRIVATE Vortex::CPU)
 add_test(NAME vortex_vertical_spans COMMAND vortex_vertical_spans)
+
+add_executable(vortex_sprite_sampling sprite_sampling.cpp)
+target_link_libraries(vortex_sprite_sampling PRIVATE Vortex::CPU)
+add_test(NAME vortex_sprite_sampling COMMAND vortex_sprite_sampling)
+
+add_executable(vortex_core_geometry core_geometry.cpp)
+target_link_libraries(vortex_core_geometry PRIVATE Vortex::CPU)
+add_test(NAME vortex_core_geometry COMMAND vortex_core_geometry)
+
+if(TARGET SDL3::SDL3)
+    add_test(NAME vortex_parent_sdl COMMAND ${CMAKE_COMMAND}
+        -S "${CMAKE_CURRENT_SOURCE_DIR}/parent_sdl" -B "${CMAKE_CURRENT_BINARY_DIR}/parent_sdl"
+        "-DSDL3_DIR=${SDL3_DIR}")
+endif()
+
+add_executable(vortex_subsystem_contracts subsystem_contracts.cpp)
+target_link_libraries(vortex_subsystem_contracts PRIVATE Vortex::CPU)
+add_test(NAME vortex_subsystem_contracts COMMAND vortex_subsystem_contracts)
+
+if(TARGET Vortex::GPU)
+    add_executable(vortex_copy_pass copy_pass.cpp)
+    target_link_libraries(vortex_copy_pass PRIVATE Vortex::Core SDL3::SDL3)
+    add_test(NAME vortex_copy_pass COMMAND vortex_copy_pass)
+    set_tests_properties(vortex_copy_pass PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(vortex_scene_residency scene_residency.cpp)
+    target_link_libraries(vortex_scene_residency PRIVATE Vortex::GPU)
+    get_target_property(vortex_test_sdl_type SDL3::SDL3 TYPE)
+    if(APPLE AND vortex_test_sdl_type STREQUAL "SHARED_LIBRARY")
+        target_sources(vortex_scene_residency PRIVATE overlay_faults.cpp)
+        target_compile_definitions(vortex_scene_residency PRIVATE VORTEX_TEST_OVERLAY_FAULTS)
+    endif()
+    add_test(NAME vortex_scene_residency COMMAND vortex_scene_residency)
+    set_tests_properties(vortex_scene_residency PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(TARGET Vortex::PresentationSDL)
+    add_executable(vortex_presentation_sdl_tests presentation_sdl.cpp)
+    target_link_libraries(vortex_presentation_sdl_tests PRIVATE Vortex::PresentationSDL)
+    add_test(NAME vortex_presentation_sdl COMMAND vortex_presentation_sdl_tests)
+endif()
+
+if(TARGET Vortex::PresentationSDL)
+    add_executable(vortex_sdl_flat_view sdl_flat_view.cpp)
+    target_link_libraries(vortex_sdl_flat_view PRIVATE Vortex::CPU Vortex::PresentationSDL)
+    add_test(NAME vortex_sdl_flat_view COMMAND vortex_sdl_flat_view)
+endif()

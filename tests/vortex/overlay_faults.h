@@ -1,0 +1,9 @@
+#pragma once
+
+// Enabled only in the native test executable linked to a shared SDL library.
+// The selected SDL entry point rejects one call; every other call uses SDL.
+namespace overlay_faults {
+enum class Boundary { pipelineAfterSampler, map, copy, render, submit };
+void arm(Boundary boundary);
+bool consumed();
+}

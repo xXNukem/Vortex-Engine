@@ -1,0 +1,55 @@
+#pragma once
+#include "vortex/gpu/materials.h"
+#include "vortex/gpu/sprites.h"
+#include "vortex/gpu/postprocess.h"
+#include "vortex/gpu/surface_effects.h"
+
+namespace vortex::gpu {
+// Optional ordered world pass. Device outlives this render-thread owner.
+// Inputs are borrowed during render. colorTarget remains owned here until
+// successful resize or destruction. Submit HUD work after render returns.
+class SceneRenderer {
+public:
+    SceneRenderer(SDL_GPUDevice* device, SDL_GPUTextureFormat format);
+    ~SceneRenderer();
+    // Initializes base passes. A scene providing decals initializes paint on demand;
+    // failure leaves base passes usable and the next request retries.
+    bool initialize();
+    bool resize(int width, int height);
+    // Empty tiles use SceneStyle background colors independently. The centre
+    // horizon row belongs to the ceiling, as in first_person::fillBackground.
+    bool render(const first_person::View&, const first_person::SceneStyle&, const Materials&,
+                ResolveWall, const void* context, PlaneTile floor, PlaneTile ceiling,
+                FisheyeEffect::Settings);
+    // Changes only after replacing the resident sprite bank set.
+    std::uint64_t spriteAtlasGeneration() const { return atlasGeneration_; }
+    void clearPaint() { paint.clear(); }
+    SDL_GPUTexture* colorTarget() const { return worldColor; }
+private:
+    std::unique_ptr<Materials> flatFloor;
+    std::uint32_t flatFloorColor{};
+    void collectBanks(const first_person::SceneStyle&);
+    bool atlasLayoutChanged() const;
+    bool replaceSpriteAtlas();
+    bool refreshSpriteImages();
+    bool prepareLayers(const first_person::SceneStyle&);
+    SDL_GPUDevice* device;
+    SDL_GPUTextureFormat format;
+    Walls walls{device};
+    Planes planes{device};
+    SurfaceEffects paint{device};
+    Postprocess post{device};
+    std::unique_ptr<sprites::Bank> merged;
+    std::unique_ptr<Sprites> spritePass;
+    std::vector<std::pair<std::uint64_t,std::size_t>> resident, requested;
+    std::vector<std::uint64_t> revisions;
+    std::vector<const sprites::Bank*> sources;
+    std::vector<sprites::Instance> objects;
+    std::vector<double> depths;
+    std::vector<decals::Material> palette;
+    SDL_GPUTexture *worldColor{}, *depth{};
+    std::uint64_t atlasGeneration_{};
+    int width{}, height{};
+    bool wallsReady{}, planesReady{}, paintReady{};
+};
+}

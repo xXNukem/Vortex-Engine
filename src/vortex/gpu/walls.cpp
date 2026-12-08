@@ -1,3 +1,4 @@
+#include <limits>
 #include "vortex/gpu/walls.h"
 #include "walls_shaders.h"
 #include "upload_instances.h"
@@ -83,6 +84,57 @@ bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared) {
     return pipeline_ != nullptr;
 }
 
+// The fragment pipeline uses binary32. Keep its continuous column except
+// where a centre would cross a different texel boundary than the CPU sampler.
+void Walls::appendColumn(Column column,const ProjectedColumn& projected) {
+    if (column.rows<=1) { columns_.push_back(column); return; }
+    auto& cache=sampling_[int(column.x)];
+    const double height=projected.unclippedBottom-projected.unclippedTop;
+    const int first=int(column.first),end=int(column.end),rows=int(column.rows);
+    if (cache.top!=projected.unclippedTop || cache.height!=height ||
+        cache.first!=first || cache.end!=end || cache.rows!=rows) {
+        cache.rows=0;
+        cache.exceptions.clear();
+        const auto check=[&](int y) {
+            const float sample=((float(y)+.5f)-column.top)*column.rowsPerPixel;
+            const int encoded=int(std::clamp(sample,0.f,float(rows-1)));
+            const int exact=wallTextureRow(y,projected.unclippedTop,height,rows);
+            if (encoded!=exact) cache.exceptions.push_back({y,exact});
+        };
+        // With less than a quarter pixel of possible binary32 error the
+        // nearest pixel centre is the only candidate at each texel boundary.
+        // Fall back to the full visible range for extreme projections.
+        const double uncertainty=8*std::numeric_limits<float>::epsilon()*
+            (std::abs(projected.unclippedTop)+height+end+1);
+        if (rows<end-first && uncertainty<.25) {
+            for (int row=1;row<rows;++row) {
+                const double boundary=projected.unclippedTop+height*row/rows;
+                if (boundary>=first && boundary<end) check(int(std::floor(boundary)));
+            }
+        } else {
+            for (int y=first;y<end;++y) check(y);
+        }
+        cache.top=projected.unclippedTop; cache.height=height;
+        cache.first=first; cache.end=end; cache.rows=rows;
+    }
+    for (const auto& boundary:cache.exceptions) {
+        if (column.first<boundary.y) {
+            auto before=column;
+            before.end=float(boundary.y);
+            columns_.push_back(before);
+        }
+        auto pixel=column;
+        pixel.first=float(boundary.y);
+        pixel.end=float(boundary.y+1);
+        pixel.rowsPerPixel=0;
+        pixel.texY+=float(boundary.row);
+        pixel.rows=1;
+        columns_.push_back(pixel);
+        column.first=pixel.end;
+    }
+    if (column.first<column.end) columns_.push_back(column);
+}
+
 bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const void* context) {
     return prepare(view,resolve,context,nullptr);
 }
@@ -95,11 +147,12 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
     if (!resolve || w <= 0 || h <= 0 || size_t(w) > UINT32_MAX/sizeof(Column))
         return SDL_SetError("Invalid wall view");
     columns_.reserve(w);
+    sampling_.resize(w);
     viewport_[0] = float(w);
     viewport_[1] = float(h);
     if (spriteColumnDepth) spriteColumnDepth->assign(w, INFINITY);
-    struct State { std::vector<double>* depths; Walls& walls; ResolveWall resolve; const void* context; int height; };
-    State state{spriteColumnDepth,*this,resolve,context,h};
+    struct State { std::vector<double>* depths; Walls& walls; ResolveWall resolve; const void* context; int height; WallAttenuation attenuation; };
+    State state{spriteColumnDepth,*this,resolve,context,h,view.wallAttenuation};
     return first_person::visitWallColumns(view, [](void* data,int x,const RayHit& hit,const ProjectedColumn& p) {
         auto& s = *static_cast<State*>(data);
         if (s.depths) (*s.depths)[x] = hit.distance;
@@ -108,9 +161,9 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
         if (first >= end) return true;
         auto t = s.resolve(s.context,hit);
         if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
-        s.walls.columns_.push_back({float(x),first,end,float(1/(1+hit.distance)),float(p.unclippedTop),
-            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(distanceShade(p.depth)),
-            float(t.x),float(t.firstRow),float(t.rows)});
+        s.walls.appendColumn({float(x),first,end,float(1/(1+hit.distance)),float(p.unclippedTop),
+            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(distanceShade(p.depth, s.attenuation)),
+            float(t.x),float(t.firstRow),float(t.rows)},p);
         return true;
     }, &state);
 }
@@ -159,6 +212,7 @@ size_t Walls::uploadBytes() const {
 }
 
 bool Walls::upload(SDL_GPUCommandBuffer* cmd) {
+    if (uploadBytes()>UINT32_MAX) return SDL_SetError("Wall instance buffer exceeds device range");
     auto bytes = Uint32(uploadBytes());
     const void* data=prepared_ ? static_cast<const void*>(spans_.data()) : columns_.data();
     return detail::uploadInstances(device_,cmd,transfer_,instances_,capacity_,data,bytes);

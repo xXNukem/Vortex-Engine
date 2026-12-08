@@ -125,3 +125,5 @@ The repository's `tests/vortex/CMakeLists.txt` provides examples of direct targe
 ## Multicore CPU dependency
 
 `first_person::RenderWorkers` is part of `Vortex::CPU`; consumers already linking that target do not need a separate render-worker CMake component. The single-threaded entry point remains available alongside the optional persistent worker path. See [rendering](rendering.md).
+
+Installed packages expose Vortex_ARCHITECTURE_CONTRACT and Vortex_SOURCE_FINGERPRINT. The package data directory contains the contract and VortexSourceManifest.txt. Its SHA-256 identifies the engine headers, implementation, build rules and normative contract selected at configure time. Use this fingerprint to distinguish working-tree builds with the same project version. The CPU component imports Core and Threads. SDL presentation, input, audio and GPU are individually selectable components.

@@ -1,8 +1,10 @@
+#include <vortex/gpu/copy_pass.h>
 #include "vortex/gpu/surface_effects.h"
 #include "paint_shaders.h"
 #include "vortex/gpu/diagnostics.h"
-#include "../render/first_person/decals/decal_masks.h"
+#include "../effects/stamp_masks.h"
 #include <SDL3/SDL_timer.h>
+#include <vortex/render/first_person/decals/decal_projection.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,9 +15,7 @@
 namespace vortex::gpu {
 namespace {
 using namespace vortex::decals::mask_detail;
-constexpr double nearClip = 1.0;
-
-#include "paint_geometry.inc"
+using namespace vortex::decals::projection;
 
 struct Instance {
     float box[4],origin[4],u[4],v[4],normal[4];
@@ -281,24 +281,14 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
         for(size_t index=0;index<marks.size();++index) {
             const auto& d=marks[index];
             s.geometryCache[index]=State::geometry(d);
-            if(!d.visible || d.material>=materials.size() || !finite(d.point) || !finite(d.normal) ||
-               !finite(d.rotation) || !(d.width>0 && d.width<=1e6 && d.height>0 && d.height<=1e6)) continue;
-            double forward=(d.point.x-view.camera.x)*p.forwardX+(d.point.y-view.camera.y)*p.forwardY;
-            if(forward+(d.width+d.height)*.5<nearClip) continue;
-            bool wall=d.surface==effects::Surface::Wall;
-            if(wall) {
-                if(std::abs(d.normal.z)>.1 || std::hypot(d.normal.x,d.normal.y)<.8 ||
-                    (view.camera.x-d.point.x)*d.normal.x+(view.camera.y-d.point.y)*d.normal.y<=0) continue;
-            } else if(d.surface==effects::Surface::Floor) {if(std::abs(d.point.z)>1) continue;}
-            else if(d.surface==effects::Surface::Ceiling) {if(std::abs(d.point.z-view.wallHeight)>1) continue;}
-            else continue;
-            Axes a=axes(d);
-            auto box=bounds(d,a,view);
-            if(!box) continue;
+            const auto surface=decals::projection::projectSurface(d,view,materials.size());
+            if (!surface) continue;
+            const auto& a=surface->basis;
+            const auto& box=surface->box;
             if(s.samples.size()>UINT32_MAX/sizeof(Pair)-4096) return SDL_SetError("Paint storage exhausted");
             Uint32 base=s.source(d);
             double plane=(d.point.x-view.camera.x)*d.normal.x+(d.point.y-view.camera.y)*d.normal.y;
-            Instance inst{{float(box->x0),float(box->y0),float(box->x1),float(box->y1)},
+            Instance inst{{float(box.x0),float(box.y0),float(box.x1),float(box.y1)},
                 {float(d.point.x-view.camera.x),float(d.point.y-view.camera.y),float(d.point.z),float(s.instances.size())},
                 {float(a.u.x/d.width),float(a.u.y/d.width),float(a.u.z/d.width),0},
                 {float(a.v.x/d.height),float(a.v.y/d.height),float(a.v.z/d.height),0},
@@ -361,31 +351,33 @@ bool SurfaceEffects::upload(SDL_GPUCommandBuffer* cmd) {
     for(auto c:s.paletteChanges) append(s.colors.data()+c.start,sizeof(Pair)*c.count);
     append(s.instances.data(),verts);append(s.depths.data(),cols);append(s.mapData.data(),maps);
     SDL_UnmapGPUTransferBuffer(s.gpu,s.transfer);
-    auto* copy=SDL_BeginGPUCopyPass(cmd);
-    auto storage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
-    bool ok=s.ink.reserve(s.gpu,copy,Uint32(s.samples.size()*sizeof(Pair)),storage,true) &&
-        s.palette.reserve(s.gpu,copy,Uint32(s.colors.size()*sizeof(Pair)),storage,false) &&
-        s.vertices.reserve(s.gpu,copy,Uint32(verts),SDL_GPU_BUFFERUSAGE_VERTEX,false) &&
-        s.columns.reserve(s.gpu,copy,Uint32(cols),storage,false) &&
-        s.maps.reserve(s.gpu,copy,Uint32(maps),storage,false);
-    if(ok) {
-        Uint32 off=0;
-        auto send=[&](Buffer& b,Uint32 dst,Uint32 bytes,bool cycle){
-            SDL_GPUTransferBufferLocation src{s.transfer,off};
-            SDL_GPUBufferRegion region{b.handle,dst,bytes};
-            SDL_UploadToGPUBuffer(copy,&src,&region,cycle);
-            off+=bytes;
-        };
-        for(auto c:s.changes) send(s.ink,c.start*sizeof(Pair),c.count*sizeof(Pair),false);
-        for(auto c:s.paletteChanges) send(s.palette,c.start*sizeof(Pair),c.count*sizeof(Pair),false);
-        if(verts) {send(s.vertices,0,Uint32(verts),true);s.lastInstances=s.instances;}
-        if(cols) {send(s.columns,0,Uint32(cols),true);s.lastDepths=s.depths;}
-        if(maps) {send(s.maps,0,Uint32(maps),true);s.lastMaps=s.mapData;}
-        s.paletteChanges.clear();s.changes.clear();
-        s.statistics={s.instances.size(),dirty,pal,verts+cols+maps,
-            size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+s.columns.capacity+s.maps.capacity+s.transferSize,s.statistics.paintUpdateNS};
-    }
-    SDL_EndGPUCopyPass(copy);return ok;
+    bool ok=false;
+    if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+        auto storage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+        ok=s.ink.reserve(s.gpu,copy,Uint32(s.samples.size()*sizeof(Pair)),storage,true) &&
+            s.palette.reserve(s.gpu,copy,Uint32(s.colors.size()*sizeof(Pair)),storage,false) &&
+            s.vertices.reserve(s.gpu,copy,Uint32(verts),SDL_GPU_BUFFERUSAGE_VERTEX,false) &&
+            s.columns.reserve(s.gpu,copy,Uint32(cols),storage,false) &&
+            s.maps.reserve(s.gpu,copy,Uint32(maps),storage,false);
+        if(ok) {
+            Uint32 off=0;
+            auto send=[&](Buffer& b,Uint32 dst,Uint32 bytes,bool cycle){
+                SDL_GPUTransferBufferLocation src{s.transfer,off};
+                SDL_GPUBufferRegion region{b.handle,dst,bytes};
+                SDL_UploadToGPUBuffer(copy,&src,&region,cycle);
+                off+=bytes;
+            };
+            for(auto c:s.changes) send(s.ink,c.start*sizeof(Pair),c.count*sizeof(Pair),false);
+            for(auto c:s.paletteChanges) send(s.palette,c.start*sizeof(Pair),c.count*sizeof(Pair),false);
+            if(verts) {send(s.vertices,0,Uint32(verts),true);s.lastInstances=s.instances;}
+            if(cols) {send(s.columns,0,Uint32(cols),true);s.lastDepths=s.depths;}
+            if(maps) {send(s.maps,0,Uint32(maps),true);s.lastMaps=s.mapData;}
+            s.paletteChanges.clear();s.changes.clear();
+            s.statistics={s.instances.size(),dirty,pal,verts+cols+maps,
+                size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+s.columns.capacity+s.maps.capacity+s.transferSize,s.statistics.paintUpdateNS};
+        }
+    })) return false;
+    return ok;
 }
 void SurfaceEffects::draw(SDL_GPUCommandBuffer* cmd,SDL_GPURenderPass* pass) const {
     auto& s=*state_;

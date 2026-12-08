@@ -30,14 +30,16 @@ Vortex is not destined to remain just a low-level API. The present API is the fo
 
 | Area | State and location | Owns | Does NOT own |
 | --- | --- | --- | --- |
-| **Core** | Existing: `include/vortex/core/` | Math, geometry, colors, texture data types | SDL3, window, game rules |
-| **Render** | Existing: `include/vortex/render/`, `src/vortex/render/`, `Vortex::CPU` | Raycasting, projection, prepared scene rendering, walls/planes/sprites, depth, effects, multicore workers | Loading specific game map files, simulating movement, window creation |
+| **Core** | Existing: `include/vortex/core/`, `Vortex::Core` | Math, geometry, colors, texture data types | SDL3, window, game rules |
+| **Render** | Existing: `include/vortex/render/`, `src/vortex/render/`, `Vortex::CPU` | Raycasting, projection, prepared scene rendering, walls/planes/sprites, depth, decal composition, multicore workers | Loading specific game map files, simulating movement, window creation |
+| **GPU rendering** | Optional `Vortex::GPU`, `include/vortex/gpu/` | Standard scene composition, individual GPU passes and resident render resources | Window ownership, game asset selection and gameplay pass triggers |
+| **Effects** | Existing: `include/vortex/effects/`, part of `Vortex::CPU` | Particle simulation, impact queries and surface attachment | Gameplay triggers and asset selection |
 | **Audio** | Existing: `include/vortex/audio/`, `src/vortex/audio/`, `Vortex::Audio`, `Vortex::AudioSDL` | Sample mixing and optional SDL output | Proprietary audio decoding, gameplay sound decisions |
 | **Input** | Existing: `include/vortex/input/`, `src/vortex/input/`, `Vortex::InputSDL` | Device state, keyboard, mouse, focus, relative capture transitions | Game action policies, weapon cadence, player physics |
 | **Scene** | Planned | User-friendly authored levels/scenes, conversion to low-level renderer's generic scene | Game-specific file formats and rules |
 | **Resources** | Planned | Reusable asset representation, lifecycle and generic loaders | Proprietary game archives and original format quirks |
-| **World** | Planned | Spatial queries and optional reusable collision operations | Mandatory universal physics or game-specific collision policy |
-| **Platform** | Planned | Generic lifecycle/presentation abstractions and optional platform backends | Raycasting and gameplay logic |
+| **World** | Positioned-link search in `include/vortex/world/navigation.h` | Spatial queries and optional reusable collision operations | Mandatory universal physics or game-specific collision policy |
+| **Platform** | Optional `Vortex::PresentationSDL`; additional lifecycle services planned | Generic lifecycle/presentation abstractions and optional platform backends | Raycasting and gameplay logic |
 | **Runtime / high-level API** | Planned | Straightforward **opt-in** composition: window, scene, camera, input, update and rendering | Forcing all games to use one loop, AI or physics system |
 | **Tools** | Planned | Vortex-native level/editor workflows, import/export, visualization and diagnostics | Required runtime dependencies of the engine |
 
@@ -84,7 +86,7 @@ A developer unfamiliar with Extremis RE should be able to build and run a minima
 
 **Normal code changes:** read `AGENTS.md`, this contract and the actual implementation. Identify the *existing owning module*, change only the smallest necessary surface, add focused tests and protect existing consumers.
 
-**Architecture changes:** moving ownership, introducing or renaming modules, reversing/adding substantial dependencies, new mandatory frameworks, broad public API rewrites, replacing the renderer or game physics, or changing the declared mission require all of the following **before code changes**:
+**Structural architecture changes:** changing the agreed owner of a mechanism, introducing or renaming modules, reversing/adding substantial dependencies, new mandatory frameworks, broad public API rewrites, replacing the renderer or game physics, or changing the declared mission require all of the following **before code changes**:
 
 1. State the concrete, observed problem and why current module ownership cannot solve it.
 2. Describe the exact proposed difference, affected modules/public APIs, risks, compatibility and tests.
@@ -104,3 +106,59 @@ If a task can be fulfilled within the agreed boundaries, **do not propose a new 
 - **VORTEX-GPU-005 — Materials and lighting.** The optional GPU module owns immutable base-color atlases for opaque surfaces. Material IDs select stable texel rectangles. Wall distance attenuation, unlit plane RGB and sprite index masks follow their respective CPU rules. See [materials and validation](gpu-materials.md).
 - **VORTEX-GPU-006 — Particles and persistent surface effects.** The GPU module consumes public particle visuals and ordered decals from the effects module. It owns resident indexed paint, palette updates and the surface draw between base materials and sprites. See [effects and validation](gpu-effects.md).
 - **VORTEX-GPU-007 — Fisheye and postprocessing.** The optional GPU module owns a reusable scene color target and a final color-only pass. Hosts render world layers before composition and can render overlays afterwards. See [fisheye and validation](gpu-fisheye.md).
+
+- **Sprite sampling API.** Render owns the portable pixel-center coverage and texel selection functions shared by CPU, GPU and external callers. See [current architecture](architecture.md).
+
+### ARCH-005 — Mechanisms, policies and adapters
+
+Core owns value operations on points, segments and RGB images. Render owns ray intersections, projection, distance attenuation, rasterization, physical sampling, ordered spans and workers. AudioSDL owns the output device and synchronization of a borrowed PCM producer. These capabilities are available independently of a game scene.
+
+The game decides which surfaces move, how phase advances, which contacts block passage, which animation frame or shade table applies, and when voices start or stop. Data adapters supply the endpoints, palette choices, draw order and PCM sources needed by the owning engine operation. Device capture and playback belong to their backends. Window ownership, logical resolution, time policy and event dispatch remain with the application.
+
+A moving leaf can use Core segment interpolation and the existing dynamic ray surfaces. No common door state machine, dynamic colored-light system or universal animation clock has been established. A future implementation needs a concrete consumer and must preserve the low-level APIs.
+
+### ARCH-007 — Prepared spans, contacts and device boundaries
+
+Render composes prepared horizontal CPU spans with the same signed 16.16 coordinate contract used by GPU. The host chooses sampling phase, visibility, indexed materials and fallback imagery. Standard walls accept ambient fraction and half-intensity distance; capped sprites accept a logical reference height. Defaults preserve existing output.
+
+Core owns inclusive finite ray/segment contact, including collinear overlap; Render owns forward-only prepared ray hits. AudioSDL owns both callback and queued mono PCM output. Applications own cues, rates and replacement policy. SDL input and audio backends require Vortex's explicit build option even when a parent project already uses SDL.
+
+Render consumes world decal data; Effects supplies simulation and a sprite adapter. Both fit the CPU target without a link cycle or a required SDL backend. Door state machines, advanced lighting, general animation and additional platform services remain future work.
+
+### Scene and platform ownership (ARCH-009)
+
+The standard GPU scene compositor owns render targets, depth, pass order, postprocessing and ordered sprite-bank residency. Individual passes remain public. Consumers select layer semantics and materials. Acquire in-place mutation through Bank::editImage before publishing a frame. Legacy direct image access requires advancing the version before the next render.
+
+Core owns bounded geometry, circle sliding, polygon queries, rational interval conversion, indexed materials and packed image operations. Positioned-link navigation searches using caller-provided traversal and cost policies. Effects owns contact geometry and surface transforms. Render owns conventional projection, billboard queries, opacity splits and ordered span batches. Consumers supply access rules, collision candidates, image masks, palette tables, sampling conventions and gameplay responses.
+
+PresentationSDL is an optional SDL3 component for texture upload, destination rectangles and a scoped logical-presentation, scale and color guard with explicit blend-mode capture. Applications own windows, frame timing, capture and presentation. Core is available as a header-only CMake component.
+
+## ARCH-013 — Mandatory ownership review before and after implementation
+
+Vortex owns reusable mechanisms and their generic orchestration for classic FPS games, from primitives to complete optional subsystems. One production implementation can establish the need. A coherent capability must have meaningful semantics independent of the consumer; generic parameter types alone are insufficient. Games own proprietary resources and formats, configuration, original rules, gameplay decisions and the order of game events.
+
+A configurable policy selects among valid behaviours of a mechanism. A data adapter translates representations, selects parameters and connects game policies to engine calls. A platform backend owns device operations and resource lifecycle. Image traversal, scaling and composition, rasterization, contact resolution, PCM mixing, generic pass coordination, device management, input tracking and time conversion each require an explicit ownership decision even inside an adapter.
+
+Before adding functionality, identify its mechanisms, inspect existing APIs and reuse compatible ones. For a missing reusable capability, identify its owning module and propose the smallest coherent extension. Ordinary migration to an existing public API requires no additional structural approval. Disruptive architectural changes remain subject to the change-control process above.
+
+Before declaring completion, inventory every equivalent production path by behaviour, including CPU, GPU, fallbacks, cinematics, menus, HUD, presentation and runtime tools. For each, record its owner, actual API call, removed implementation, focused validation and any proven semantic difference. An extraction remains open while an equivalent implementation lacks justification. Each exception names its file and function, incompatible behaviour, owner, evidence, scope and removal condition. Original provenance, a single consumer, a missing API or a passing suite alone cannot justify an exception.
+
+Public contracts specify applicable units, coordinates, coverage, sampling, ownership, lifetime, resource identity and revision, invalidation, failure and retry. Equivalent CPU and GPU capabilities share these contracts. Validate full, partial and absent material inputs where supported. Declare direct target dependencies and exercise optional components independently. Record the selected Vortex source or package, revision and local modifications used in validation. Resolve this contract from that instance and report divergences from pinned or vendored copies. Local instructions must preserve these requirements.
+
+### ARCH-014 — Semantic differences and temporary exceptions
+
+A different result from an existing API establishes a distinct semantic requirement. Evaluate whether the mechanism can be specified and tested using game-independent inputs, including its traversal order, coverage, rounding and failure behaviour. If so, its owning engine module must offer the compatible operation or a specialized integration alongside the existing defaults. The game selects the convention and supplies its policy. Retaining a reusable mechanism in a consumer requires a concrete impediment to engine ownership, evidence of its impact and a condition for revisiting it. Record a demonstrated pixel difference as evidence for selecting or extending the engine operation.
+
+### ARCH-017 — Tabulated grids, indexed billboards and prepared GPU scenes
+
+Render owns projection from caller-supplied direction, angular-offset, slope and distance tables. It computes fixed-point crossings and inset contacts, visits cells near to far within each ray (columns may execute concurrently in any order) and composes cell-resolved horizontal surfaces. CPU drawing and horizontal interval emission use the same row traversal. Hosts interpret level attributes and select material, lighting, visibility and panorama conventions.
+
+Render also owns indexed billboard projection, strict primary-depth clipping, stable far-to-near ordering, paired native samples, fractional physical samples and logical mask composition. The caller supplies placements in tie order, index planes, style selection and the 256-color palette. Shared column spans express the resulting palette indices for either backend.
+
+GPU owns material packing, resident atlas replacement, reusable pass buffers, uploads and command submission for prepared spans. The application supplies the ordered descriptors and a compatible target. An absent catalog entry can remain unused. Referencing it fails preparation. Candidate materials become current after successful initialization. Record failures cancel the command and uncommitted uploads can be retried.
+
+### Ownership of mutable assets and presentation
+
+Every extraction covers all equivalent production paths and removes the replaced implementation. A passing first consumer leaves the extraction open if another production path still implements the same mechanism. Preserve proprietary readers and game policy at the boundary. Validate public input, lifetime, resource identity, failure recovery, concurrency and CPU/GPU equivalence with a case independent of the consumer. Recheck the affected call graph after migration.
+
+Simulation publishes indexed image edits before rendering. GPU preserves unchanged atlas regions and commits replacements after successful upload. Each CPU rendering context owns its derived stain colors; views may share immutable simulation layers and use independent palettes. The application supplies logical overlay pixels, edge policies and color tables. Core handles physical coverage and GPU owns coordinate buffers, staging, transfers and submission. Installed packages identify the source manifest and distribute this contract.

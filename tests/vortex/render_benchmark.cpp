@@ -393,10 +393,18 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
     }
     FisheyeEffect effect({1.17, scene.strength});
     LayerObservation observation;
-    SceneStyle style{wallMaterial, &materials, 0x5072a4ff, 0x17161cff,
-                     scene.planes ? &planes : nullptr, scene.scalar ? 193.5 : 384.0,
-                     layers.data(), scene.sprites ? layers.size() : 0, scene.effect ? &effect : nullptr,
-                     layerObservation, &observation};
+    SceneStyle style{};
+    style.wallMaterial = wallMaterial;
+    style.wallContext = &materials;
+    style.ceilingColor = 0x5072a4ff;
+    style.floorColor = 0x17161cff;
+    style.planes = scene.planes ? &planes : nullptr;
+    style.planeRepeat = scene.scalar ? 193.5 : 384.0;
+    style.layers = layers.data();
+    style.layerCount = scene.sprites ? layers.size() : 0;
+    style.fisheye = scene.effect ? &effect : nullptr;
+    style.observeLayer = layerObservation;
+    style.layerContext = &observation;
     std::vector<std::uint32_t> pixels;
     RenderBuffers buffers;
     const double focal = width * .69;

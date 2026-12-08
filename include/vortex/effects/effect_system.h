@@ -2,29 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <array>
+#include "vortex/effects/contact.h"
+#include "vortex/effects/decal.h"
 #include <memory>
 #include <unordered_map>
 #include <optional>
 #include <vector>
 
 namespace vortex::effects {
-
-struct Vec3 { double x = 0, y = 0, z = 0; };
-enum class Surface : std::uint8_t { Wall, Floor, Ceiling, Other };
-enum class MarkShape : std::uint8_t { Drop, Splash, Streak };
-
-// The host supplies collision queries. Vortex does not interpret sector, wall or enemy data.
-struct Impact {
-    Vec3 point{}, normal{};
-    std::uint32_t surfaceId = 0;
-    Surface surface = Surface::Other;
-    // Optional attachment to a moving surface, with a rest-frame position.
-    bool attached = false;
-    Vec3 restPoint{};
-};
-using Trace = std::optional<Impact> (*)(void* context, Vec3 from, Vec3 to);
-struct CollisionQuery { Trace trace = nullptr; void* context = nullptr; };
 
 struct Burst {
     Vec3 origin{};
@@ -41,7 +26,7 @@ struct Burst {
     double horizontalDamping = 0; // Optional air resistance, inverse seconds.
     double visualScale = 1; // Independent of the surface-mark size.
     double originJitter = 0; // World-space emission radius. Zero preserves legacy behavior.
-    std::uint8_t maxProjectedPixels = 3; // Size cap for this burst, 320x150 logical pixels.
+    std::uint8_t maxProjectedPixels = 3; // Size cap for this burst, logical pixels at the sprite projection reference height.
 };
 
 struct Particle {
@@ -53,43 +38,6 @@ struct Particle {
     double horizontalDamping = 0, visualScale = 1;
     std::uint8_t maxProjectedPixels = 3;
 };
-
-// Mutable only during the host's simulation phase, before the renderer starts.
-// A surface tile stores combined marks in material-indexed alpha texels.
-// Several impacts on the same tile increase coverage without adding draw calls.
-struct StainTexel { std::uint32_t material = 0; std::uint8_t coverage = 0, shade = 3; };
-struct StainLayer {
-    static constexpr int resolution = 32; // Source-like world paint cell, independent of framebuffer resolution.
-    std::array<StainTexel, resolution * resolution> texels{};
-    // Premultiplied RGB + alpha in 0xRRGGBBAA. Rebuilt only after a stamp
-    // or when the host changes the material palette; never inside workers.
-    std::array<std::uint32_t, resolution * resolution> packed{};
-    // Row-wise nonzero baked alpha bounds; rebuilt on revision/palette changes.
-    std::array<std::uint8_t, resolution> inkFirst{}, inkLast{};
-    bool inkBoundsReady = false;
-    std::uint64_t revision = 0, preparedRevision = ~std::uint64_t(0), paletteSignature = 0;
-    int left=resolution, top=resolution, right=0, bottom=0; // Painted texel bounds.
-};
-
-// Render data: stays in world coordinates, with no SDL, game-bank or texture ownership.
-struct Decal {
-    Vec3 point{}, normal{};
-    std::uint32_t surfaceId = 0, material = 0, variation = 0;
-    Surface surface = Surface::Other;
-    MarkShape shape = MarkShape::Drop;
-    double width = 0, height = 0, rotation = 0;
-    bool attached = false, visible = true;
-    Vec3 restPoint{};
-    // Optional accumulated stain layer; null retains the existing individual decal path.
-    std::shared_ptr<StainLayer> stain;
-    std::int64_t tileU = 0, tileV = 0;
-};
-
-// A game resolves its own moving surface IDs into world-space poses.
-// The core knows nothing of doors, lifts, destructible geometry or SDL.
-struct SurfacePose { Vec3 point{}, normal{}; bool visible = true; };
-using SurfaceResolver = std::optional<SurfacePose> (*)(const void*, std::uint32_t, Vec3);
-struct SurfaceQuery { SurfaceResolver resolve = nullptr; const void* context = nullptr; };
 
 // Default keeps legacy individual decals for existing games and tests.
 // opt-in accumulation stores a tile per affected region rather than a decal per droplet.

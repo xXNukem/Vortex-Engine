@@ -5,7 +5,19 @@
 
 int main()
 {
+    float output[]={.75f,-.5f,.5f};
+    const float contribution[]={.75f,-.75f,-.25f};
+    vortex::audio::addSaturated(output,contribution,3);
+    if(output[0]!=1.f || output[1]!=-1.f || output[2]!=.25f) return 1;
+
     using namespace vortex::audio;
+    std::vector<float> shaped;
+    prepareOneShot({1,-1,.5f,-.5f},shaped,.5f,4);
+    if (shaped!=std::vector<float>{.125f,-.25f,.125f,-.0625f}) return 8;
+    prepareOneShot({1},shaped,.5f,0);
+    if (shaped!=std::vector<float>{.5f}) return 9;
+    const auto normalized=pcm16ToFloat(std::array<std::int16_t,3>{-32768,0,16384});
+    if (normalized!=std::array<float,3>{-1,0,.5f}) return 10;
     Mixer mixer({2, 0, 0.5f});
     mixer.setSamples({
         {{1.0f, 0.5f, -1.0f}, 0.5f, std::nullopt},

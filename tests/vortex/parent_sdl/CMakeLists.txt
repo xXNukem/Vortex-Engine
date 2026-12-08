@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+project(VortexParentSDL LANGUAGES CXX)
+find_package(SDL3 CONFIG REQUIRED)
+set(VORTEX_ENABLE_SDL3 OFF CACHE BOOL "" FORCE)
+set(VORTEX_ENABLE_GPU OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(VORTEX_INSTALL OFF)
+add_subdirectory("../../.." vortex)
+if(TARGET Vortex::PresentationSDL OR TARGET Vortex::AudioSDL OR TARGET Vortex::InputSDL OR TARGET Vortex::GPU
+   OR NOT TARGET Vortex::CPU OR NOT TARGET Vortex::Audio)
+    message(FATAL_ERROR "Vortex component selection depends on parent targets")
+endif()

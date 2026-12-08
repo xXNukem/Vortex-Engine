@@ -12,5 +12,5 @@ void renderPass(const first_person::View& view, const std::vector<effects::Decal
                 std::vector<std::uint32_t>& pixels,
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
-                detail::WorkerPool* pool);
+                detail::WorkerPool* pool, first_person::StainCache* cache=nullptr);
 } // namespace vortex::decals

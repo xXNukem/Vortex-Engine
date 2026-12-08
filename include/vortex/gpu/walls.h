@@ -40,6 +40,14 @@ public:
     size_t uploadBytes() const;
 private:
     struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows; };
+    struct BoundarySample { int y,row; };
+    struct ColumnSampling {
+        double top{},height{};
+        int rows{},first{},end{};
+        std::vector<BoundarySample> exceptions;
+    };
+    void appendColumn(Column,const ProjectedColumn&);
+    std::vector<ColumnSampling> sampling_;
     bool initializePipeline(SDL_GPUTextureFormat format, bool prepared);
     struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; };
     std::vector<SpanInstance> spans_;

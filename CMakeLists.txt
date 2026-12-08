@@ -5,7 +5,7 @@ project(VortexEngine
     LANGUAGES CXX
 )
 
-option(VORTEX_ENABLE_SDL3 "Build the SDL3 audio and input backends" ON)
+option(VORTEX_ENABLE_SDL3 "Build the SDL3 audio, input and presentation backends" ON)
 
 option(VORTEX_ENABLE_GPU "Build the SDL3 GPU backend and prototype" OFF)
 
@@ -18,10 +18,6 @@ include(CTest)
 include(cmake/VortexShaders.cmake)
 add_subdirectory(src/vortex)
 
-if(BUILD_TESTING)
-    add_subdirectory(tests/vortex)
-endif()
-
 if(VORTEX_ENABLE_GPU)
     find_package(SDL3 3.2 CONFIG REQUIRED)
     add_subdirectory(src/vortex/gpu)
@@ -29,6 +25,10 @@ if(VORTEX_ENABLE_GPU)
     if(VORTEX_BUILD_GPU_DEMO)
         add_subdirectory(examples/gpu)
     endif()
+endif()
+
+if(BUILD_TESTING)
+    add_subdirectory(tests/vortex)
 endif()
 
 option(VORTEX_INSTALL "Install the Vortex libraries, headers and CMake package" ON)
@@ -43,42 +43,29 @@ include(CMakePackageConfigHelpers)
 set_target_properties(vortex_cpu PROPERTIES EXPORT_NAME CPU)
 set_target_properties(vortex_audio PROPERTIES EXPORT_NAME Audio)
 
-install(TARGETS vortex_cpu vortex_audio
-    EXPORT VortexTargets
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-
-if(VORTEX_ENABLE_GPU)
-    install(TARGETS vortex_gpu EXPORT VortexTargets)
-endif()
-
 set(VORTEX_HAS_AUDIO_SDL OFF)
 set(VORTEX_HAS_INPUT_SDL OFF)
-
+foreach(component Core CPU Audio GPU AudioSDL InputSDL PresentationSDL)
+    if(TARGET Vortex::${component})
+        get_target_property(target Vortex::${component} ALIASED_TARGET)
+        set_target_properties(${target} PROPERTIES EXPORT_NAME ${component})
+        install(TARGETS ${target} EXPORT Vortex${component}Targets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+        install(EXPORT Vortex${component}Targets NAMESPACE Vortex::
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex)
+    endif()
+endforeach()
 if(TARGET vortex_audio_sdl)
     set(VORTEX_HAS_AUDIO_SDL ON)
-    set_target_properties(vortex_audio_sdl PROPERTIES EXPORT_NAME AudioSDL)
-
-    install(TARGETS vortex_audio_sdl
-        EXPORT VortexTargets
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
 endif()
-
+set(VORTEX_HAS_PRESENTATION_SDL OFF)
+if(TARGET vortex_presentation_sdl)
+    set(VORTEX_HAS_PRESENTATION_SDL ON)
+endif()
 if(TARGET vortex_input_sdl)
     set(VORTEX_HAS_INPUT_SDL ON)
-    set_target_properties(vortex_input_sdl PROPERTIES EXPORT_NAME InputSDL)
-
-    install(TARGETS vortex_input_sdl
-        EXPORT VortexTargets
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
 endif()
 
 install(DIRECTORY include/vortex/
@@ -89,15 +76,26 @@ install(DIRECTORY include/vortex/
         PATTERN "*.tpp"
 )
 
-install(EXPORT VortexTargets
-    FILE VortexTargets.cmake
-    NAMESPACE Vortex::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex
-)
+# The source fingerprint distinguishes local builds that share a version or Git HEAD.
+file(GLOB_RECURSE vortex_inputs CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "include/vortex/*" "src/vortex/*" "cmake/*")
+list(APPEND vortex_inputs "CMakeLists.txt" "docs/architecture-contract.md")
+list(SORT vortex_inputs)
+set(vortex_manifest "")
+foreach(input IN LISTS vortex_inputs)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
+    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${input}" input_hash)
+    string(APPEND vortex_manifest "${input_hash}  ${input}\n")
+endforeach()
+string(SHA256 VORTEX_SOURCE_FINGERPRINT "${vortex_manifest}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt" "${vortex_manifest}")
+install(FILES docs/architecture-contract.md "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/Vortex")
 
 configure_package_config_file(
     cmake/VortexConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfig.cmake"
+    PATH_VARS CMAKE_INSTALL_DATADIR
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex
 )
 

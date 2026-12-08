@@ -1,4 +1,5 @@
 #pragma once
+#include <vortex/gpu/copy_pass.h>
 #include <SDL3/SDL_gpu.h>
 #include <cstring>
 
@@ -28,11 +29,10 @@ inline bool uploadInstances(SDL_GPUDevice* device_, SDL_GPUCommandBuffer* cmd,
     if (!ptr) return false;
     std::memcpy(ptr,data,bytes);
     SDL_UnmapGPUTransferBuffer(device_,transfer_);
-    auto* pass = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTransferBufferLocation source{transfer_,0};
     SDL_GPUBufferRegion dest{instances_,0,bytes};
-    SDL_UploadToGPUBuffer(pass,&source,&dest,true);
-    SDL_EndGPUCopyPass(pass);
-    return true;
+    return vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
+        SDL_UploadToGPUBuffer(pass,&source,&dest,true);
+    });
 }
 }

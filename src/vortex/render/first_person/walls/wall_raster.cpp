@@ -20,7 +20,12 @@ ProjectedColumn projectWall(int height, double focal, double eyeHeight,
 
 double distanceShade(double depth)
 {
-    return 0.2 + 0.8 / (1.0 + depth / 700.0);
+    return distanceShade(depth, {});
+}
+
+double distanceShade(double depth, WallAttenuation attenuation)
+{
+    return attenuation.ambient + (1.0 - attenuation.ambient) / (1.0 + depth / attenuation.halfDistance);
 }
 
 std::uint32_t rgbaPixel(Rgb color, double shade)
@@ -35,8 +40,17 @@ std::pair<int, int> rasterizeWallColumn(
     double wallDistance, const ProjectedColumn& projected, const Texture* texture,
     int textureX, Rgb baseColor, std::vector<double>* depth)
 {
+    return rasterizeWallColumn(pixels, width, height, column, wallDistance, projected,
+                               texture, textureX, baseColor, depth, {});
+}
+
+std::pair<int, int> rasterizeWallColumn(
+    std::vector<std::uint32_t>& pixels, int width, int height, int column,
+    double wallDistance, const ProjectedColumn& projected, const Texture* texture,
+    int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation)
+{
     const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
-    const double shade = distanceShade(projected.depth);
+    const double shade = distanceShade(projected.depth, attenuation);
     const int begin = int(std::ceil(std::clamp(projected.unclippedTop, 0.0,
                                               double(height)) - 0.5));
     const int end = int(std::ceil(std::clamp(projected.unclippedBottom, 0.0,
@@ -82,15 +96,12 @@ std::pair<int, int> rasterizeWallColumn(
     // Sample the unclipped projection in both directions so clipping only crops.
     if (cachedShade) {
         drawRows([&](int y) {
-            const double v = (y + 0.5 - projected.unclippedTop) / projectedHeight;
-            const int texelY = int(v * cachedRows);
-            const int row = texelY < 0 ? 0 : texelY >= cachedRows ? cachedRows - 1 : texelY;
+            const int row=wallTextureRow(y,projected.unclippedTop,projectedHeight,cachedRows);
             return shadedTexels[row];
         });
     } else if (texture) {
         drawRows([&](int y) {
-            const double v = (y + 0.5 - projected.unclippedTop) / projectedHeight;
-            const int textureY = std::clamp(int(v * texture->height), 0, texture->height - 1);
+            const int textureY=wallTextureRow(y,projected.unclippedTop,projectedHeight,texture->height);
             const auto color = texture->pixels[std::size_t(textureY) * texture->width + textureX];
             return rgbaPixel(color, shade);
         });

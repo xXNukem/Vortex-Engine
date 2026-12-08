@@ -14,6 +14,9 @@ public:
     bool prepare(SDL_GPUTextureFormat, int width, int height, FisheyeEffect::Settings);
     SDL_GPUTexture* sceneTarget(SDL_GPUTexture* output) const { return active_ ? scene_ : output; }
     void composite(SDL_GPUCommandBuffer*, SDL_GPUTexture* output) const;
+    // Records into the borrowed command buffer. Inactive effects succeed without
+    // opening a pass. On failure the command buffer remains owned by the caller.
+    bool tryComposite(SDL_GPUCommandBuffer*, SDL_GPUTexture* output) const;
 private:
     SDL_GPUDevice* device_;
     SDL_GPUTexture* scene_{};

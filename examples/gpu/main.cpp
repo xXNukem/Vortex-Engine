@@ -1,6 +1,7 @@
+#include "vortex/gpu/render_pass.h"
 #include "triangle_shader.h"
 #include "wall_demo.h"
-#include "upload.h"
+#include <vortex/gpu/texture_upload.h>
 #include "vortex/gpu/device.h"
 #include <SDL3/SDL.h>
 #include <cstdio>
@@ -11,6 +12,7 @@
 namespace {
 struct Scene {
     SDL_GPUDevice* gpu;
+    bool good=true;
     SDL_GPUTexture* texture{};
     SDL_GPUSampler* sampler{};
     SDL_GPUGraphicsPipeline* pipeline{};
@@ -76,7 +78,7 @@ struct Scene {
         if (!pipeline) return false;
 
         constexpr Uint8 pixels[] = {255,80,40,255, 255,210,40,255, 30,180,255,255, 40,230,110,255};
-        return uploadRgba(gpu,texture,pixels,2,2);
+        return vortex::gpu::uploadRgba(gpu,texture,pixels,2,2);
     }
 
     static void draw(void* context, SDL_GPUCommandBuffer* commands, SDL_GPUTexture* drawable,
@@ -87,12 +89,12 @@ struct Scene {
         target.load_op = SDL_GPU_LOADOP_CLEAR;
         target.store_op = SDL_GPU_STOREOP_STORE;
         target.clear_color = {0.02f,0.03f,0.05f,1};
-        auto* pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-        SDL_BindGPUGraphicsPipeline(pass, scene.pipeline);
-        SDL_GPUTextureSamplerBinding binding{scene.texture, scene.sampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(pass);
+        scene.good=vortex::gpu::recordRenderPass(commands,target,nullptr,[&](SDL_GPURenderPass* pass) {
+            SDL_BindGPUGraphicsPipeline(pass, scene.pipeline);
+            SDL_GPUTextureSamplerBinding binding{scene.texture, scene.sampler};
+            SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        });
     }
 };
 
@@ -116,7 +118,7 @@ bool run(SDL_Window* window, const char* driver, bool verify) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 return !verify || SDL_SetError("Window closed during verification");
         Uint32 w{}, h{};
-        if (!device.present(Scene::draw, &scene, w, h)) return false;
+        if (!device.present(Scene::draw, &scene, w, h) || !scene.good) return false;
         if (!verify) continue;
         if (w == sizes[index][0] && h == sizes[index][1]) {
             std::printf("Submitted %ux%u\n", w,h);

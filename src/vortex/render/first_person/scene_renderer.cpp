@@ -80,6 +80,9 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     const auto& p = view.projection;
     if (p.width <= 0 || p.height <= 0) return false;
 
+    if (style.decals && !style.decals->empty() && style.decalMaterialCount && !style.decalMaterials)
+        return false;
+    if (style.layerCount && !style.layers) return false;
     const bool requiresDepth = style.layerCount != 0;
     const bool requiresDecals = style.decals && !style.decals->empty() &&
         style.decalMaterials && style.decalMaterialCount;
@@ -115,7 +118,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         const auto rows = [&] {
             VORTEX_MEASURE(Walls);
             return rasterizeWallColumn(pixels, p.width, p.height, column, hit.distance,
-                                       projected, material.texture, material.textureX, material.color);
+                                       projected, material.texture, material.textureX, material.color, nullptr, view.wallAttenuation);
         }();
         if (requiresDepth) {
             VORTEX_MEASURE(Depth);
@@ -156,7 +159,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     if (requiresDecals) {
         decals::renderPass(view, *style.decals, style.decalMaterials,
                            style.decalMaterialCount, pixels,
-                           buffers.wallDepthColumns, buffers.wallCoverage, pool);
+                           buffers.wallDepthColumns, buffers.wallCoverage, pool, &buffers.stains);
     }
     if (requiresDepth) {
         {
@@ -166,7 +169,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         }
         VORTEX_MEASURE(Sprites);
         const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal,
-                                             p.eyeHeight, buffers.wallDepthColumns.data()};
+                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight};
         for (std::size_t i = 0; i < style.layerCount; ++i) {
             const auto& layer = style.layers[i];
             if (!layer.bank || !layer.objects) continue;
@@ -221,6 +224,15 @@ RenderWorkers::RenderWorkers(unsigned threadCount)
 }
 
 RenderWorkers::~RenderWorkers() = default;
+
+bool RenderWorkers::applyFisheye(FisheyeEffect& effect,std::vector<std::uint32_t>& pixels,int width,int height) {
+    return detail::FisheyePass::apply(effect,pixels,width,height,pool_.get());
+}
+void RenderWorkers::composeDecals(const View& v,const std::vector<effects::Decal>& marks,
+    const decals::Material* palette,std::size_t count,std::vector<std::uint32_t>& pixels,RenderBuffers& buffers) {
+    decals::renderPass(v,marks,palette,count,pixels,buffers.wallDepthColumns,buffers.wallCoverage,
+                       pool_.get(),&buffers.stains);
+}
 
 bool RenderWorkers::render(const View& view, const SceneStyle& style,
                            std::vector<std::uint32_t>& pixels, RenderBuffers& buffers)

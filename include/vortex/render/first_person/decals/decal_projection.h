@@ -1,8 +1,14 @@
-bool finite(double v) { return std::isfinite(v); }
-bool finite(effects::Vec3 p) { return finite(p.x) && finite(p.y) && finite(p.z); }
+#pragma once
+#include "vortex/render/first_person/scene_renderer.h"
+#include <algorithm>
+
+namespace vortex::decals::projection {
+constexpr double nearClip=1.0;
+inline bool finite(double v) { return std::isfinite(v); }
+inline bool finite(effects::Vec3 p) { return finite(p.x) && finite(p.y) && finite(p.z); }
 
 struct Axes { effects::Vec3 u{}, v{}; };
-Axes axes(const effects::Decal& decal)
+inline Axes axes(const effects::Decal& decal)
 {
     const double c = std::cos(decal.rotation), s = std::sin(decal.rotation);
     if (decal.surface == effects::Surface::Wall) {
@@ -17,20 +23,20 @@ Axes axes(const effects::Decal& decal)
 struct Box { int x0=0,x1=0,y0=0,y1=0; };
 struct Vertex { double x=0,y=0,z=0; };
 
-Vertex corner(const effects::Decal& d, Axes a, double su, double sv)
+inline Vertex corner(const effects::Decal& d, Axes a, double su, double sv)
 {
     return {d.point.x + su*d.width*.5*a.u.x + sv*d.height*.5*a.v.x,
             d.point.y + su*d.width*.5*a.u.y + sv*d.height*.5*a.v.y,
             d.point.z + su*d.width*.5*a.u.z + sv*d.height*.5*a.v.z};
 }
 
-double forwardDepth(Vertex v, const first_person::View& view)
+inline double forwardDepth(Vertex v, const first_person::View& view)
 {
     const auto& p = view.projection;
     return (v.x-view.camera.x)*p.forwardX + (v.y-view.camera.y)*p.forwardY;
 }
 
-std::optional<Box> bounds(const effects::Decal& decal, Axes a, const first_person::View& view)
+inline std::optional<Box> bounds(const effects::Decal& decal, Axes a, const first_person::View& view)
 {
     const auto& p = view.projection;
     double u0=-1,u1=1,v0=-1,v1=1;
@@ -74,4 +80,36 @@ std::optional<Box> bounds(const effects::Decal& decal, Axes a, const first_perso
                   int(std::clamp(std::ceil(y1)+2.0,0.0,double(p.height)))};
     if (box.x0>=box.x1 || box.y0>=box.y1) return {};
     return box;
+}
+struct ProjectedSurface { Axes basis; Box box; };
+
+inline std::optional<ProjectedSurface> projectSurface(const effects::Decal& decal,
+    const first_person::View& view,std::size_t materialCount) {
+    if (!decal.visible || decal.material>=materialCount || !finite(decal.point) ||
+        !finite(decal.normal) || !finite(decal.rotation) ||
+        !(decal.width>0 && decal.width<=1e6 && decal.height>0 && decal.height<=1e6)) return {};
+    const auto& camera=view.camera;
+    switch (decal.surface) {
+    case effects::Surface::Wall:
+        if (std::abs(decal.normal.z)>.1 || std::hypot(decal.normal.x,decal.normal.y)<.8 ||
+            (camera.x-decal.point.x)*decal.normal.x+(camera.y-decal.point.y)*decal.normal.y<=0) return {};
+        break;
+    case effects::Surface::Floor:
+        if (std::abs(decal.point.z)>1) return {};
+        break;
+    case effects::Surface::Ceiling:
+        if (std::abs(decal.point.z-view.wallHeight)>1) return {};
+        break;
+    default: return {};
+    }
+    const auto& p=view.projection;
+    const auto depth=(decal.point.x-camera.x)*p.forwardX+(decal.point.y-camera.y)*p.forwardY;
+    const auto radius=(decal.width+decal.height)*.5*(std::abs(p.forwardX)+std::abs(p.forwardY));
+    if (depth+radius<nearClip) return {};
+    const auto basis=axes(decal);
+    const auto box=bounds(decal,basis,view);
+    if (!box) return {};
+    return ProjectedSurface{basis,*box};
+}
+
 }

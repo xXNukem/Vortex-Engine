@@ -1,3 +1,4 @@
+#include "vortex/render/first_person/sprites/sprite_sampling.h"
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
 
 #include "../../worker_pool.h"
@@ -26,11 +27,6 @@ bool valid(const Image& image)
     return validTexture(texture) && image.indices.size() == texture.pixels.size();
 }
 
-int clippedEdge(double value, int limit)
-{
-    return int(std::ceil(std::clamp(value - 0.5, 0.0, double(limit))));
-}
-
 struct Bounds {
     int x0, x1, y0, y1;
 };
@@ -55,10 +51,10 @@ std::size_t rasterGrain(std::size_t rows, std::size_t work)
 Bounds clip(const Rectangle& rect, const Projection& projection)
 {
     VORTEX_MEASURE(SpriteClip);
-    return {clippedEdge(rect.left, projection.width),
-            clippedEdge(rect.left + rect.width, projection.width),
-            clippedEdge(rect.top, projection.height),
-            clippedEdge(rect.top + rect.height, projection.height)};
+    return {coverageEdge(rect.left, projection.width),
+            coverageEdge(rect.left + rect.width, projection.width),
+            coverageEdge(rect.top, projection.height),
+            coverageEdge(rect.top + rect.height, projection.height)};
 }
 
 void buildRuns(std::vector<Run>& runs, const Instance& object, const Image& image,
@@ -73,7 +69,7 @@ void buildRuns(std::vector<Run>& runs, const Instance& object, const Image& imag
             VORTEX_WORK(WallColumns, 1);
             continue;
         }
-        int u = std::clamp(int((x + 0.5 - rect.left) * width / rect.width), 0, width - 1);
+        int u = sourceTexel(x, rect.left, rect.width, width);
         if (object.flipX) u = width - 1 - u;
         if (runs.size() != first && runs.back().end == x && runs.back().u == u)
             runs.back().end = x + 1;
@@ -113,8 +109,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
         const auto row = std::size_t(y) * projection.width;
         auto* rowDepth = depth.data() + row;
         auto* rowPixels = pixels.data() + row;
-        int v = std::clamp(int((y + 0.5 - rect.top) * texture.height / rect.height),
-                           0, texture.height - 1);
+        int v = sourceTexel(y, rect.top, rect.height, texture.height);
         if (flipY) v = texture.height - 1 - v;
         const auto textureRow = std::size_t(v) * texture.width;
         for (std::size_t i = 0; i < runCount; ++i) {
@@ -231,8 +226,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
     const auto work = std::size_t(bounds.x1 - bounds.x0) * rows;
     detail::forRanges(pool, rows, rasterGrain(rows, work), [&](std::size_t begin, std::size_t end) {
         for (int y = bounds.y0 + int(begin); y < bounds.y0 + int(end); ++y) {
-            int v = std::clamp(int((y + 0.5 - rect.top) * texture.height / rect.height),
-                               0, texture.height - 1);
+            int v = sourceTexel(y, rect.top, rect.height, texture.height);
             if (flipY) v = texture.height - 1 - v;
             for (int x = bounds.x0; x < bounds.x1; ++x) {
                 const auto target = std::size_t(y) * projection.width + x;
@@ -246,8 +240,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                     VORTEX_WORK(DepthRejects, 1);
                     continue;
                 }
-                int u = std::clamp(int((x + 0.5 - rect.left) * texture.width / rect.width),
-                                   0, texture.width - 1);
+                int u = sourceTexel(x, rect.left, rect.width, texture.width);
                 if (flipX) u = texture.width - 1 - u;
                 const auto source = std::size_t(v) * texture.width + u;
                 if (VORTEX_PROBE(SpriteTexel, image.indices[source] == 0)) {
@@ -277,7 +270,7 @@ std::optional<Rectangle> project(const Instance& object, const Image& image,
     if (!std::isfinite(depth) || depth < 0.01) return std::nullopt;
     double scale = object.height * p.focal / (depth * image.texture.height);
     if (object.maxProjectedPixels) {
-        const double maxPixels = std::max(1.0, double(object.maxProjectedPixels) * p.height / 150.0);
+        const double maxPixels = std::max(1.0, double(object.maxProjectedPixels) * p.height / p.referenceHeight);
         scale = std::min(scale, maxPixels / std::max(image.texture.width, image.texture.height));
     }
     const double anchorX = object.flipX

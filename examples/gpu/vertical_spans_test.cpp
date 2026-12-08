@@ -1,3 +1,4 @@
+#include "vortex/gpu/render_pass.h"
 #include "vortex/gpu/materials.h"
 #include "vortex/render/first_person/render_workers.h"
 #include <SDL3/SDL.h>
@@ -40,9 +41,9 @@ bool compare(SDL_GPUDevice* device, SDL_GPUTexture* target, SDL_GPUTransferBuffe
         color.texture=target;
         color.load_op=SDL_GPU_LOADOP_CLEAR;
         color.store_op=SDL_GPU_STOREOP_STORE;
-        auto* pass=SDL_BeginGPURenderPass(cmd,&color,1,nullptr);
-        walls.draw(cmd,pass,materials.binding());
-        SDL_EndGPURenderPass(pass);
+        if(!vortex::gpu::recordRenderPass(cmd,color,nullptr,[&](SDL_GPURenderPass* pass) {
+            walls.draw(cmd,pass,materials.binding());
+        })) { SDL_CancelGPUCommandBuffer(cmd); return false; }
         if (!span_test::check(device,cmd,target,download,expected,frame)) return false;
     }
     return true;

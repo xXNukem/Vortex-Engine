@@ -17,17 +17,14 @@ bool finite(const Vec3& p)
 
 void ParticleVisuals::configure(const std::vector<ParticleVisualMaterial>& materials)
 {
-    bank_.images.clear();
-    diameters_.clear();imageOffsets_.clear();variantCounts_.clear();
-    trailPieces_.clear();trailSeconds_.clear();
-    instances_.clear();
-    bank_.images.reserve(materials.size());
-    diameters_.reserve(materials.size());imageOffsets_.reserve(materials.size());
-    variantCounts_.reserve(materials.size());
-    trailPieces_.reserve(materials.size());trailSeconds_.reserve(materials.size());
+    ParticleVisuals next;
+    next.bank_.images.reserve(materials.size());
+    next.diameters_.reserve(materials.size());next.imageOffsets_.reserve(materials.size());
+    next.variantCounts_.reserve(materials.size());
+    next.trailPieces_.reserve(materials.size());next.trailSeconds_.reserve(materials.size());
     for (const auto& material:materials) {
         const unsigned variants=std::clamp(material.shapeVariants,1u,4u);
-        imageOffsets_.push_back(bank_.images.size());variantCounts_.push_back(variants);
+        next.imageOffsets_.push_back(next.bank_.images.size());next.variantCounts_.push_back(variants);
         for (unsigned variant=0;variant<variants;++variant) {
         sprites::Image image;
         image.texture.width=size;
@@ -54,14 +51,15 @@ void ParticleVisuals::configure(const std::vector<ParticleVisualMaterial>& mater
             image.indices[idx]=1;
             image.texture.pixels[idx]=material.primary;
         }
-        bank_.images.push_back(std::move(image));
+        next.bank_.images.push_back(std::move(image));
         }
-        diameters_.push_back(std::isfinite(material.diameter) && material.diameter>0 ?
+        next.diameters_.push_back(std::isfinite(material.diameter) && material.diameter>0 ?
                              material.diameter : 12.0);
-        trailPieces_.push_back(std::min(material.trailPieces,2u));
-        trailSeconds_.push_back(std::isfinite(material.trailSeconds) && material.trailSeconds>0
+        next.trailPieces_.push_back(std::min(material.trailPieces,2u));
+        next.trailSeconds_.push_back(std::isfinite(material.trailSeconds) && material.trailSeconds>0
             ? std::min(material.trailSeconds,.08) : .035);
     }
+    *this=std::move(next);
 }
 
 void ParticleVisuals::update(const std::vector<Particle>& particles)

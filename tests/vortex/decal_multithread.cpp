@@ -3,7 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
+#include <array>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -15,20 +16,74 @@ using namespace vortex::first_person;
 
 void require(bool ok) { if (!ok) throw std::runtime_error("decal multithread parity failed"); }
 
-void invalidate(const std::vector<Decal>& marks)
-{
-    // Duplicate shared_ptr entries deliberately invalidate the same layer;
-    // this tests that the parallel preparation deduplicates shared tiles.
-    for (const auto& d:marks) if (d.stain) {
-        d.stain->preparedRevision=std::numeric_limits<std::uint64_t>::max();
-        d.stain->paletteSignature=0;
-        d.stain->packed.fill(0);
+void concurrentViews() {
+    // At depth 64 the focal length is also 64. Wall patches centered at
+    // world Y=+32 and -32 cover columns 32 and 96, respectively.
+    PreparedRayScene scene;
+    scene.walls.push_back(prepareRaySurface({64,-128},{64,128},{0,0},0,1.0));
+    auto pair = std::make_shared<std::array<StainLayer, 2>>();
+    std::vector<Decal> marks(2);
+    for (unsigned i = 0; i != 2; ++i) {
+        auto& layer = (*pair)[i];
+        layer.left = layer.top = 0;
+        layer.right = layer.bottom = StainLayer::resolution;
+        layer.revision = 8;
+        layer.texels.fill({i, 255, 3});
+        auto& mark = marks[i];
+        mark.surface = Surface::Wall;
+        mark.point = {64, i == 0 ? 32.0 : -32.0, 32};
+        mark.normal = {-1,0,0};
+        mark.width = mark.height = 24;
+        // A single owner can contain two distinct live layers with equal revisions.
+        mark.stain = std::shared_ptr<StainLayer>(pair, &layer);
     }
+    // Independent ownership tokens can also alias the very same object.
+    // The pair keeps it alive until both jobs have joined.
+    auto third=marks[0];
+    third.point.y=0;
+    third.stain=std::shared_ptr<StainLayer>(marks[0].stain.get(),[pair](StainLayer*) {});
+    marks.push_back(third);
+    const decals::Material palettes[2][2] = {
+        {{{255,0,0},{255,0,0},255}, {{0,255,0},{0,255,0},255}},
+        {{{0,0,255},{0,0,255},255}, {{255,255,255},{255,255,255},255}}
+    };
+    constexpr std::uint32_t expected[2][2] = {
+        {0xff0000ffu,0x00ff00ffu}, {0x0000ffffu,0xffffffffu}
+    };
+    std::promise<void> start;
+    const auto gate = start.get_future().share();
+    auto draw = [&](unsigned i) {
+        RenderWorkers pool(2);
+        RenderBuffers buffers;
+        const int h = i == 0 ? 64 : 96;
+        const View view{{0,0,0},{128,h,1,0,1,64,32},64,64,scene,nullptr};
+        SceneStyle style{};
+        style.decalMaterialCount = 2;
+        style.decals = &marks;
+        std::vector<std::uint32_t> pixels;
+        gate.wait();
+        for (unsigned frame = 0; frame < 16; ++frame) {
+            // Exercise a cache hit and a palette change on each context.
+            const auto variant = (i + frame / 2) % 2;
+            style.decalMaterials = palettes[variant];
+            require(pool.render(view,style,pixels,buffers));
+            require(pixels.at(h / 2 * 128 + 32) == expected[variant][0]);
+            require(pixels.at(h / 2 * 128 + 64) == expected[variant][0]);
+            require(pixels.at(h / 2 * 128 + 96) == expected[variant][1]);
+        }
+    };
+    auto first = std::async(std::launch::async, draw, 0);
+    auto second = std::async(std::launch::async, draw, 1);
+    start.set_value();
+    first.get();
+    second.get();
 }
+
 }
 
 int main()
 {
+    concurrentViews();
     PreparedRayScene scene;
     scene.walls.push_back(prepareRaySurface({180,-2000},{180,2000},{0,0},1,1.0));
     const ColumnProjection projection{320,200,1,0,0.7,160,120};
@@ -64,15 +119,15 @@ int main()
     style.decalMaterials=materials;style.decalMaterialCount=2;
     style.decals=&marks;
     RenderWorkers workers(4);
+    RenderBuffers serialBuffers, workerBuffers;
     const auto draw=[&](bool threaded) {
         std::vector<std::uint32_t> pixels;
-        RenderBuffers buffers;
+        auto& buffers = threaded ? workerBuffers : serialBuffers;
         require(threaded ? workers.render(view,style,pixels,buffers)
                          : render(view,style,pixels,buffers));
         return pixels;
     };
     const auto original=draw(false);
-    invalidate(marks);
     require(draw(true)==original); // rebakes all 240 layers on the worker pool
     require(draw(true)==original); // cached layers are reused
     // Palette and tile revision changes must invalidate the baked colors.
@@ -80,7 +135,6 @@ int main()
     marks[0].stain->texels[5*32+5].coverage=255;
     ++marks[0].stain->revision;
     const auto updated=draw(false);
-    invalidate(marks);
     require(draw(true)==updated);
     require(draw(false)==updated);
     require(updated!=original);

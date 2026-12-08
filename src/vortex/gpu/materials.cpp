@@ -1,5 +1,5 @@
 #include "vortex/gpu/materials.h"
-#include "upload_rgba.h"
+#include <vortex/gpu/texture_upload.h>
 #include <algorithm>
 #include <limits>
 
@@ -7,6 +7,14 @@ namespace vortex::gpu {
 Materials::~Materials() {
     if (atlas_) SDL_ReleaseGPUTexture(device_,atlas_);
     if (sampler_) SDL_ReleaseGPUSampler(device_,sampler_);
+}
+
+bool Materials::replace(std::unique_ptr<Materials>& current, SDL_GPUDevice* device,
+                        const std::vector<SurfaceMaterial>& sources) {
+    auto candidate=std::make_unique<Materials>(device);
+    if(!candidate->initialize(sources)) return false;
+    current.swap(candidate);
+    return true;
 }
 
 bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
@@ -37,7 +45,10 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
             p[3]=255;
         }
     }
+    std::vector<std::optional<TextureRevision>> revisions;
+    for (const auto& material:sources) revisions.push_back(material.revision);
     if (!uploadAtlas(width,height,rgba.data())) return false;
+    revisions_=std::move(revisions);
     tiles_=std::move(tiles);
     return true;
 }
@@ -82,6 +93,18 @@ bool Materials::contains(PlaneTile t) const {
            t.width<=width_-t.x && t.height<=height_-t.y;
 }
 
+bool Materials::synchronize(const TextureBank& bank,const std::vector<BankBinding>& bindings) {
+    for (auto binding:bindings) {
+        if (binding.material>=revisions_.size() || binding.source>=bank.textures.size())
+            return SDL_SetError("Invalid material bank binding");
+        const auto revision=bank.stamp(binding.source);
+        if (revisions_[binding.material]==revision) continue;
+        if (!update(binding.material,bank.textures[binding.source])) return false;
+        revisions_[binding.material]=revision;
+    }
+    return true;
+}
+
 bool Materials::update(size_t id,const Texture& texture) {
     if(id>=tiles_.size() || !validTexture(texture)) return SDL_SetError("Invalid material update");
     const auto tile=tiles_[id];
@@ -92,7 +115,9 @@ bool Materials::update(size_t id,const Texture& texture) {
         auto c=texture.pixels[i];
         rgba[4*i]=c.r;rgba[4*i+1]=c.g;rgba[4*i+2]=c.b;rgba[4*i+3]=255;
     }
-    return uploadRgba(device_,atlas_,rgba.data(),tile.width,tile.height,tile.x,tile.y);
+    if (!uploadRgba(device_,atlas_,rgba.data(),tile.width,tile.height,tile.x,tile.y)) return false;
+    revisions_[id].reset();
+    return true;
 }
 
 WallTexels Materials::wall(size_t id,int x) const {

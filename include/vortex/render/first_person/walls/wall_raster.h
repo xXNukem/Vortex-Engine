@@ -14,7 +14,20 @@ struct ProjectedColumn {
 ProjectedColumn projectWall(int height, double focal, double eyeHeight,
                             double wallHeight, double distance);
 
+// Ambient fraction [0,1] and positive distance at half nonambient intensity.
+struct WallAttenuation {
+    double ambient = 0.2;
+    double halfDistance = 700.0;
+};
 double distanceShade(double depth);
+double distanceShade(double depth, WallAttenuation attenuation);
+
+// Reference row at a pixel centre. Division precedes multiplication so a
+// rounded coordinate immediately below a texel boundary retains the lower row.
+inline int wallTextureRow(int y,double top,double height,int rows) {
+    const double position=((y+.5-top)/height)*rows;
+    return std::clamp(int(position),0,rows-1);
+}
 
 std::uint32_t rgbaPixel(Rgb color, double shade = 1.0);
 
@@ -25,5 +38,9 @@ std::pair<int, int> rasterizeWallColumn(
     std::vector<std::uint32_t>& pixels, int width, int height, int column,
     double wallDistance, const ProjectedColumn& projected, const Texture* texture,
     int textureX, Rgb baseColor, std::vector<double>* depth = nullptr);
+std::pair<int, int> rasterizeWallColumn(
+    std::vector<std::uint32_t>& pixels, int width, int height, int column,
+    double wallDistance, const ProjectedColumn& projected, const Texture* texture,
+    int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation);
 
 } // namespace vortex

@@ -7,9 +7,9 @@ target_include_directories(vortex_gpu PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../include>"
     "$<INSTALL_INTERFACE:include>")
 
-target_sources(vortex_gpu PRIVATE walls.cpp planes.cpp sprites.cpp materials.cpp surface_effects.cpp postprocess.cpp)
+target_sources(vortex_gpu PRIVATE texture_upload.cpp overlay_pass.cpp prepared_span_scene.cpp scene_renderer.cpp walls.cpp planes.cpp sprites.cpp materials.cpp surface_effects.cpp postprocess.cpp)
 target_link_libraries(vortex_gpu PUBLIC Vortex::CPU)
-foreach(pass IN ITEMS walls horizontal prepared planes sprites paint postprocess)
+foreach(pass IN ITEMS overlay walls horizontal prepared planes sprites paint postprocess)
     set(msl ${pass}.hlsl)
     if(pass STREQUAL horizontal OR pass STREQUAL prepared OR pass STREQUAL walls OR pass STREQUAL planes)
         set(msl ${pass}.metal)

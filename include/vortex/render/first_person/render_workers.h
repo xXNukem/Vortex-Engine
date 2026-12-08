@@ -4,7 +4,7 @@
 
 #include "vortex/render/first_person/raycast/grid_traversal.h"
 
-#include "vortex/render/first_person/walls/vertical_spans.h"
+#include "vortex/render/first_person/vertical_spans.h"
 
 #include <cstddef>
 #include <memory>
@@ -26,6 +26,11 @@ public:
     bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
                 RenderBuffers& buffers);
 
+    bool applyFisheye(FisheyeEffect&,std::vector<std::uint32_t>&,int width,int height);
+    // Compose onto an existing frame using the caller's prepared wall
+    // depths/coverage and view-local stain cache. Mutates only these outputs.
+    void composeDecals(const View&,const std::vector<effects::Decal>&,const decals::Material*,
+                       std::size_t materialCount,std::vector<std::uint32_t>&,RenderBuffers&);
     using GridRayVisitor = void (*)(void*, std::size_t, GridRayTraversal&);
     // Synchronous batch. Serialize calls on this pool. Provide count immutable
     // rays and a valid visitor. Each callback owns its cursor for the call and

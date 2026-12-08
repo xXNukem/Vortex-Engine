@@ -1,3 +1,5 @@
+#include <vortex/gpu/copy_pass.h>
+#include "vortex/render/first_person/sprites/sprite_sampling.h"
 #include "vortex/gpu/sprites.h"
 #include "vortex/gpu/diagnostics.h"
 #include "sprites_shaders.h"
@@ -6,7 +8,7 @@
 #include <cstring>
 #include <array>
 #include <limits>
-#include "upload_rgba.h"
+#include <vortex/gpu/texture_upload.h>
 
 
 
@@ -47,9 +49,6 @@ struct Projected {
     sprites::Rectangle rect;
     const sprites::Instance* object;
 };
-int edge(double value,int limit) {
-    return int(std::ceil(std::clamp(value-0.5,0.,double(limit))));
-}
 }
 struct Sprites::State {
     SDL_GPUDevice* gpu;
@@ -158,7 +157,7 @@ struct Sprites::State {
     Word axis(int first,int count,double origin,double extent,int size,bool flip,int atlasOffset) {
         Word start=Word(words.size());
         for (int n=first;n<first+count;++n) {
-            int k=std::clamp(int((n+.5-origin)*size/extent),0,size-1);
+            int k=sprites::sourceTexel(n, origin, extent, size);
             words.push_back(atlasOffset+(flip ? size-1-k : k));
         }
         return start;
@@ -198,6 +197,27 @@ bool Sprites::initialize(SDL_GPUTextureFormat format,const sprites::Bank& bank) 
     return true;
 }
 
+bool Sprites::updateImage(std::size_t index,const sprites::Image& image) {
+    auto& s=*state_;
+    if (!s.bank || index>=s.bank->images.size()) return SDL_SetError("Invalid sprite slot");
+    const auto& old=s.bank->images[index];
+    const auto& texture=image.texture;
+    if (!validTexture(old.texture) || old.indices.size()!=old.texture.pixels.size() ||
+        !validTexture(texture) || texture.width!=old.texture.width || texture.height!=old.texture.height ||
+        image.indices.size()!=texture.pixels.size()) return SDL_SetError("Incompatible sprite rectangle");
+    std::vector<Uint8> rgba(texture.pixels.size()*4);
+    for (std::size_t i=0;i<texture.pixels.size();++i) {
+        const auto color=texture.pixels[i];
+        rgba[4*i]=color.r; rgba[4*i+1]=color.g; rgba[4*i+2]=color.b;
+        rgba[4*i+3]=image.indices[i] ? 255 : 0;
+    }
+    if (!uploadRgba(s.gpu,s.atlas,rgba.data(),texture.width,texture.height,0,s.atlasY[index])) return false;
+    for (int y=0;y<texture.height;++y)
+        for (int x=0;x<texture.width;++x)
+            s.mask[std::size_t(s.atlasY[index]+y)*s.atlasWidth+x]=rgba[(std::size_t(y)*texture.width+x)*4+3];
+    return true;
+}
+
 bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,const std::vector<sprites::Instance>& objects) {
     auto& s=*state_;
     s.draws.clear();
@@ -208,8 +228,8 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
     for (const auto& obj:objects) {
         if (obj.image>=s.bank->images.size()) continue;
         auto rect=sprites::project(obj,s.bank->images[obj.image],camera,p);
-        if (!rect || edge(rect->left,p.width)>=edge(rect->left+rect->width,p.width) ||
-            edge(rect->top,p.height)>=edge(rect->top+rect->height,p.height)) continue;
+        if (!rect || sprites::coverageEdge(rect->left,p.width)>=sprites::coverageEdge(rect->left+rect->width,p.width) ||
+            sprites::coverageEdge(rect->top,p.height)>=sprites::coverageEdge(rect->top+rect->height,p.height)) continue;
         s.projected.push_back({*rect,&obj});
         s.depths.push_back(rect->depth);
     }
@@ -242,10 +262,10 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
         auto& obj=*pr.object;
         auto& im=s.bank->images[obj.image];
         Draw d{};
-        d.x=edge(r.left,p.width);
-        d.y=edge(r.top,p.height);
-        d.w=edge(r.left+r.width,p.width)-d.x;
-        d.h=edge(r.top+r.height,p.height)-d.y;
+        d.x=sprites::coverageEdge(r.left,p.width);
+        d.y=sprites::coverageEdge(r.top,p.height);
+        d.w=sprites::coverageEdge(r.left+r.width,p.width)-d.x;
+        d.h=sprites::coverageEdge(r.top+r.height,p.height)-d.y;
         d.u=s.axis(d.x,d.w,r.left,r.width,im.texture.width,obj.flipX,0);
         d.v=s.axis(d.y,d.h,r.top,r.height,im.texture.height,obj.flipY,s.atlasY[obj.image]);
         d.rank=rank(r.depth);
@@ -293,12 +313,11 @@ bool Sprites::upload(SDL_GPUCommandBuffer* cmd) {
     if (!ptr) return false;
     std::memcpy(ptr,s.words.data(),bytes);
     SDL_UnmapGPUTransferBuffer(s.gpu,s.transfer);
-    auto* pass=SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTransferBufferLocation src{s.transfer,0};
     SDL_GPUBufferRegion dst{s.buffer,0,bytes};
-    SDL_UploadToGPUBuffer(pass,&src,&dst,true);
-    SDL_EndGPUCopyPass(pass);
-    return true;
+    return vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
+        SDL_UploadToGPUBuffer(pass,&src,&dst,true);
+    });
 }
 void Sprites::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) const {
     auto& s=*state_;

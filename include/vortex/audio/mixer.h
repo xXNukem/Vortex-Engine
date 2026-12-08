@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -7,6 +9,28 @@
 
 namespace vortex::audio {
 
+// Combine two borrowed mono float buffers after their individual mixes, clamping each sum once.
+inline void addSaturated(float* output,const float* input,std::size_t count) {
+    for(std::size_t i=0;i<count;++i) output[i]=std::clamp(output[i]+input[i],-1.f,1.f);
+}
+
+// Gain and symmetric endpoint ramps. Endpoints carry 1/rampFrames of gain;
+ // overlapping ramps use the lesser weight, including for one-frame samples.
+inline void prepareOneShot(const std::vector<float>& source,std::vector<float>& output,
+                           float gain,std::size_t rampFrames) {
+    output.resize(source.size());
+    for (std::size_t i=0;i<source.size();++i) {
+        const auto distance=std::min(i+1,source.size()-i);
+        const float envelope=rampFrames ? std::min(1.f,float(distance)/float(rampFrames)) : 1.f;
+        output[i]=source[i]*gain*envelope;
+    }
+}
+template<std::size_t N>
+std::array<float,N> pcm16ToFloat(const std::array<std::int16_t,N>& source) {
+    std::array<float,N> output{};
+    for (std::size_t i=0;i<N;++i) output[i]=float(source[i])/32768.f;
+    return output;
+}
 struct Loop {
     std::size_t begin;
     std::size_t end;      // Exclusive boundary of subsequent passes.

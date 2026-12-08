@@ -1,11 +1,10 @@
-#include "upload.h"
-#include "../../src/vortex/render/worker_pool.h"
-#include "../../src/vortex/render/first_person/postprocess/fisheye_pass.h"
+#include <vortex/gpu/copy_pass.h>
+#include "vortex/gpu/render_pass.h"
+#include <vortex/gpu/texture_upload.h>
 #include "vortex/gpu/postprocess.h"
 #include <SDL3/SDL.h>
 #include "wall_demo.h"
 #include "effect_fixture.h"
-#include "../../src/vortex/render/first_person/decals/decal_pass.h"
 #include "vortex/gpu/materials.h"
 #include "vortex/gpu/device.h"
 #include "vortex/gpu/walls.h"
@@ -35,6 +34,8 @@ struct Scene {
     bool planesEnabled{};
     bool flatFloor{};
     bool lightingDemo{};
+    WallAttenuation attenuation{};
+    double spriteReferenceHeight = 150;
     double door{},reverse{};
     static constexpr Rgb flatWall{253,129,17};
     enum MaterialId : size_t { PatternedPlane=3, FlatPlane, FlatWall };
@@ -73,7 +74,7 @@ struct Scene {
             rays.walls.push_back(prepareRaySurface(s.a,s.b,{camera.x,camera.y},s.material,1));
         }
         double focal = w*0.65;
-        return {camera,{w,h,std::cos(camera.angle),std::sin(camera.angle),w/(2*focal),focal,32},76,focal,rays};
+        return {camera,{w,h,std::cos(camera.angle),std::sin(camera.angle),w/(2*focal),focal,32},76,focal,rays,nullptr,attenuation,spriteReferenceHeight};
     }
     static int texX(const RayHit& hit) {
         return std::clamp(int(hit.segmentPosition*hit.textureSpan*tileWidth),0,tileWidth-1);
@@ -155,7 +156,7 @@ struct Demo {
         }
         if(!spriteMode) return true;
         auto start=effectMode?SDL_GetTicksNS():0;
-        bool ok=sprites.prepare(view.camera,{width,height,projection.focal,projection.eyeHeight,columnDepth.data()},objects);
+        bool ok=sprites.prepare(view.camera,{width,height,projection.focal,projection.eyeHeight,columnDepth.data(),view.spriteReferenceHeight},objects);
         if(effectMode) spritePrep=(SDL_GetTicksNS()-start)/1e6;
         return ok;
     }
@@ -198,7 +199,7 @@ struct Demo {
         height = h;
         return true;
     }
-    void render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, bool load=false) {
+    bool render(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* color, bool load=false) {
         SDL_GPUColorTargetInfo target{};
         target.texture = color;
         target.load_op = load ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
@@ -208,16 +209,16 @@ struct Demo {
         z.texture = depth;
         z.load_op = target.load_op;
         z.store_op = SDL_GPU_STOREOP_STORE;
-        auto* pass = SDL_BeginGPURenderPass(cmd,&target,1,&z);
-        walls.draw(cmd,pass,materials.binding());
-        if (scene.planesEnabled && !load) {
-            auto texture=materials.tile(Scene::PatternedPlane), solid=materials.tile(Scene::FlatPlane);
-            planes.draw(cmd,pass,scene.camera,projection,
-                Scene::repeat,materials.binding(),scene.flatFloor ? solid : texture,scene.flatFloor ? texture : solid);
-        }
-        if(effectMode && !load) paint.draw(cmd,pass);
-        if (spriteMode && !load) sprites.draw(cmd,pass);
-        SDL_EndGPURenderPass(pass);
+        return gpu::recordRenderPass(cmd,target,&z,[&](SDL_GPURenderPass* pass) {
+            walls.draw(cmd,pass,materials.binding());
+            if (scene.planesEnabled && !load) {
+                auto texture=materials.tile(Scene::PatternedPlane), solid=materials.tile(Scene::FlatPlane);
+                planes.draw(cmd,pass,scene.camera,projection,
+                    Scene::repeat,materials.binding(),scene.flatFloor ? solid : texture,scene.flatFloor ? texture : solid);
+            }
+            if(effectMode && !load) paint.draw(cmd,pass);
+            if (spriteMode && !load) sprites.draw(cmd,pass);
+        });
     }
     static void frame(void* data,SDL_GPUCommandBuffer* cmd,SDL_GPUTexture* color,Uint32 w,Uint32 h) noexcept {
         auto& d = *static_cast<Demo*>(data);
@@ -226,10 +227,9 @@ struct Demo {
         if (d.good && d.fishMode) {
             d.good=d.post.prepare(d.format,w,h,{1.0,0.625});
             if (d.good) {
-                d.render(cmd,d.post.sceneTarget(color));
-                d.post.composite(cmd,color);
+                d.good=d.render(cmd,d.post.sceneTarget(color)) && d.post.tryComposite(cmd,color);
             }
-        } else if (d.good) d.render(cmd,color);
+        } else if (d.good) d.good=d.render(cmd,color);
     }
 
     bool completed(SDL_GPUCommandBuffer* cmd) {
@@ -248,8 +248,7 @@ struct Demo {
             SDL_CancelGPUCommandBuffer(cmd);
             return false;
         }
-        render(cmd,color,true);
-        auto* pass = SDL_BeginGPUCopyPass(cmd);
+        if(!render(cmd,color,true)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
         SDL_GPUTextureRegion region{};
         region.texture = color;
         region.w = width;
@@ -257,8 +256,12 @@ struct Demo {
         region.d = 1;
         SDL_GPUTextureTransferInfo out{};
         out.transfer_buffer = download;
-        SDL_DownloadFromGPUTexture(pass,&region,&out);
-        SDL_EndGPUCopyPass(pass);
+        if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
+            SDL_DownloadFromGPUTexture(pass,&region,&out);
+        })) {
+            SDL_CancelGPUCommandBuffer(cmd);
+            return false;
+        }
         if (!completed(cmd)) return false;
 
         std::vector<Uint32> cpu;
@@ -304,15 +307,18 @@ struct Demo {
                 if(ok) {
                     spriteMode=effectMode=false;
                     std::swap(depth,baseDepth);
-                    render(cb,baseImage);
+                    ok=render(cb,baseImage);
                     std::swap(depth,baseDepth);
                     spriteMode=effectMode=true;
-                    auto* cp=SDL_BeginGPUCopyPass(cb);
+                }
+                if(ok) {
                     auto src=region;src.texture=baseImage;
                     auto dst=out;dst.transfer_buffer=baseRead;
-                    SDL_DownloadFromGPUTexture(cp,&src,&dst);
-                    SDL_EndGPUCopyPass(cp);
-                    ok=completed(cb);
+                    ok=vortex::gpu::recordCopyPass(cb, [&](SDL_GPUCopyPass* cp) {
+                        SDL_DownloadFromGPUTexture(cp,&src,&dst);
+                    });
+                    if (ok) ok=completed(cb);
+                    else SDL_CancelGPUCommandBuffer(cb);
                 } else if(cb) SDL_CancelGPUCommandBuffer(cb);
                 if(ok) {
                     auto* q=static_cast<Uint8*>(SDL_MapGPUTransferBuffer(gpu,baseRead,false));
@@ -330,8 +336,8 @@ struct Demo {
             if(baseDepth) SDL_ReleaseGPUTexture(gpu,baseDepth);
             if(baseRead) SDL_ReleaseGPUTransferBuffer(gpu,baseRead);
             if(!ok) return false;
-            decals::renderPass(view,fixture.marks,fixture.palette.data(),fixture.palette.size(),gpuBaseOracle,
-                buffers.wallDepthColumns,buffers.wallCoverage,nullptr);
+            first_person::RenderWorkers serial(1);
+            serial.composeDecals(view,fixture.marks,fixture.palette.data(),fixture.palette.size(),gpuBaseOracle,buffers);
             for(size_t i=0;i<cpu.size();++i) {
                 auto blue=(clean[i]>>8)&255;
                 if(blue>=210 && blue<=212) gpuBaseOracle[i]=clean[i];
@@ -408,7 +414,7 @@ struct Demo {
                 int cpuRow = std::clamp(int((y+0.5-p.unclippedTop)/span*tileHeight),0,tileHeight-1);
                 int gpuRow = std::clamp(int((y+0.5f-float(p.unclippedTop))*float(tileHeight/span)),0,tileHeight-1);
                 auto texel = scene.wallId(hit)==Scene::FlatWall ? Scene::flatWall : scene.tiles[hit.type].pixels[gpuRow*tileWidth+Scene::texX(hit)];
-                float attenuation = float(distanceShade(p.depth));
+                float attenuation = float(distanceShade(p.depth,view.wallAttenuation));
                 if (int(texel.r*attenuation)==r && int(texel.g*attenuation)==g && int(texel.b*attenuation)==b) {
                     if (scene.wallId(hit)!=Scene::FlatWall && cpuRow != gpuRow) ++uv;
                     else ++shade;
@@ -421,7 +427,7 @@ struct Demo {
             for (int x=0;x<width;++x) {
                 const auto hit=castPreparedSceneRay(scene.rays,fp::columnRay(view.projection,x));
                 if (!std::isfinite(hit.distance) || scene.wallId(hit)!=Scene::FlatWall) continue;
-                const Uint32 expected=rgbaPixel(Scene::flatWall,distanceShade(std::max(.01,hit.distance)));
+                const Uint32 expected=rgbaPixel(Scene::flatWall,distanceShade(std::max(.01,hit.distance),view.wallAttenuation));
                 const auto span=buffers.wallCoverage[x];
                 for (int y=span.first;y<span.second;++y) {
                     const size_t i=size_t(y)*width+x;
@@ -444,10 +450,13 @@ struct Demo {
             // Read D32 only in verification, reusing the completed color transfer.
             cmd=SDL_AcquireGPUCommandBuffer(gpu);
             if (!cmd) return false;
-            auto* copy=SDL_BeginGPUCopyPass(cmd);
             region.texture=depth;
-            SDL_DownloadFromGPUTexture(copy,&region,&out);
-            SDL_EndGPUCopyPass(copy);
+            if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+                SDL_DownloadFromGPUTexture(copy,&region,&out);
+            })) {
+                SDL_CancelGPUCommandBuffer(cmd);
+                return false;
+            }
             if (!completed(cmd)) return false;
             auto* z=static_cast<const float*>(SDL_MapGPUTransferBuffer(gpu,download,false));
             if (!z) return false;
@@ -547,7 +556,7 @@ struct Demo {
                     std::printf("TRACE %d %d %d %d %zu\n",width,count,mode,i,st.tileBytes+st.paletteBytes+st.frameBytes);
                 } else if(!upload(cmd)) {SDL_CancelGPUCommandBuffer(cmd);ok=false;break;}
                 Uint64 v=SDL_GetTicksNS();
-                render(cmd,color);
+                if(!render(cmd,color)) { SDL_CancelGPUCommandBuffer(cmd); ok=false; break; }
                 if(!completed(cmd)) {ok=false;break;}
                 Uint64 end=SDL_GetTicksNS();
                 if(i>=0) {
@@ -610,7 +619,6 @@ struct Demo {
     bool capture(SDL_GPUTexture* texture,SDL_GPUTransferBuffer* download,std::vector<Uint32>& pixels) {
         auto* cmd=SDL_AcquireGPUCommandBuffer(gpu);
         if (!cmd) return false;
-        auto* copy=SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureRegion region{};
         region.texture=texture;
         region.w=width;
@@ -618,8 +626,12 @@ struct Demo {
         region.d=1;
         SDL_GPUTextureTransferInfo out{};
         out.transfer_buffer=download;
-        SDL_DownloadFromGPUTexture(copy,&region,&out);
-        SDL_EndGPUCopyPass(copy);
+        if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+            SDL_DownloadFromGPUTexture(copy,&region,&out);
+        })) {
+            SDL_CancelGPUCommandBuffer(cmd);
+            return false;
+        }
         if (!completed(cmd)) return false;
         auto* data=static_cast<Uint32*>(SDL_MapGPUTransferBuffer(gpu,download,false));
         if (!data) return false;
@@ -633,7 +645,7 @@ struct Demo {
         auto* cmd=SDL_AcquireGPUCommandBuffer(gpu);
         if (!cmd) return false;
         if (!upload(cmd)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        render(cmd,output);
+        if(!render(cmd,output)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
         if (!completed(cmd)) return false;
         std::vector<Uint32> base,actual;
         if (!capture(output,download,base)) return false;
@@ -648,22 +660,21 @@ struct Demo {
                 auto* draw=SDL_AcquireGPUCommandBuffer(gpu);
                 if (!draw) return false;
                 auto start=SDL_GetTicksNS();
-                render(draw,target);
-                post.composite(draw,output);
+                if(!render(draw,target) || !post.tryComposite(draw,output)) { SDL_CancelGPUCommandBuffer(draw); return false; }
                 if (!completed(draw)) return false;
                 if(i>=0) total.push_back((SDL_GetTicksNS()-start)/1e6);
                 if (settings.strength==0) {
                     auto* original=SDL_AcquireGPUCommandBuffer(gpu);
                     if (!original) return false;
                     start=SDL_GetTicksNS();
-                    render(original,output);
+                    if(!render(original,output)) { SDL_CancelGPUCommandBuffer(original); return false; }
                     if (!completed(original)) return false;
                     if(i>=0) direct.push_back((SDL_GetTicksNS()-start)/1e6);
                 } else {
                     auto* warp=SDL_AcquireGPUCommandBuffer(gpu);
                     if (!warp) return false;
                     start=SDL_GetTicksNS();
-                    post.composite(warp,output);
+                    if(!post.tryComposite(warp,output)) { SDL_CancelGPUCommandBuffer(warp); return false; }
                     if (!completed(warp)) return false;
                     if(i>=0) isolated.push_back((SDL_GetTicksNS()-start)/1e6);
                 }
@@ -685,10 +696,10 @@ struct Demo {
             std::printf("FISH_SCENE %dx%d strength=%g full_diff=%zu configure_ms=%.4f\n",
                         width,height,settings.strength,fullDifferences,configureMs);
             std::vector<double> cpuTime;
-            detail::WorkerPool pool(8);
+            first_person::RenderWorkers pool(8);
             for (int i=-2;i<16;++i) {
                 auto start=SDL_GetTicksNS();
-                if (!detail::FisheyePass::apply(reference,expected,width,height,&pool)) return false;
+                if (!pool.applyFisheye(reference,expected,width,height)) return false;
                 if(i>=0) cpuTime.push_back((SDL_GetTicksNS()-start)/1e6);
             }
             std::sort(cpuTime.begin(),cpuTime.end());
@@ -710,10 +721,10 @@ struct Demo {
         if (!post.prepare(format,width,height,settings)) return false;
         std::vector<Uint32> expected(size_t(width)*height);
         for(size_t i=0;i<expected.size();++i) expected[i]=Uint32(i)|0xff000000u;
-        if (!uploadRgba(gpu,post.sceneTarget(output),reinterpret_cast<const Uint8*>(expected.data()),width,height)) return false;
+        if (!vortex::gpu::uploadRgba(gpu,post.sceneTarget(output),reinterpret_cast<const Uint8*>(expected.data()),width,height)) return false;
         auto* cmd=SDL_AcquireGPUCommandBuffer(gpu);
         if (!cmd) return false;
-        post.composite(cmd,output);
+        if(!post.tryComposite(cmd,output)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
         if (!completed(cmd)) return false;
         std::vector<Uint32> actual;
         FisheyeEffect reference(settings);
@@ -741,7 +752,7 @@ struct Demo {
             if (!ok) break;
             auto* draw = SDL_AcquireGPUCommandBuffer(gpu);
             if (!draw) { ok=false; break; }
-            render(draw,color);
+            if(!render(draw,color)) { SDL_CancelGPUCommandBuffer(draw); ok=false; break; }
             ok = completed(draw);
             auto ended = SDL_GetTicksNS();
             if (i) {
@@ -795,6 +806,10 @@ bool runWalls(SDL_Window* window,const char* driver,bool verify,bool planeMode,b
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 return !verify || SDL_SetError("Verification interrupted");
         }
+        if (verify && !bench && index == 3 && !effectMode) {
+            demo.scene.attenuation = {0.4, 350};
+            demo.scene.spriteReferenceHeight = 240;
+        }
         demo.phase = verify ? 0.41+index*0.32 : SDL_GetTicks()*0.0007;
         bool flat = verify ? index%2!=0 : (SDL_GetTicks()/4000)%2!=0;
         if (planeMode && flat != demo.scene.flatFloor) demo.scene.materials(flat,verify);
@@ -816,6 +831,7 @@ bool runWalls(SDL_Window* window,const char* driver,bool verify,bool planeMode,b
             } else if (spriteMode) {
                 for (int count : {8,32,128}) {
                     demo.populate(count);
+                    if (index == 3 && !demo.objects.empty()) demo.objects.front().maxProjectedPixels = 6;
                     if (!demo.verify()) return false;
                 }
             } else if (!demo.verify()) return false;

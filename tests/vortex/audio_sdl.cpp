@@ -22,6 +22,15 @@ int main()
         const auto open = [&](Player& target) {
             if (!target.open(16000, samples, error)) throw std::runtime_error(error);
         };
+        OutputStream queue;
+        float pcm[]{0.2f, -0.2f};
+        check(!queue.enqueue(pcm, 2) && !queue.openQueue(0, 1, error), "Invalid queue accepted");
+        check(queue.openQueue(16000, 1, error) && queue.enqueue(pcm, 2) &&
+              queue.queuedFrames() == 2 && queue.replace(pcm + 1, 1) &&
+              queue.queuedFrames() == 1 && !queue.replace(nullptr, 1) &&
+              queue.queuedFrames() == 1 && queue.clearQueue() && queue.queuedFrames() == 0, "Queue operations failed");
+        queue.close();
+        check(!queue.replace(pcm, 2), "Closed queue accepted samples");
         open(player);
         player.pause(true);
         check(player.play(0), "Could not queue PCM while paused");

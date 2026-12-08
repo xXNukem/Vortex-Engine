@@ -1,5 +1,6 @@
 #include "decal_pass.h"
-#include "decal_masks.h"
+#include "../../../effects/stamp_masks.h"
+#include <vortex/render/first_person/decals/decal_projection.h>
 #include "decal_raster_audit.h"
 
 #include "../../worker_pool.h"
@@ -21,25 +22,7 @@
 namespace vortex::decals {
 namespace {
 using namespace vortex::decals::mask_detail;
-constexpr double nearClip = 1.0;
-
-bool finite(double v) { return std::isfinite(v); }
-bool finite(effects::Vec3 p) { return finite(p.x) && finite(p.y) && finite(p.z); }
-
-struct Axes { effects::Vec3 u{}, v{}; };
-Axes axes(const effects::Decal& decal)
-{
-    const double c = std::cos(decal.rotation), s = std::sin(decal.rotation);
-    if (decal.surface == effects::Surface::Wall) {
-        const double len = std::hypot(decal.normal.x,decal.normal.y);
-        if (len < 1e-8) return {};
-        const effects::Vec3 h{-decal.normal.y/len,decal.normal.x/len,0};
-        return {{h.x*c,h.y*c,s},{-h.x*s,-h.y*s,c}};
-    }
-    return {{c,s,0},{-s,c,0}};
-}
-
-struct Box { int x0=0,x1=0,y0=0,y1=0; };
+using namespace projection;
 struct Projected {
     const effects::Decal* decal = nullptr;
     const Material* material = nullptr;
@@ -52,68 +35,8 @@ struct Projected {
     // Wall sampling is prepared once per visible column, never once per pixel.
     struct Column { double depth = 0, uXY = 0, vXY = 0; };
     std::vector<Column> columns;
+    first_person::PreparedStain* baked=nullptr;
 };
-
-struct Vertex { double x=0,y=0,z=0; };
-
-Vertex corner(const effects::Decal& d, Axes a, double su, double sv)
-{
-    return {d.point.x + su*d.width*.5*a.u.x + sv*d.height*.5*a.v.x,
-            d.point.y + su*d.width*.5*a.u.y + sv*d.height*.5*a.v.y,
-            d.point.z + su*d.width*.5*a.u.z + sv*d.height*.5*a.v.z};
-}
-
-double forwardDepth(Vertex v, const first_person::View& view)
-{
-    const auto& p = view.projection;
-    return (v.x-view.camera.x)*p.forwardX + (v.y-view.camera.y)*p.forwardY;
-}
-
-std::optional<Box> bounds(const effects::Decal& decal, Axes a, const first_person::View& view)
-{
-    const auto& p = view.projection;
-    double u0=-1,u1=1,v0=-1,v1=1;
-    if (decal.stain) {
-        constexpr double N=effects::StainLayer::resolution;
-        const auto& layer=*decal.stain;
-        if (layer.left>=layer.right || layer.top>=layer.bottom) return {};
-        u0=-1+2*std::max(0,layer.left-1)/N;
-        u1=-1+2*std::min(int(N),layer.right+1)/N;
-        v0=-1+2*std::max(0,layer.top-1)/N;
-        v1=-1+2*std::min(int(N),layer.bottom+1)/N;
-    }
-    const std::array<Vertex,4> v{{corner(decal,a,u0,v0),corner(decal,a,u1,v0),
-                                  corner(decal,a,u1,v1),corner(decal,a,u0,v1)}};
-    std::array<double,4> depth{};
-    for (unsigned i=0;i<4;++i) depth[i]=forwardDepth(v[i],view);
-    double x0=std::numeric_limits<double>::infinity(),x1=-x0;
-    double y0=x0,y1=x1;
-    const auto add = [&](Vertex point, double z) {
-        if (!finite(z) || z<nearClip) return;
-        const double side=(point.x-view.camera.x)*p.forwardY-
-                          (point.y-view.camera.y)*p.forwardX;
-        const double x=p.width*.5 + side*p.focal/z;
-        const double verticalFocal=decal.surface==effects::Surface::Wall ? p.focal : view.planeAndSpriteFocal;
-        const double y=p.height*.5 + (p.eyeHeight-point.z)*verticalFocal/z;
-        x0=std::min(x0,x);x1=std::max(x1,x);
-        y0=std::min(y0,y);y1=std::max(y1,y);
-    };
-    for (unsigned i=0;i<4;++i) {
-        if (depth[i]>=nearClip) add(v[i],depth[i]);
-        const unsigned j=(i+1)&3;
-        if ((depth[i]<nearClip) == (depth[j]<nearClip)) continue;
-        const double t=(nearClip-depth[i])/(depth[j]-depth[i]);
-        add({v[i].x+t*(v[j].x-v[i].x),v[i].y+t*(v[j].y-v[i].y),
-             v[i].z+t*(v[j].z-v[i].z)},nearClip);
-    }
-    if (!finite(x0) || x0>=p.width || x1<0 || y0>=p.height || y1<0) return {};
-    const Box box{int(std::clamp(std::floor(x0)-1.0,0.0,double(p.width))),
-                  int(std::clamp(std::ceil(x1)+2.0,0.0,double(p.width))),
-                  int(std::clamp(std::floor(y0)-1.0,0.0,double(p.height))),
-                  int(std::clamp(std::ceil(y1)+2.0,0.0,double(p.height)))};
-    if (box.x0>=box.x1 || box.y0>=box.y1) return {};
-    return box;
-}
 
 std::vector<Projected> prepare(const first_person::View& view,
                                const std::vector<effects::Decal>& decals,
@@ -127,36 +50,21 @@ std::vector<Projected> prepare(const first_person::View& view,
     // Each worker builds one independent slot; compaction restores original order,
     // which is essential for overlapping marks and identical blending.
     const auto projectOne=[&](const effects::Decal& d, Projected& target) {
-        if (!d.visible || d.material>=count || !finite(d.point) || !finite(d.normal) ||
-            !finite(d.width) || !finite(d.height) || !finite(d.rotation) ||
-            d.width<=0 || d.height<=0 || d.width>1e6 || d.height>1e6 ||
-            (d.surface!=effects::Surface::Wall && d.surface!=effects::Surface::Floor &&
-             d.surface!=effects::Surface::Ceiling)) return false;
-        if (d.surface == effects::Surface::Floor && std::abs(d.point.z)>1.0) return false;
-        if (d.surface == effects::Surface::Ceiling && std::abs(d.point.z-view.wallHeight)>1.0) return false;
-        if (d.surface == effects::Surface::Wall &&
-            (std::abs(d.normal.z)>0.1 || std::hypot(d.normal.x,d.normal.y)<0.8)) return false;
-        // VORTEX_WALL_DECAL_FACE_V1: impact normals face the emitting side.
-        // Reject the reverse face before bounds, column allocation or baking.
-        if (d.surface == effects::Surface::Wall) {
-            const double facing=(view.camera.x-d.point.x)*d.normal.x+
-                                (view.camera.y-d.point.y)*d.normal.y;
-            if (!(facing>0.0)) return false;
-        }
-        const Axes basis=axes(d);
-        const auto box=bounds(d,basis,view);
-        if (!box) return false;
+        const auto surface=projection::projectSurface(d,view,count);
+        if (!surface) return false;
+        const auto& basis=surface->basis;
+        const auto& box=surface->box;
         target.decal=&d;target.material=&materials[d.material];
         target.palette=materials;target.paletteSize=count;
         const unsigned shape = static_cast<unsigned>(d.shape);
         target.mask=&masks()[(d.variation%maskVariations)*maskShapes +
                              std::min(shape,maskShapes-1)];
-        target.basis=basis;target.box=*box;
+        target.basis=basis;target.box=box;
         if (d.surface==effects::Surface::Wall) {
-            target.columns.resize(box->x1-box->x0);
+            target.columns.resize(box.x1-box.x0);
             const double wallPlane=(d.point.x-view.camera.x)*d.normal.x+
                                    (d.point.y-view.camera.y)*d.normal.y;
-            for (int x=box->x0;x<box->x1;++x) {
+            for (int x=box.x0;x<box.x1;++x) {
                 const double offset=(2*(x+0.5)/p.width-1)*p.plane;
                 const double rx=p.forwardX+p.forwardY*offset;
                 const double ry=p.forwardY-p.forwardX*offset;
@@ -167,7 +75,7 @@ std::vector<Projected> prepare(const first_person::View& view,
                     std::abs(depth[x]-z)>std::max(0.75,z*0.012)) continue;
                 const double dx=view.camera.x+rx*z-d.point.x;
                 const double dy=view.camera.y+ry*z-d.point.y;
-                target.columns[x-box->x0]={z,dx*basis.u.x+dy*basis.u.y,
+                target.columns[x-box.x0]={z,dx*basis.u.x+dy*basis.u.y,
                                                dx*basis.v.x+dy*basis.v.y};
             }
         }
@@ -229,7 +137,7 @@ void paint(std::vector<std::uint32_t>& pixels, int width, int x, int y,
     if (!(u>=0 && u<1 && v>=0 && v<1)) return;
     auto& pixel=pixels[std::size_t(y)*width+x];
     if (d.decal->stain) {
-        const auto& layer=*d.decal->stain;
+        const auto& layer=*d.baked;
         constexpr int N=effects::StainLayer::resolution;
         const int xx=std::min(N-1,int(u*N)),yy=std::min(N-1,int(v*N));
         // Baked premultiplied ink: one texel lookup and three background
@@ -251,7 +159,7 @@ void paint(std::vector<std::uint32_t>& pixels, int width, int x, int y,
 // prefix pixels still advance UV one addition at a time (no UV seam drift).
 struct InkInterval { int begin = 0, end = 0; };
 
-InkInterval planeInkInterval(const effects::StainLayer& layer, double u, double v,
+InkInterval planeInkInterval(const first_person::PreparedStain& layer, double u, double v,
                              double du, double dv, int count)
 {
     const InkInterval whole{0,count};
@@ -314,7 +222,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                 std::vector<std::uint32_t>& pixels,
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
-                detail::WorkerPool* pool, audit::Capture* capture, std::array<double,3>* elapsed)
+                detail::WorkerPool* pool, audit::Capture* capture, std::array<double,3>* elapsed, first_person::StainCache* cache=nullptr)
 {
     const auto& p=view.projection;
     using PerfClock=std::chrono::steady_clock;
@@ -351,24 +259,34 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
     }
     // A tile can be referenced by multiple decals. Deduplicate before dispatch,
     // otherwise workers could race while baking the same StainLayer.
-    std::vector<effects::StainLayer*> dirty;
-    std::unordered_set<effects::StainLayer*> seen;
+    first_person::StainCache temporary;
+    auto& entries=cache ? *cache : temporary;
+    for (auto it=entries.begin();it!=entries.end();) {
+        if (it->first.expired()) it=entries.erase(it);
+        else ++it;
+    }
+    struct Bake { const effects::StainLayer* source; first_person::PreparedStain* result; };
+    std::vector<Bake> dirty;
+    std::unordered_set<const first_person::PreparedStain*> seen;
     for (auto& d:prepared) {
         d.mixedInk=inks.data();
-        if (!d.decal->stain) continue;
-        auto& layer=*d.decal->stain;
-        if (layer.inkBoundsReady && layer.preparedRevision==layer.revision && layer.paletteSignature==paletteSignature)
+        const auto& source=d.decal->stain;
+        if (!source) continue;
+        auto& baked=entries[source][source.get()];
+        d.baked=&baked;
+        if (baked.inkBoundsReady && baked.revision==source->revision && baked.paletteSignature==paletteSignature)
             continue;
-        if (seen.insert(&layer).second) dirty.push_back(&layer);
+        if (seen.insert(&baked).second) dirty.push_back({source.get(),&baked});
     }
 #ifdef VORTEX_DECAL_RASTER_AUDIT
     const auto p2=PerfClock::now();
 #endif
     const auto bake=[&](std::size_t first,std::size_t last) {
         for (auto n=first;n<last;++n) {
-            auto& layer=*dirty[n];
-            for (std::size_t i=0;i<layer.texels.size();++i) {
-                const auto& t=layer.texels[i];
+            auto& layer=*dirty[n].result;
+            const auto& source=*dirty[n].source;
+            for (std::size_t i=0;i<source.texels.size();++i) {
+                const auto& t=source.texels[i];
                 if (!t.coverage || t.material>=materialCount) {layer.packed[i]=0;continue;}
                 const auto& m=materials[t.material];
                 const auto ink=inks[std::size_t(t.material)*8+std::min(unsigned(t.shade),7u)];
@@ -390,7 +308,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
             }
             layer.inkBoundsReady=true;
             layer.paletteSignature=paletteSignature;
-            layer.preparedRevision=layer.revision;
+            layer.revision=source.revision;
         }
     };
     // Small impact bursts stay serial. No new threads and no nested dispatch:
@@ -473,7 +391,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                         if (!(baseU>=0 && baseU<1)) continue;
                         constexpr int N=effects::StainLayer::resolution;
                         const int texelX=std::min(N-1,int(baseU*N));
-                        const auto* packed=d.stain->packed.data()+texelX;
+                        const auto* packed=item.baked->packed.data()+texelX;
                         const auto stride=std::size_t(p.width);
                         if (bottom-top>128 && dv!=0 && std::isfinite(baseV) && std::isfinite(dv)) {
                             // One 32-texel vertical column can cover hundreds
@@ -548,7 +466,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                     bool previousInk=false;
                     int xBegin=item.box.x0, xEnd=item.box.x1;
                     if (d.stain) {
-                        const auto range=planeInkInterval(*d.stain,u,v,du,dv,xEnd-xBegin);
+                        const auto range=planeInkInterval(*item.baked,u,v,du,dv,xEnd-xBegin);
                         // Prefix additions must match v10 exactly at UV seams.
                         for (int i=0;i<range.begin;++i) {u+=du;v+=dv;}
                         xBegin+=range.begin;
@@ -561,7 +479,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                             if (d.stain) {
                                 constexpr int N=effects::StainLayer::resolution;
                                 const bool hasInk=u>=0 && u<1 && v>=0 && v<1 &&
-                                    (d.stain->packed[int(v*N)*N+int(u*N)]&255u);
+                                    (item.baked->packed[int(v*N)*N+int(u*N)]&255u);
                                 if (hasInk) {
                                     firstInk=std::min(firstInk,x); lastInk=x; ++inkSamples;
                                     if (!previousInk) ++counts->planeInkRuns;
@@ -638,7 +556,7 @@ void renderPass(const first_person::View& view, const std::vector<effects::Decal
                 std::vector<std::uint32_t>& pixels,
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
-                detail::WorkerPool* pool)
+                detail::WorkerPool* pool, first_person::StainCache* cache)
 {
     const auto& p=view.projection;
     if (!materials || !materialCount || decals.empty() || p.width<=0 || p.height<=0 ||
@@ -653,6 +571,6 @@ void renderPass(const first_person::View& view, const std::vector<effects::Decal
         replayFrozen(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool);
     }
 #endif
-    runPass<false>(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool,nullptr,nullptr);
+    runPass<false>(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool,nullptr,nullptr,cache);
 }
 } // namespace vortex::decals

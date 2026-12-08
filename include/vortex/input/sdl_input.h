@@ -10,6 +10,26 @@ union SDL_Event;
 
 namespace vortex::input {
 
+// Main-thread modal keyboard state independent of capture. Forward only events
+// for the host window. Losing focus discards all held keys. Repeats update the
+// held state but never produce a press transition.
+class ModalKeyboard {
+public:
+    explicit ModalKeyboard(bool focused) : focused_(focused) {}
+    bool focused() const { return focused_; }
+    void clear() { held_.fill(false); }
+    void focus(bool active) { focused_=active; if(!active) clear(); }
+    bool update(SDL_Scancode key,bool down,bool repeat) {
+        if(key<=SDL_SCANCODE_UNKNOWN || key>=SDL_SCANCODE_COUNT) return false;
+        held_[key]=focused_ && down;
+        return held_[key] && !repeat;
+    }
+    bool operator[](SDL_Scancode key) const { return key>SDL_SCANCODE_UNKNOWN && key<SDL_SCANCODE_COUNT && held_[key]; }
+private:
+    bool focused_;
+    std::array<bool,SDL_SCANCODE_COUNT> held_{};
+};
+
 // Use on the SDL main thread and destroy before the borrowed window.
 class SDLInput {
 public:
