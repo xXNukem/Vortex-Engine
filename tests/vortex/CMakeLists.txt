@@ -139,3 +139,11 @@ if(TARGET Vortex::PresentationSDL)
     target_link_libraries(vortex_sdl_flat_view PRIVATE Vortex::CPU Vortex::PresentationSDL)
     add_test(NAME vortex_sdl_flat_view COMMAND vortex_sdl_flat_view)
 endif()
+
+add_executable(vortex_projected_segment projected_segment.cpp)
+target_link_libraries(vortex_projected_segment PRIVATE Vortex::CPU)
+add_test(NAME vortex_projected_segment COMMAND vortex_projected_segment)
+
+add_executable(vortex_sliding_opening sliding_opening.cpp)
+target_link_libraries(vortex_sliding_opening PRIVATE Vortex::Core)
+add_test(NAME vortex_sliding_opening COMMAND vortex_sliding_opening)

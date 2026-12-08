@@ -54,6 +54,17 @@ inline void appendConstantRun(std::vector<VerticalSpan>& spans,int begin,int end
        spans.back().offset==sample && spans.back().end==begin) spans.back().end=end;
     else spans.push_back({begin,end,0,0,0,1,sample});
 }
+// Append one parity of alternating logical rows in a clipped physical interval.
+// begin/end are nonnegative framebuffer bounds, scale is positive, parity is 0 or 1.
+// Caller owns the output and selects the horizontal or temporal pattern phase.
+inline void appendStippledColumn(std::vector<VerticalSpan>& spans, int begin, int end,
+                                 int scale, int parity, std::uint32_t sample) {
+    for (int row = begin; row < end;) {
+        const int past = row + std::min(end - row, scale - row % scale);
+        if ((row / scale & 1) == parity) appendConstantRun(spans, row, past, sample);
+        row = past;
+    }
+}
 // Append columns in screen order. reset retains capacity for the next frame.
 struct SpanBatch {
     std::vector<VerticalSpan> spans;

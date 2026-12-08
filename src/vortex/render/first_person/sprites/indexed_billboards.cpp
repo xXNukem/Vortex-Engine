@@ -10,6 +10,14 @@
 
 namespace vortex::sprites {
 namespace {
+int pairedRow(int y,int horizon,int halfHeight) {
+    const bool upper = y < horizon;
+    const int row = upper ? horizon - 1 - y : y - horizon;
+    const int offset = halfHeight < 32 ? 32 * (row + 1) / (halfHeight + 1)
+                        : (32 * (row + 1) - 1) / halfHeight;
+    return upper ? 31 - offset : 32 + offset;
+}
+
 void pairedSamples(IndexedBillboard& sprite, int center, int width, int horizon,
                    const std::vector<std::uint32_t>& primary) {
     const int k = sprite.half_size;
@@ -42,11 +50,7 @@ void pairedSamples(IndexedBillboard& sprite, int center, int width, int horizon,
     sprite.first_row = horizon - visible;
     sprite.past_row = horizon + visible;
     for (int y = sprite.first_row; y < sprite.past_row; ++y) {
-        const bool upper = y < horizon;
-        const int row = upper ? horizon - 1 - y : y - horizon;
-        const int offset = halfHeight < 32 ? 32 * (row + 1) / (halfHeight + 1)
-                                            : (32 * (row + 1) - 1) / halfHeight;
-        sprite.source_rows.push_back(upper ? 31 - offset : 32 + offset);
+        sprite.source_rows.push_back(pairedRow(y,horizon,halfHeight));
     }
 }
 
@@ -81,6 +85,13 @@ void prepareIndexedBillboards(
     const IndexedProjection& view, const Bank& bank, const std::vector<IndexedPlacement>& placements,
     const std::vector<std::uint32_t>& primaryDepth, const SpriteStyleResolver& style,
     std::vector<IndexedBillboard>& result) {
+    prepareIndexedBillboards(view,bank,placements,primaryDepth,style,result,false);
+}
+
+void prepareIndexedBillboards(
+    const IndexedProjection& view, const Bank& bank, const std::vector<IndexedPlacement>& placements,
+    const std::vector<std::uint32_t>& primaryDepth, const SpriteStyleResolver& style,
+    std::vector<IndexedBillboard>& result,bool retainEmpty) {
     if (view.scale < 1 || view.logicalWidth < 1 || view.logicalHeight < 2 ||
         view.logicalWidth > INT32_MAX / view.scale || view.logicalHeight > INT32_MAX / view.scale ||
         view.x < INT32_MIN || view.x > UINT32_MAX || view.y < INT32_MIN || view.y > UINT32_MAX ||
@@ -97,7 +108,7 @@ void prepareIndexedBillboards(
         const auto depth = math::fixedFloor<65536>(dx * view.dx) + math::fixedFloor<65536>(dy * view.dy);
         if (depth < view.nearDepth || depth >= UINT32_MAX) continue;
         const int k = int(view.sizeNumerator / depth);
-        if (view.scale == 1 && !k) continue;
+        if (view.scale == 1 && !k && !retainEmpty) continue;
         const auto& image = bank.images.at(object.image);
         if (image.texture.width != 64 || image.texture.height != 64 || image.indices.size() != 4096)
             throw std::invalid_argument("Expected a 64x64 index plane");
@@ -106,6 +117,7 @@ void prepareIndexedBillboards(
         sprite.columns.clear();
         sprite.source_rows.clear();
         sprite.image = object.image;
+        sprite.placement = i;
         sprite.depth = std::uint32_t(depth);
         sprite.half_size = k;
         sprite.style = style ? style(i, k) : IndexedSpriteStyle{};
@@ -123,7 +135,7 @@ void prepareIndexedBillboards(
             const double lateral = (double(dx) * view.dy - double(dy) * view.dx) / 65536.0;
             physicalSamples(sprite, view, z, lateral, primaryDepth);
         }
-        if (!sprite.columns.empty()) ++count;
+        if (retainEmpty || !sprite.columns.empty()) ++count;
     }
     result.resize(count);
     std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
@@ -136,22 +148,62 @@ void prepareIndexedSpriteSpans(const IndexedProjection& view, const Bank& bank,
     auto& columns = output.columns;
     columns.resize(sprites.empty() ? 0 : view.logicalWidth * view.scale);
     for (auto& column : columns) column.clear();
+    for (const auto& sprite : sprites) appendIndexedSpriteSpans(view,bank,sprite,output);
+}
+
+void appendIndexedSpriteSpans(const IndexedProjection& view, const Bank& bank,
+                              const IndexedBillboard& sprite, IndexedSpriteSpans& output) {
     auto& runs = output.rowRuns;
-    for (const auto& sprite : sprites) {
-        const auto& indices = bank.images.at(sprite.image).indices;
-        first_person::sampleRuns(runs, sprite.first_row, sprite.source_rows, [&](int row) {
-            return sprite.style.oddCellColor && row % view.scale == 0;
-        });
-        for (const auto& column : sprite.columns) {
-            auto& spans = columns[column.screen_x];
-            for (const auto& run : runs) {
-                const auto source = indices[run.source * 64 + column.source_x];
-                const auto index = sprite.style.index(source, column.screen_x / view.scale,
-                                                      run.begin / view.scale);
-                if (index) first_person::appendConstantRun(spans, run.begin, run.end, *index);
-            }
+    auto& columns = output.columns;
+    const auto& indices = bank.images.at(sprite.image).indices;
+    first_person::sampleRuns(runs, sprite.first_row, sprite.source_rows, [&](int row) {
+        return sprite.style.oddCellColor && row % view.scale == 0;
+    });
+    for (const auto& column : sprite.columns) {
+        auto& spans = columns[column.screen_x];
+        for (const auto& run : runs) {
+            const auto source = indices[run.source * 64 + column.source_x];
+            const auto index = sprite.style.index(source, column.screen_x / view.scale,
+                                                  run.begin / view.scale);
+            if (index) first_person::appendConstantRun(spans, run.begin, run.end, *index);
         }
     }
+}
+
+void appendIndexedColumn64(const std::uint8_t* indices,const IndexedSpriteStyle& style,int x,
+                           int horizon,int scale,int k,double half,std::vector<first_person::VerticalSpan>& out) {
+    const int first=scale==1 ? horizon-std::min(horizon,k+1) : coverageEdge(horizon-half,2*horizon);
+    const int past=scale==1 ? 2*horizon-first : coverageEdge(horizon+half,2*horizon);
+    for(int y=first;y<past;++y) {
+        const int row=scale==1 ? pairedRow(y,horizon,k+1) : sourceTexel(y,horizon-half,2*half,64);
+        const auto index=style.index(indices[row],x/scale,y/scale);
+        if(index) first_person::appendConstantRun(out,y,y+1,*index);
+    }
+}
+
+void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64 split,
+                                const IndexedSpriteStyle& style, int x, int horizon, int scale,
+                                int k, double physicalHalfHeight,
+                                std::vector<first_person::VerticalSpan>& out) {
+    if (u < 0 || u >= 64 || split.horizontal < 0 || split.horizontal > 32 ||
+        split.vertical < 0 || split.vertical > 32)
+        throw std::invalid_argument("Indexed split coordinates");
+
+    const bool low = u < 32;
+    const int source = low ? u + split.horizontal : u - split.horizontal;
+    if (low ? source >= 32 + int(split.shareCenterColumn) : source < 32)
+        return;
+
+    const auto* column = image + 64 * source;
+    std::array<std::uint8_t, 64> shifted;
+    if (split.vertical) {
+        const int length = 32 - split.vertical;
+        std::copy_n(column + split.vertical, length, shifted.begin());
+        std::fill(shifted.begin() + length, shifted.end() - length, 0);
+        std::copy_n(column + 32, length, shifted.end() - length);
+        column = shifted.data();
+    }
+    appendIndexedColumn64(column, style, x, horizon, scale, k, physicalHalfHeight, out);
 }
 
 bool composeIndexedSpriteColumns(const IndexedSpriteColumns& columns,

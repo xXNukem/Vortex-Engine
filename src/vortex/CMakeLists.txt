@@ -16,6 +16,7 @@ add_library(vortex_cpu STATIC
     render/first_person/scene_renderer.cpp
     render/first_person/decals/decal_renderer.cpp
     render/first_person/raycast/tabulated_projection.cpp
+    render/first_person/raycast/projected_segment.cpp
     render/first_person/raycast/grid_traversal.cpp
     render/first_person/raycast/raycast.cpp
     render/first_person/walls/wall_raster.cpp

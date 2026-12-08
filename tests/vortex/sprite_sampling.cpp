@@ -6,6 +6,40 @@
 using namespace vortex::sprites;
 
 namespace {
+bool splitColumns() {
+    // At 1:1 each destination row must read the shifted source texel.
+    // Keyed and uncovered pixels both retain the background. Translation to
+    // palette entry zero remains opaque, including at a clipped top edge.
+    std::array<std::uint8_t,4096> image{};
+    std::array<std::uint8_t,256> table{};
+    for (int i = 0; i < 256; ++i) table[i] = (i + 1) % 17;
+    for (int u = 0; u < 64; ++u)
+        for (int v = 0; v < 64; ++v) image[64*u + v] = (3*u + v) % 61;
+
+    for (bool shared : {false,true}) {
+        for (int u : {0, 27, 28, 29, 31, 32, 35, 36, 63}) {
+            std::vector<vortex::first_person::VerticalSpan> spans;
+            appendSplitIndexedColumn64(image.data(), u, {4,8,shared}, {table.data(),{}},
+                                       0, 24, 1, 31, 32, spans);
+            std::array<int,48> rows;
+            rows.fill(-1);
+            for (const auto& span : spans)
+                std::fill(rows.begin()+span.begin, rows.begin()+span.end, int(span.offset));
+            const int column = u < 32 ? u + 4 : u - 4;
+            const bool visible = u <= (shared ? 28 : 27) || u >= 36;
+            for (int y = 0; y < 48; ++y) {
+                const int v = y + 8;
+                int expected = -1;
+                if (visible && (v < 24 || v >= 40)) {
+                    const auto index = image[64*column + (v < 24 ? v+8 : v-8)];
+                    if (index) expected = table[index];
+                }
+                if (rows[y] != expected) return false;
+            }
+        }
+    }
+    return true;
+}
 bool indexedScene() {
     Bank bank;
     bank.images.resize(2);
@@ -67,6 +101,7 @@ bool indexedScene() {
 
 int main()
 {
+    if (!splitColumns()) return 5;
     if (!indexedScene()) return 4;
 
     // Crossing a pixel center changes coverage. Exact right edges are exclusive.

@@ -49,6 +49,7 @@ struct IndexedBillboard {
     IndexedSpriteStyle style;
     std::vector<IndexedColumn> columns;
     std::vector<int> source_rows;
+    std::size_t placement{}; // Input ordinal, preserved across sorting.
 };
 
 using SpriteStyleResolver = std::function<IndexedSpriteStyle(std::size_t placement, int halfSize)>;
@@ -66,6 +67,12 @@ void prepareIndexedBillboards(
     const std::vector<std::uint32_t>& primaryDepth, const SpriteStyleResolver&,
     std::vector<IndexedBillboard>& output);
 
+// As above, retaining depth-accepted placements with empty coverage as ordering
+// anchors for hosts that interleave other surface types before rasterization.
+void prepareIndexedBillboards(const IndexedProjection&, const Bank&, const std::vector<IndexedPlacement>&,
+    const std::vector<std::uint32_t>&, const SpriteStyleResolver&, std::vector<IndexedBillboard>&,
+    bool retainEmpty);
+
 using IndexedSpriteColumns = std::vector<std::vector<first_person::VerticalSpan>>;
 
 struct IndexedSpriteSpans {
@@ -77,6 +84,35 @@ struct IndexedSpriteSpans {
 // to backend-independent constant palette-index spans. Empty means no coverage.
 void prepareIndexedSpriteSpans(const IndexedProjection&, const Bank&,
                                const std::vector<IndexedBillboard>&, IndexedSpriteSpans& output);
+
+// Append one prepared placement at its position in a mixed draw list. The caller
+// initializes output.columns to the physical width and keeps the bank immutable.
+void appendIndexedSpriteSpans(const IndexedProjection&, const Bank&, const IndexedBillboard&,
+                              IndexedSpriteSpans& output);
+
+// Append a borrowed 64-index texture column about the viewport horizon. A native
+// column uses paired rows of integer half-height k+1; a physical column samples
+// pixel centers at the supplied fractional half-height (including the extra row).
+// Source zero preserves earlier spans. Translation precedes any style override.
+// Caller owns and serializes the output column. See vortex_sprite_sampling.
+void appendIndexedColumn64(const std::uint8_t* indices, const IndexedSpriteStyle&, int x,
+                           int horizon, int scale, int k, double physicalHalfHeight,
+                           std::vector<first_person::VerticalSpan>& output);
+
+// Outward displacement of the two halves on each texture axis, in texels
+// (0..32). A shared center column lets the lower-U half also sample U=32.
+struct IndexedSplit64 {
+    int horizontal{}, vertical{};
+    bool shareCenterColumn{};
+};
+
+// As appendIndexedColumn64, sampling column u (0..63) of a borrowed,
+// column-major 64x64 image. Split in source space before scaling and clipping.
+// Uncovered texels preserve earlier spans. See vortex_sprite_sampling.
+void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64 split,
+                                const IndexedSpriteStyle&, int x, int horizon, int scale,
+                                int k, double physicalHalfHeight,
+                                std::vector<first_person::VerticalSpan>& output);
 
 // Compose a prepared batch onto a packed RGBA frame. The caller serializes the
 // worker pool and can reuse scratch across draws. False signals invalid spans.
