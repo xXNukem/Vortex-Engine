@@ -5,12 +5,26 @@
 
 
 namespace vortex {
+struct OverlayInset {
+    // Physical destination origin, source dimensions in texels and integer magnification.
+    // The inset uses a full logical canvas (viewRows == logicalRows).
+    // Zoom zero selects the original full-view, center-sample comparison.
+    int x{},y{},width{},height{},zoom{};
+    bool fits(int w,int h) const {
+        return !zoom || (zoom>0 && x>=0 && x<w && y>=0 && y<h && width>0 && height>0 &&
+                         width<=(w-x)/zoom && height<=(h-y)/zoom);
+    }
+    bool operator==(const OverlayInset& o) const {
+        return x==o.x && y==o.y && width==o.width && height==o.height && zoom==o.zoom;
+    }
+};
 // The top portion is an overlay on a world view. Row-specific left and right
 // margins may be anchored to the viewport edges. Below it the logical image
 // is centred, with caller-selected edge colors outside its horizontal extent.
 struct OverlayLayout {
     int width,height,logicalWidth,viewRows,logicalRows;
     bool fractionalCenter;
+    OverlayInset insetWorld{};
     double scale() const { return double(height)/viewRows; }
     double base() const { return width/scale(); }
     double inset() const { const double x=(base()-logicalWidth)*.5; return fractionalCenter ? x : std::floor(x); }
@@ -27,11 +41,12 @@ struct OverlayLayout {
     }
     bool valid() const {
         return width>0 && height>0 && logicalWidth>0 && viewRows>0 && logicalRows>=viewRows &&
+               (!insetWorld.zoom || logicalRows==viewRows) && insetWorld.fits(width,height) &&
                scale()*logicalRows<=std::numeric_limits<int>::max();
     }
     bool operator==(const OverlayLayout& o) const {
         return width==o.width && height==o.height && logicalWidth==o.logicalWidth &&
-               viewRows==o.viewRows && logicalRows==o.logicalRows && fractionalCenter==o.fractionalCenter;
+               viewRows==o.viewRows && logicalRows==o.logicalRows && fractionalCenter==o.fractionalCenter && insetWorld==o.insetWorld;
     }
 };
 
@@ -77,12 +92,17 @@ private:
 };
 
 // Physical half-open edges are rounded; sample centres truncate after scaling.
+// With an inset world, zero overlay pixels preserve the magnified source and
+// every other overlay pixel covers it. Uncovered space outside the source is black.
 // EdgeWidth(y) gives the anchored margin in logical pixels for that row.
 template<class EdgeWidth,class PanelEdge>
 bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& world,
                     const std::vector<std::uint32_t>& overlay,std::vector<std::uint32_t>& output,
                     EdgeWidth edgeWidth,PanelEdge panelEdge,OverlayCoordinates* prepared=nullptr) {
-    if (&world==&output || &overlay==&output || !l.valid() || world.size()!=std::size_t(l.width)*l.height ||
+    const auto& view=l.insetWorld;
+    const int sourceWidth=view.zoom ? view.width : l.width;
+    const int sourceHeight=view.zoom ? view.height : l.height;
+    if (&world==&output || &overlay==&output || !l.valid() || world.size()!=std::size_t(sourceWidth)*sourceHeight ||
         overlay.size()!=std::size_t(l.logicalWidth)*l.logicalRows ||
         output.size()!=std::size_t(l.width)*l.rows()) return false;
     OverlayCoordinates temporary;
@@ -90,15 +110,20 @@ bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& wor
     if (!coords.prepare(l)) return false;
     const bool direct=l.height==l.viewRows && l.inset()>=0 && l.inset()==std::floor(l.inset());
     const int inset=direct ? int(l.inset()) : 0;
-    std::copy(world.begin(),world.end(),output.begin());
+    if (view.zoom) {
+        std::fill_n(output.begin(),std::size_t(l.width)*l.height,255u);
+        blitNearest(world.data(),view.width,view.height,view.width,
+                    output.data()+std::size_t(view.y)*l.width+view.x,l.width,
+                    view.width*view.zoom,view.height*view.zoom,0,0,1.0/view.zoom,1.0/view.zoom);
+    } else std::copy(world.begin(),world.end(),output.begin());
     for (int y=0;y<l.viewRows;++y) {
         const int corner=l.margin(edgeWidth(y));
         const auto& row=coords.row(y);
-        const auto* source=world.data()+std::size_t(row.sample)*l.width;
+        const auto* source=view.zoom ? nullptr : world.data()+std::size_t(row.sample)*l.width;
         const auto* ink=overlay.data()+std::size_t(y)*l.logicalWidth;
         if (direct) {
             auto* target=output.data()+std::size_t(y)*l.width;
-            for (int x=0;x<l.logicalWidth;++x) if (source[inset+x]!=ink[x]) {
+            for (int x=0;x<l.logicalWidth;++x) if (ink[x]!=(source ? source[inset+x] : 0u)) {
                 const int placed=x<corner ? x : x>=l.logicalWidth-corner ? l.width-l.logicalWidth+x : inset+x;
                 target[placed]=ink[x];
             }
@@ -106,7 +131,7 @@ bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& wor
         }
         for (int x=0;x<l.logicalWidth;++x) {
             const auto& col=coords.column(x);
-            if (source[col.sample]==ink[x]) continue;
+            if (ink[x]==(source ? source[col.sample] : 0u)) continue;
             const auto range=col.placement[x<corner ? 1 : x>=l.logicalWidth-corner ? 2 : 0];
             for (int dy=row.coverage.first;dy<row.coverage.past;++dy)
                 std::fill_n(output.data()+std::size_t(dy)*l.width+range.first,range.past-range.first,ink[x]);

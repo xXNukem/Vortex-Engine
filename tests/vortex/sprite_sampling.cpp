@@ -84,7 +84,7 @@ bool indexedScene() {
         return IndexedSpriteStyle{nullptr, 77};
     }, prepared);
     const auto& p = prepared.at(0);
-    if (p.columns.size() != 12 || p.columns[0].screen_x != 15 || p.columns[0].source_x != 2 ||
+    if (p.logicalCenter != 6 || p.columns.size() != 12 || p.columns[0].screen_x != 15 || p.columns[0].source_x != 2 ||
         p.columns[1].source_x != 8 || p.columns.back().source_x != 61 ||
         p.first_row != 3 || p.past_row != 21 || p.source_rows.front() != 1 ||
         p.source_rows.back() != 62) return false;

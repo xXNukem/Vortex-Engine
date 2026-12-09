@@ -147,3 +147,7 @@ add_test(NAME vortex_projected_segment COMMAND vortex_projected_segment)
 add_executable(vortex_sliding_opening sliding_opening.cpp)
 target_link_libraries(vortex_sliding_opening PRIVATE Vortex::Core)
 add_test(NAME vortex_sliding_opening COMMAND vortex_sliding_opening)
+
+add_executable(vortex_integer_line integer_line.cpp)
+target_link_libraries(vortex_integer_line PRIVATE Vortex::Core)
+add_test(NAME vortex_integer_line COMMAND vortex_integer_line)

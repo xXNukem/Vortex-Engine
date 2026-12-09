@@ -43,6 +43,9 @@ int main() {
     rotateTexelLine(1,1,indexLine.data());
     rotateTexelLine(0,1,static_cast<unsigned*>(nullptr));
     CHECK(indexLine==originalIndices && colorLine==originalColors);
+    SampleInterval interval;
+    CHECK(!interval.advance(24,25) && interval.advance(1,25));
+    CHECK(interval.advance(UINT64_MAX,25) && !interval.advance(0,25));
     std::uint64_t phase=0, partition=0;
     for(auto divisor:{1u,7457u,4294967295u}) {
         phase=partition=0;

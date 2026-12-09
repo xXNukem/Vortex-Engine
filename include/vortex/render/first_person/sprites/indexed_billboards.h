@@ -50,6 +50,7 @@ struct IndexedBillboard {
     std::vector<IndexedColumn> columns;
     std::vector<int> source_rows;
     std::size_t placement{}; // Input ordinal, preserved across sorting.
+    int logicalCenter{}; // Signed native pixel center before clipping, independent of output scale.
 };
 
 using SpriteStyleResolver = std::function<IndexedSpriteStyle(std::size_t placement, int halfSize)>;

@@ -15,7 +15,7 @@ float4 vs(uint id:SV_VertexID):SV_Position {
 #endif
     return float4(id==1?3:-1,id==2?3:-1,0,1);
 }
-struct Frame {uint4 dims,logical,flags,lookup;};
+struct Frame {uint4 dims,logical,flags,lookup,inset;};
 #ifdef __METAL_VERSION__
 fragment float4 fs(float4 pos [[position]],constant Frame& f [[buffer(0)]],device const uint* ui [[buffer(1)]],device const int4* coords [[buffer(2)]],texture2d<float> world [[texture(0)]]) {
 #else
@@ -70,8 +70,20 @@ float4 fs(float4 pos:SV_Position):SV_Target {
 #else
 #define SAMPLE(q) world.SampleLevel(pointSampler,(float2(q)+0.5)/float2(w,h),0)
 #endif
-    float4 color=SAMPLE(worldPos);
-    if(y<viewRows && packed!=0 && x>=0 && x<logicalWidth) {
+    float4 color;
+    if(f.flags.w!=0) {
+        int2 delta=int2(worldPos)-int2(f.inset.xy);
+        uint2 uv=uint2(max(delta,int2(0,0)))/f.flags.w;
+        color=float4(0,0,0,1);
+        if(packed==0 && all(delta>=int2(0,0)) && all(uv<f.inset.zw)) {
+#ifdef __METAL_VERSION__
+            color=world.read(uv);
+#else
+            color=world.Load(int3(uv,0));
+#endif
+        }
+    } else color=SAMPLE(worldPos);
+    if(f.flags.w==0 && y<viewRows && packed!=0 && x>=0 && x<logicalWidth) {
         uint2 center=uint2(READ_COORDS(base+x).x,READ_COORDS(base+y).y);
         uint3 c=uint3(round(SAMPLE(center).rgb*255));
         uint reference=(c.r<<24)|(c.g<<16)|(c.b<<8)|255u;

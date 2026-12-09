@@ -148,6 +148,8 @@ bool OverlayPass::draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const Overl
     if (!source || !target || source==target || !l.valid() || margins.size()!=std::size_t(l.viewRows))
         return SDL_SetError("Invalid overlay view");
     if (layers.logicalTarget && !layers.pixels) return SDL_SetError("Logical overlay target requires pixels");
+    if (l.insetWorld.zoom && (layers.logicalTarget || layers.backdrop))
+        return SDL_SetError("Inset overlay requires physical output and direct colors");
     const auto area=layers.pixels ? std::size_t(l.logicalWidth)*l.logicalRows : 0;
     const auto edgeCount=layers.pixels ? std::size_t(l.logicalRows-l.viewRows)*2 : 0;
     const auto backdropCount=layers.backdrop ? layers.backdrop->size() : 0;
@@ -178,8 +180,9 @@ bool OverlayPass::draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const Overl
     if (length && !s.ui.stage(s.data.data()+first,offset,length)) return false;
     const Uint32 frame[]={Uint32(l.width),Uint32(l.height),layers.pixels!=nullptr,Uint32(l.rows()),
         Uint32(l.logicalWidth),Uint32(l.viewRows),Uint32(l.logicalRows),0,
-        layers.logicalTarget,layers.channels!=nullptr,Uint32(channels),0,
-        Uint32(map),layers.backdrop!=nullptr,layers.backdropKey,layers.channelMaximum};
+        layers.logicalTarget,layers.channels!=nullptr,Uint32(channels),Uint32(l.insetWorld.zoom),
+        Uint32(map),layers.backdrop!=nullptr,layers.backdropKey,layers.channelMaximum,
+        Uint32(l.insetWorld.x),Uint32(l.insetWorld.y),Uint32(l.insetWorld.width),Uint32(l.insetWorld.height)};
     SDL_GPUColorTargetInfo color{};
     color.texture=target; color.load_op=SDL_GPU_LOADOP_DONT_CARE; color.store_op=SDL_GPU_STOREOP_STORE;
     if (!detail::submitCommands(s.device,[&](SDL_GPUCommandBuffer* cmd) {

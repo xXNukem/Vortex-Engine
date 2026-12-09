@@ -179,7 +179,28 @@ bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
 #endif
     if (!frame(inverted) || !frame(inverted)) return false;
     layers.channels=nullptr;
-    return frame(expected);
+    if (!frame(expected)) return false;
+
+    // The blue overlay equals the center world sample, but must also cover the
+    // green subpixel beside it. Black around the inset is the uncovered background.
+    const std::vector<Uint32> stripes{red,green,blue,yellow,red,green,blue,yellow};
+    const std::vector<Uint32> mask{0,blue,0,red,0,0};
+    const OverlayLayout inset{6,4,3,2,2,false,{1,1,4,2,1}};
+    const std::vector<Uint32> insetExpected{
+        black,black,blue,blue,black,black,
+        black,red,blue,blue,yellow,black,
+        red,red,green,blue,yellow,black,
+        red,red,black,black,black,black
+    };
+    cpu.resize(insetExpected.size());
+    if (!composeOverlay(inset,stripes,mask,cpu,[](int){return 0;},[](int,bool){return 0u;}) ||
+        cpu!=insetExpected) return SDL_SetError("CPU inset coverage mismatch");
+    if (!source.resize(4,2) || !target.resize(6,4) ||
+        !fill.replaceMaterials({gpu::ColorBlock{stripes.data(),4}}) || !fill.beginFrame(4,2)) return false;
+    for (unsigned x=0;x<4;++x) fill.appendColumnSpan(x,0,{0,2,0,0,0,1,x});
+    return fill.submit(source.colorTarget()) &&
+           overlay.draw(source.colorTarget(),target.colorTarget(),inset,std::vector<int>(2,0),{&mask}) &&
+           compareFrame(device,target.colorTarget(),transfer,6,4,insetExpected);
 }
 
 bool gridAndBillboardScene(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {

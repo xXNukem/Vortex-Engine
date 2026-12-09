@@ -121,15 +121,15 @@ void prepareIndexedBillboards(
         sprite.depth = std::uint32_t(depth);
         sprite.half_size = k;
         sprite.style = style ? style(i, k) : IndexedSpriteStyle{};
+        const auto lateral = math::fixedFloor<65536>(dx * view.dy) - math::fixedFloor<65536>(dy * view.dx);
+        const auto scaled = lateral * view.focalPixels;
+        // Keep the truncation at 16 fractional bits before flooring to an
+        // integer center. Splitting the quotient avoids an oversized product.
+        const auto offset = scaled / depth + math::fixedFloor<65536>((scaled % depth) * 65536 / depth);
+        const auto word = static_cast<std::uint16_t>(view.logicalWidth / 2 + offset);
+        sprite.logicalCenter = word < 32768 ? int(word) : int(word) - 65536;
         if (view.scale == 1) {
-            const auto lateral = math::fixedFloor<65536>(dx * view.dy) - math::fixedFloor<65536>(dy * view.dx);
-            const auto scaled = lateral * view.focalPixels;
-            // Keep the truncation at 16 fractional bits before flooring to an
-            // integer center. Splitting the quotient avoids an oversized product.
-            const auto offset = scaled / depth + math::fixedFloor<65536>((scaled % depth) * 65536 / depth);
-            const auto word = static_cast<std::uint16_t>(view.logicalWidth / 2 + offset);
-            const int center = word < 32768 ? int(word) : int(word) - 65536;
-            pairedSamples(sprite, center, view.logicalWidth, view.logicalHeight / 2, primaryDepth);
+            pairedSamples(sprite, sprite.logicalCenter, view.logicalWidth, view.logicalHeight / 2, primaryDepth);
         } else {
             const double z = (double(dx) * view.dx + double(dy) * view.dy) / 65536.0;
             const double lateral = (double(dx) * view.dy - double(dy) * view.dx) / 65536.0;

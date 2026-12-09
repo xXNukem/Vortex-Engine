@@ -4,6 +4,23 @@
 #include <stdexcept>
 
 namespace vortex {
+// Gate sampled animations at a caller-defined interval in ticks. Each sample
+// can trigger once. On a trigger discard overshoot and restart from this sample.
+class SampleInterval {
+public:
+    bool advance(std::uint64_t elapsed, std::uint64_t interval) {
+        if (!interval) throw std::invalid_argument("Zero sample interval");
+        if (age_ >= interval || elapsed >= interval - age_) {
+            age_ = 0;
+            return true;
+        }
+        age_ += elapsed;
+        return false;
+    }
+private:
+    std::uint64_t age_{};
+};
+
 // Keep remainder (initially zero) with the same rate between calls.
 // An unrepresentable result leaves the caller's phase unchanged.
 inline std::uint64_t elapsedTicks(std::uint64_t ns, std::uint32_t frequency,

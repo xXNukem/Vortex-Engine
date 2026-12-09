@@ -21,6 +21,8 @@ public:
     ~OverlayPass();
     bool initialize();
     // Serialized on the device thread. Source and target must be distinct.
+    // With layout.insetWorld enabled, source has the inset dimensions and zero
+    // passes the source through. Use direct colors and a physical target.
     // The target matches physical width and total rows (world height with no
     // overlay), or logicalWidth x logicalRows for a logical target.
     bool draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const OverlayLayout&,
