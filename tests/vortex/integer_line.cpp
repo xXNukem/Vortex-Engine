@@ -11,6 +11,15 @@ bool matches(int x,int y,int u,int v,Points expected,Endpoint end=Endpoint::Excl
     return points==expected;
 }
 int main() {
+    vortex::IncrementalLine directed(-2,4);
+    Points axes;
+    auto accept=[&](bool y,int sign){axes.emplace_back(y,sign);return true;};
+    directed.advance(accept);
+    directed.advance(accept);
+    if (axes!=Points{{1,1},{0,-1},{1,1}}) return 1;
+    int calls=0;
+    if (directed.advance([&](bool,int){return ++calls<2;}) || calls!=2) return 1;
+    if (directed.advance([](bool,int){return false;})) return 1;
     return !(matches(4,2,0,0,{{0,0},{1,1},{2,1},{3,2},{4,2}}) &&
              matches(0,2,4,0,{{0,2},{1,1},{2,1},{3,0},{4,0}}) &&
              matches(2,4,0,0,{{0,0},{1,1},{1,2},{2,3},{2,4}}) &&

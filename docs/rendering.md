@@ -259,4 +259,6 @@ OverlayLayout describes physical world dimensions, the logical overlay width, wo
 
 An optional `OverlayInset` places a separate world texture at a physical pixel origin with integer nearest-neighbor magnification. Core and GPU share the layout and logical color layer. Zero reveals the world, opaque colors retain their full coverage, and the uncovered background is black. The GPU inset path accepts a physical output and direct colors.
 
+Core's `IncrementalLine(dx, dy)` retains the error of a directed integer line across calls. Each call to `advance(move)` visits the major axis first and passes the axis and signed unit step to the callback. Returning false stops that step at the rejected axis. The caller owns coordinates, collision rules and lifetime. Assigning a new line resets the error for a new direction.
+
 Core's `visitIntegerLine` emits Bresenham pixel coordinates synchronously for indexed or packed destinations. The caller selects the vertical endpoint convention and clips emitted coordinates. The `vortex_integer_line` and `vortex_scene_residency` tests cover endpoint rules and inset composition.
