@@ -43,6 +43,10 @@ int main() {
     rotateTexelLine(1,1,indexLine.data());
     rotateTexelLine(0,1,static_cast<unsigned*>(nullptr));
     CHECK(indexLine==originalIndices && colorLine==originalColors);
+    std::uint8_t samples=29;
+    CHECK(!consumeSampleInterval(samples,30) && samples==29);
+    samples+=2;
+    CHECK(consumeSampleInterval(samples,30) && !samples);
     SampleInterval interval;
     CHECK(!interval.advance(24,25) && interval.advance(1,25));
     CHECK(interval.advance(UINT64_MAX,25) && !interval.advance(0,25));

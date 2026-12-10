@@ -1,21 +1,32 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
+#include <type_traits>
 #include <limits>
 #include <stdexcept>
 
 namespace vortex {
+// Sample a caller-owned unsigned tick counter at a nonzero interval. On a
+// trigger discard overshoot. The caller chooses when and how ticks accumulate,
+// including the width of wrapping hardware counters. See subsystem_contracts.
+template<class UInt>
+bool consumeSampleInterval(UInt& ticks,std::uint64_t interval) {
+    static_assert(std::is_unsigned_v<UInt>);
+    if (!interval) throw std::invalid_argument("Zero sample interval");
+    if (ticks<interval) return false;
+    ticks=0;
+    return true;
+}
+
 // Gate sampled animations at a caller-defined interval in ticks. Each sample
 // can trigger once. On a trigger discard overshoot and restart from this sample.
 class SampleInterval {
 public:
     bool advance(std::uint64_t elapsed, std::uint64_t interval) {
-        if (!interval) throw std::invalid_argument("Zero sample interval");
-        if (age_ >= interval || elapsed >= interval - age_) {
-            age_ = 0;
-            return true;
-        }
-        age_ += elapsed;
-        return false;
+        auto accumulated=age_+std::min(elapsed,UINT64_MAX-age_);
+        const bool triggered=consumeSampleInterval(accumulated,interval);
+        age_=accumulated;
+        return triggered;
     }
 private:
     std::uint64_t age_{};
