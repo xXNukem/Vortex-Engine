@@ -2,6 +2,7 @@
 #include "vortex/effects/contact.h"
 #include "vortex/core/geometry/segment.h"
 #include <limits>
+#include "vortex/core/geometry/opening_geometry.h"
 namespace vortex::effects {
 // Segment parameter is inclusive at both endpoints. For equal times the
 // accumulator retains the first submitted contact. Inputs are borrowed by value.
@@ -39,4 +40,55 @@ inline std::optional<SurfaceHit> verticalContact(Vec3 from,Vec3 to,Point a,Point
 inline Vec3 translateAlong(Vec3 point,Point a,Point b,double fraction) {
     return {point.x+(b.x-a.x)*fraction,point.y+(b.y-a.y)*fraction,point.z};
 }
+struct LeafTravel { double coverage,displacement; };
+// Query the first impact in floor, ceiling, fixed-wall, moving-leaf order.
+// Heights and displacement are world units and fractions of the closed edge,
+// respectively. Coverage and attachment IDs come from the same borrowed
+// snapshot as rendering. The containment query applies only to plane hits.
+template<class Groups,class Contains,class Travel,class Id>
+std::optional<Impact> traceOpeningWorld(Vec3 from,Vec3 to,double floor,double ceiling,
+        const std::vector<Segment>& walls,const Groups* groups,Contains contains,Travel travel,Id id) {
+    NearestImpact best;
+    const auto plane=[&](double z,Surface kind,double normal) {
+        const auto h=horizontalContact(from,to,z,normal);
+        if (h && contains(Point{h->point.x,h->point.y}))
+            best.consider(h->time,{h->point,h->normal,0,kind});
+    };
+    if (from.z>floor && to.z<=floor) plane(floor,Surface::Floor,1);
+    if (from.z<ceiling && to.z>=ceiling) plane(ceiling,Surface::Ceiling,-1);
+    const double dx=to.x-from.x,dy=to.y-from.y;
+    if (dx*dx+dy*dy>1e-16) {
+        for (std::size_t i=0;i<walls.size();++i) {
+            const auto h=verticalContact(from,to,walls[i].a,walls[i].b,floor,ceiling,false);
+            if (h) best.consider(h->time,{h->point,h->normal,static_cast<std::uint32_t>(i),Surface::Wall});
+        }
+        if (groups) for (std::size_t i=0;i<groups->size();++i) {
+            const auto& group=(*groups)[i];
+            const auto pose=travel(group);
+            if (!pose) continue;
+            std::size_t leaf=0;
+            visitOpeningLeaves(group,pose->coverage,[&](const auto& closed,Segment edge,double) {
+                const auto key=id(i,leaf++);
+                if (!key) return;
+                const auto h=verticalContact(from,to,edge.a,edge.b,floor,ceiling,true);
+                if (h) best.consider(h->time,{h->point,h->normal,*key,Surface::Wall,true,
+                    translateAlong(h->point,closed.a,closed.b,-pose->displacement)});
+            });
+        }
+    }
+    return best.time<=1 ? std::optional{best.impact} : std::nullopt;
+}
+// A mark is stored in the closed edge's rest frame. It reappears when the
+// moving leaf brings it out from behind the jamb. The face normal is directed.
+inline std::optional<SurfacePose> openingMarkPose(Vec3 rest,Segment edge,LeafTravel travel) {
+    const double ex=edge.b.x-edge.a.x,ey=edge.b.y-edge.a.y;
+    const double squared=ex*ex+ey*ey;
+    if (squared<1e-12) return {};
+    const auto point=translateAlong(rest,edge.a,edge.b,travel.displacement);
+    const double along=((point.x-edge.a.x)*ex+(point.y-edge.a.y)*ey)/squared;
+    const bool visible=travel.coverage>0 && along>=travel.displacement-1e-6 && along<=1.+1e-6;
+    const double length=std::sqrt(squared);
+    return SurfacePose{point,{ey/length,-ex/length,0},visible};
+}
+
 }

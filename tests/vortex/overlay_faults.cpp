@@ -7,6 +7,7 @@ namespace {
 using overlay_faults::Boundary;
 Boundary selected{};
 bool armed=false;
+unsigned skipCalls=0;
 bool samplerCreated=false;
 SDL_GPUCommandBuffer* awaitingCancel=nullptr;
 unsigned cancellations=0;
@@ -20,13 +21,15 @@ Function fromSDL(const char* name) {
 
 bool reject(Boundary boundary) {
     if (!armed || boundary!=selected) return false;
+    if (skipCalls) { --skipCalls; return false; }
     armed=false;
     SDL_SetError("controlled overlay failure");
     return true;
 }
 }
 
-void overlay_faults::arm(Boundary boundary) {
+void overlay_faults::arm(Boundary boundary,unsigned skip) {
+    skipCalls=skip;
     selected=boundary;
     armed=true;
     samplerCreated=false;

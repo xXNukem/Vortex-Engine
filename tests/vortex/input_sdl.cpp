@@ -4,6 +4,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using vortex::input::SDLInput;
@@ -57,6 +58,20 @@ void testButtonEvents(SDLInput& input)
 
 void testCapture(SDL_Window* window)
 {
+    vortex::input::WindowClock clock(SDL_GetWindowID(window),true,1);
+    std::vector<bool> changes;
+    const auto notify=[&](bool focused){changes.push_back(focused);};
+    SDL_Event event{};
+    event.type=SDL_EVENT_WINDOW_FOCUS_LOST;
+    event.window.windowID=SDL_GetWindowID(window)+1;
+    clock.handle(event,3,notify);
+    check(clock.sample(5)==4 && changes.empty(),"Unrelated window stopped the clock");
+    event.window.windowID=SDL_GetWindowID(window);
+    clock.handle(event,6,notify);
+    check(clock.sample(80)==0,"Inactive clock advanced");
+    event.type=SDL_EVENT_WINDOW_FOCUS_GAINED;
+    clock.handle(event,100,notify);
+    check(clock.sample(107)==7 && changes==std::vector<bool>{false,true},"Focus resume jumped");
     vortex::input::ModalKeyboard modal(false);
     check(!modal.update(SDL_SCANCODE_E,true,false),"Unfocused press");
     modal.focus(true);

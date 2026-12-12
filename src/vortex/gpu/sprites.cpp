@@ -273,7 +273,8 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
             [&](double z){return r.depth-z>1e-8;})-s.depths.begin()) : UINT32_MAX;
         if (obj.wallImpact) d.impact=s.impactRanges(pr,im,d,p);
         Word descriptor=Word(s.words.size());
-        s.words.insert(s.words.end(),{Word(d.x),Word(d.y),Word(d.w),Word(d.h),d.u,d.v,d.rank,d.overlayMin,d.impact});
+        s.words.insert(s.words.end(),{Word(d.x),Word(d.y),Word(d.w),Word(d.h),d.u,d.v,d.rank,d.overlayMin,d.impact,
+            p.light ? Word(p.light->sample(obj.x,obj.y)) : Word(255)});
         s.draws.push_back(d);
         for (int y=d.y/tileSize;y<tiles(d.y+d.h);++y)
             for (int x=d.x/tileSize;x<tiles(d.x+d.w);++x) s.bins[y*s.frame[0]+x].push_back(descriptor);

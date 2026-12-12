@@ -73,6 +73,32 @@ bool compareFrame(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBu
     return ok;
 }
 
+// Read back the entire resolved target after palette changes, failed input
+// and resizing on a single prepared scene. No host intermediate texture.
+bool indexedResolution(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex::gpu;
+    PreparedSpanScene scene(device);
+    SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    constexpr Uint32 gray=0x474747ff;
+    std::array<Uint32,256> palette{};
+    if (!scene.replaceMaterials({ColorBlock{&gray,1}})) return false;
+    for (int size:{3,3,5,2}) {
+        palette[0x47]+=0x23150900;
+        palette[0x47]|=0xff;
+        if (!target.resize(size,size) || !scene.beginFrame(size,size)) return false;
+        for (int x=0;x<size;++x) scene.appendColumnSpan(x,0,{0,size,0,0,0,1,0});
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+        overlay_faults::arm(overlay_faults::Boundary::render,1);
+        if (scene.submitIndexed(target.colorTarget(),palette) || !overlay_faults::consumed())
+            return SDL_SetError("Indexed resolve did not cancel its failed second pass");
+#endif
+        if (scene.submitIndexed(nullptr,palette) || !scene.submitIndexed(target.colorTarget(),palette) ||
+            !compareFrame(device,target.colorTarget(),transfer,size,size,
+                          std::vector<Uint32>(size*size,palette[0x47]))) return false;
+    }
+    return true;
+}
+
 // Two logical columns in a six-pixel-wide world: the top corners attach
 // to the viewport, the second row is centred, and the panel extends sideways.
 bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
@@ -505,7 +531,7 @@ int main(int argc,char** argv) {
     if(!device) { SDL_Quit(); return 77; }
     SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,32*32*4};
     auto* transfer=SDL_CreateGPUTransferBuffer(device,&info);
-    const bool ok=transfer && overlayComposition(device,transfer) &&
+    const bool ok=transfer && indexedResolution(device,transfer) && overlayComposition(device,transfer) &&
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
          gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) && materialPatches(device,transfer) && wallBoundary(device,transfer) && exercise(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());

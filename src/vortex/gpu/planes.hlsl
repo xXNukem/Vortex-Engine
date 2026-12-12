@@ -4,6 +4,7 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 cbuffer Frame : register(b0,space3) {
     float4 screen, camera, heights;
     uint4 floorTile, ceilingTile;
+    float4 light,gain;
 };
 #ifdef __spirv__
 [[vk::combinedImageSampler]]
@@ -30,6 +31,12 @@ Pixel fs(float4 pos : SV_Position) {
     atlas.GetDimensions(w,h);
     Pixel p;
     p.color = atlas.SampleLevel(nearestSampler,(tile.xy+texel+0.5)/float2(w,h),0);
+    if (gain.w!=0) {
+        float2 delta=light.xy+ray*distance;
+        uint intensity=uint(all(delta>=-light.z) && all(delta<light.z) ? gain.y :
+                            all(delta>=-light.w) && all(delta<light.w) ? gain.z : gain.x);
+        p.color.rgb=float3(uint3(round(p.color.rgb*255))*intensity/255u)/255;
+    }
     p.depth = 1/(1+distance);
     return p;
 }

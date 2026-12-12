@@ -45,4 +45,18 @@ inline bool rotateImageColumn(Bank& bank,std::size_t index,int x,int y,int lengt
     bank.version.invalidate();
     return true;
 }
+
+struct ColumnRun { int x,y,length; };
+// Rotate the selected phase of staggered material columns. Phase zero starts
+// at the first column. Decode maps a logical column to a native pixel run.
+// Invalid runs terminate the batch after any preceding edits.
+template<class Decode>
+bool rotateImageColumns(Bank& bank,std::size_t image,unsigned count,unsigned phase,unsigned period,Decode decode) {
+    if (!period || phase>=period) return false;
+    for (std::uint64_t i=phase;i<count;i+=period) {
+        const auto run=decode(unsigned(i));
+        if (!rotateImageColumn(bank,image,run.x,run.y,run.length)) return false;
+    }
+    return true;
+}
 }

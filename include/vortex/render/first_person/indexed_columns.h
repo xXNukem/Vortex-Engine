@@ -1,0 +1,111 @@
+#pragma once
+#include "vortex/render/first_person/render_workers.h"
+#include "vortex/core/graphics/indexed_material.h"
+#include <optional>
+
+namespace vortex::first_person {
+// A view of one translated sample range in a linear indexed material.
+// handle identifies the whole material in the resident GPU catalog. offset
+// names the first texel of this range there. indices points to that first
+// texel on CPU. Keep the sources valid through composition/submission.
+struct ColumnSamples {
+    std::size_t handle;
+    unsigned offset;
+    const std::uint8_t* indices;
+    int count;
+    const std::uint8_t* translation;
+};
+struct IndexedColumnSurface {
+    ColumnSamples samples;
+    VerticalSpan upper;
+    std::optional<VerticalSpan> lower;
+    bool maskZero=false;
+};
+
+// Prepare ordered secondary surfaces, the primary wall and sprite overlays
+// once in screen-column order. Their source offsets are relative to each
+// sample range. Raw index zero is masked before translation. The same
+// immutable frame can be replayed on either backend without resampling.
+class IndexedColumns {
+public:
+    template<class Count,class Secondary,class Primary,class Sprites>
+    void prepare(int width,int height,Count count,Secondary secondary,Primary primary,const Sprites& sprites) {
+        if (width<=0 || height<=0 || (!sprites.empty() && sprites.size()!=std::size_t(width)))
+            throw std::invalid_argument("Invalid indexed column dimensions");
+        height_=height;
+        batch_.reset();
+        sources_.clear();
+        bindings_.clear();
+        for (int x=0;x<width;++x) {
+            const std::size_t n=count(x);
+            for (std::size_t i=0;i<n;++i) append(secondary(x,i));
+            append(primary(x));
+            if (!sprites.empty()) {
+                const auto& column=sprites[x];
+                batch_.spans.insert(batch_.spans.end(),column.begin(),column.end());
+                bindings_.insert(bindings_.end(),column.size(),paletteBinding);
+            }
+            batch_.endColumn();
+        }
+    }
+    template<class Visit>
+    void visit(Visit consume) const {
+        for (std::size_t x=0;x<batch_.columns.size();++x) {
+            const auto range=batch_.columns[x];
+            for (std::size_t i=range.first;i<std::size_t(range.first)+range.count;++i) {
+                const auto source=bindings_[i];
+                consume(int(x),source==paletteBinding ? nullptr : &sources_[source],batch_.spans[i]);
+            }
+        }
+    }
+    bool compose(RenderWorkers& workers,const std::array<std::uint32_t,256>& palette,
+                 std::vector<std::uint32_t>& pixels) {
+        colors_.assign(palette.begin(),palette.end());
+        offsets_.clear();
+        for (const auto& source:sources_) {
+            if (colors_.size()>UINT32_MAX-unsigned(source.count)) return false;
+            offsets_.push_back(static_cast<unsigned>(colors_.size()));
+            colors_.resize(colors_.size()+source.count);
+            IndexedMaterial{source.indices,source.count,1,palette.data(),source.translation}
+                .write(colors_.data()+offsets_.back(),source.count);
+        }
+        placed_=batch_.spans;
+        for (std::size_t i=0;i<placed_.size();++i)
+            if (bindings_[i]!=paletteBinding) placed_[i].offset+=offsets_[bindings_[i]];
+        return workers.composeVerticalSpans(pixels,int(batch_.columns.size()),height_,batch_.columns.data(),
+                                            placed_.data(),placed_.size(),colors_.data(),colors_.size());
+    }
+private:
+    void append(const std::optional<IndexedColumnSurface>& surface) {
+        if (!surface) return;
+        const auto& s=*surface;
+        if (!s.samples.indices || s.samples.count<=0) throw std::invalid_argument("Invalid column sample range");
+        const auto first=batch_.spans.size();
+        const auto appendSpan=[&](VerticalSpan span) {
+            const int begin=std::max(0,span.begin),end=std::min(height_,span.end);
+            if (span.divisor<=0 || span.end<span.begin) throw std::invalid_argument("Invalid indexed span");
+            if (begin>=end) return;
+            const auto a=spanNumerator(span,begin),b=spanNumerator(span,end-1);
+            if (std::min(a,b)<0 || std::max(a,b)/span.divisor+span.offset>=s.samples.count)
+                throw std::out_of_range("Column sample outside source");
+            if (s.maskZero)
+                appendMaskedSpan(batch_.spans,span,begin,end,[&](auto n){return s.samples.indices[span.offset+n]!=0;});
+            else batch_.spans.push_back(span);
+        };
+        appendSpan(s.upper);
+        if (s.lower) appendSpan(*s.lower);
+        if (batch_.spans.size()!=first) {
+            bindings_.insert(bindings_.end(),batch_.spans.size()-first,sources_.size());
+            sources_.push_back(s.samples);
+        }
+    }
+    static constexpr std::size_t paletteBinding=std::size_t(-1);
+    int height_{};
+    SpanBatch batch_;
+    std::vector<ColumnSamples> sources_;
+    std::vector<std::size_t> bindings_;
+    std::vector<std::uint32_t> colors_;
+    std::vector<unsigned> offsets_;
+    std::vector<VerticalSpan> placed_;
+};
+}

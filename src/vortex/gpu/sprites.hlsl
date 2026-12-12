@@ -59,6 +59,8 @@ Pixel fs(float4 pos : SV_Position) {
         float4 color = atlas.SampleLevel(pointSampler,(float2(texel)+0.5)/float2(w,h),0);
 #endif
         if (color.a==0) continue;
+        uint gain=READ_WORDS(s+9);
+        if (gain!=255) color.rgb=float3(uint3(round(color.rgb*255))*gain/255u)/255;
         result.color = color;
         live = min(live,rank);
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/cell_light.h"
 
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/planes/plane_material.h"
@@ -13,6 +14,7 @@ struct Projection {
     double focal;
     double eyeHeight;
     double ceilingHeight;
+    const CellLight* light=nullptr;
 };
 struct Row {
     double x, y;

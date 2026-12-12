@@ -101,6 +101,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
             const Instance& object, const Image& image, const Rectangle& rect,
             const Projection& projection, int y0, int y1, const Run* runs, std::size_t runCount)
 {
+    const auto gain=projection.light ? projection.light->sample(object.x,object.y) : 255;
     const auto& texture = image.texture;
     const double objectDepth = rect.depth;
     const bool flipY = object.flipY;
@@ -119,7 +120,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 VORTEX_WORK(TransparentPixels, run.end - run.begin);
                 continue;
             }
-            const auto& c = texture.pixels[source];
+            const auto c = gain==255 ? texture.pixels[source] : scaleLight(texture.pixels[source],gain);
             const auto color = VORTEX_PROBE(SpriteTexel, packOpaqueRgb(c.r, c.g, c.b));
             int x = run.begin;
             if constexpr (noNaN && !overlaySpriteAtEqualDepth) {
@@ -192,6 +193,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 const Instance& object, const Image& image, const Rectangle& rect,
                 const Projection& projection, Bounds bounds, detail::WorkerPool* pool)
 {
+    const auto gain=projection.light ? projection.light->sample(object.x,object.y) : 255;
     const auto& texture = image.texture;
     // At an oblique wall, a camera-facing impact billboard straddles the
     // wall's Z buffer. Estimate the struck wall surface from its inverse-depth
@@ -248,7 +250,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                     continue;
                 }
                 VORTEX_WORK(Stores, 1);
-                const auto& c = texture.pixels[source];
+                const auto c = gain==255 ? texture.pixels[source] : scaleLight(texture.pixels[source],gain);
                 const auto color = VORTEX_PROBE(SpriteTexel, packOpaqueRgb(c.r, c.g, c.b));
                 VORTEX_PROBE(SpriteWrite, (pixels[target] = color,
                                            depth[target] = std::min(depth[target], rect.depth)));

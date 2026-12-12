@@ -6,6 +6,35 @@
 #include <stdexcept>
 
 namespace vortex {
+// Host monotonic timestamp in caller units. Losing or gaining focus anchors
+// the clock at that event. A backwards timestamp starts a new interval.
+class ActiveClock {
+public:
+    ActiveClock(bool active,std::uint64_t now) : active_(active),previous_(now) {}
+    void focus(bool active,std::uint64_t now) {
+        if (active!=active_) { active_=active;previous_=now;first_=true; }
+    }
+    bool active() const { return active_; }
+    // Sample one presentation deadline in monotonic native ticks. Select this
+    // mode instead of elapsed-time sample(). The first active frame is due
+    // immediately, including after resume. Delayed calls emit a single frame.
+    bool ready(std::uint64_t now,std::uint64_t period) {
+        if (!period) throw std::invalid_argument("Zero presentation period");
+        if (!active_ || now<previous_ || (!first_ && now-previous_<period)) return false;
+        previous_=now;
+        first_=false;
+        return true;
+    }
+    std::uint64_t sample(std::uint64_t now) {
+        const auto elapsed=active_ && now>=previous_ ? now-previous_ : 0;
+        previous_=now;
+        return elapsed;
+    }
+private:
+    bool active_,first_=true;
+    std::uint64_t previous_;
+};
+
 // Sample a caller-owned unsigned tick counter at a nonzero interval. On a
 // trigger discard overshoot. The caller chooses when and how ticks accumulate,
 // including the width of wrapping hardware counters. See subsystem_contracts.
@@ -31,6 +60,15 @@ public:
 private:
     std::uint64_t age_{};
 };
+
+// Accumulate one fractional sample without losing its remainder. Both phase
+// and increment must be smaller than period, so at most one event is due.
+inline bool advanceFraction(unsigned& phase,unsigned increment,unsigned period) {
+    if (phase>=period || increment>=period) throw std::invalid_argument("Invalid fractional sample");
+    if (phase>=period-increment) { phase-=period-increment; return true; }
+    phase+=increment;
+    return false;
+}
 
 // Keep remainder (initially zero) with the same rate between calls.
 // An unrepresentable result leaves the caller's phase unchanged.

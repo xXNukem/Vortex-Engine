@@ -2,11 +2,15 @@
 
 Vortex provides portable Core primitives, CPU and optional GPU rendering, audio mixing and SDL backends for input, audio output and framebuffer presentation. The application owns game rules, original asset interpretation, window and main loop.
 
+From a source checkout, [check local instruction links](../tools/check_instruction_links.py) with `python3 tools/check_instruction_links.py .` and any other project roots under review. This checks local files and headings. Determine architectural compliance by following production calls under ARCH-013.
+
+The [installed C++17 room](../examples/room/main.cpp) exercises linked openings, occupied grid cells, actor poses and lighting. The [system coverage and validation record](arch-020.md) lists the optional entry points and production adapters. Reproduce the portable suite with `python3 tools/check_room.py`. On macOS add `--metal` for device readback and `--frames /tmp/vortex-room` for the first-person sequence.
+
 ## Libraries
 
 | Target | Main entry points | Requires SDL3? |
 |:--|:--|:--|
-| `Vortex::Core` | Header-only interface for math, geometry, timing and graphics primitives | No |
+| `Vortex::Core` | Header-only math, geometry, simulation, timing and graphics mechanisms | No |
 | `Vortex::PresentationSDL` | Draw a CPU framebuffer into an application-owned SDL renderer | Yes, optional |
 | `Vortex::CPU` | `vortex::first_person::render`, `visitWallColumns`; lower-level raycasting, plane, wall and sprite APIs | No |
 | `Vortex::GPU` | `vortex::gpu::Device`, SDL GPU command recording and presentation | Yes, optional |
@@ -15,6 +19,12 @@ Vortex provides portable Core primitives, CPU and optional GPU rendering, audio 
 | `Vortex::InputSDL` | `vortex::input::SDLInput` | Yes |
 
 Core is an interface target. The compiled libraries are static targets and publish their headers from `include/vortex/`. The SDL3 backends use the SDL3 package, and the audio backend also links the mixer.
+
+### Simulation and indexed presentation
+
+Core executes [opening groups](../include/vortex/core/geometry/opening_groups.h) and publishes [moving collision geometry](../include/vortex/core/geometry/opening_geometry.h). Games provide link data, travel conventions and access policy. [Grid contact](../include/vortex/core/geometry/grid_contact.h) and [region navigation](../include/vortex/world/navigation.h) own ordered geometric queries. [Projectile motion](../include/vortex/effects/projectile_motion.h) advances directed integer flights or stable slots with continuous ray contacts. Input priorities and impact outcomes come from the caller.
+
+[Frame sequences](../include/vortex/core/frame_sequence.h) execute native phase transitions, elapsed-time playback and ordered timed tracks. [Spatial lighting](../include/vortex/core/graphics/indexed_light_grid.h) applies bounded emitters to a pitched index plane or queries a sector's first contributing emitter. Tables, colors, thresholds and resulting game events belong to the caller. The portable [simulation tests](../tests/vortex/simulation_mechanisms.cpp) exercise these APIs without either game or SDL.
 
 ## Rendering data flow
 
@@ -139,7 +149,7 @@ Tabulated grid rendering uses `tableColumns`, `projectGridColumns` and `visitPro
 
 For 64-square index planes, pass the logical viewport, scale, fixed camera basis, primary depth and placements to `prepareIndexedBillboards`, then use `prepareIndexedSpriteSpans`. Physical coverage is half-open. Translations remain alive through span preparation. CPU uses `composeIndexedSpriteColumns`. GPU can bind the spans to a palette block. For a column-major face with two sliding halves, pass source-space displacement and the center-column coverage convention to `appendSplitIndexedColumn64`. It appends to the same ordered span storage. See [indexed billboards](../include/vortex/render/first_person/sprites/indexed_billboards.h).
 
-`PreparedSpanScene` consumes a logical catalog of indexed tiles and contiguous sample blocks. `replaceMaterials` copies source data and rebuilds residency after palette, translation or image edits. Between `beginFrame` and `submit`, fill horizontal rows and append vertical spans in per-column draw order. Join row writers before submission. The renderer owns the device resources and borrows the device and destination. Destroy it before the device. See [prepared span scene](../include/vortex/gpu/prepared_span_scene.h).
+`PreparedSpanScene` consumes a logical catalog of indexed tiles and contiguous sample blocks. `replaceMaterials` copies source data and rebuilds residency after palette, translation or image edits. Between `beginFrame` and `submit`, fill horizontal rows and append vertical spans in per-column draw order. Join row writers before submission. The renderer owns the device resources and borrows the device and destination. Destroy it before the device. For grayscale index spans, `submitIndexed` resolves a borrowed palette into the destination and retains its own intermediate target until resize or destruction. The [GPU residency tests](../tests/vortex/scene_residency.cpp) check its full output across resubmission and resize. See [prepared span scene](../include/vortex/gpu/prepared_span_scene.h).
 
 Standalone public-API fixtures in `tests/vortex/grid_planes.cpp` and `sprite_sampling.cpp` cover fixed crossings, native and physical phase, masks and primary-depth ties. `scene_residency.cpp` feeds the prepared grid and billboard output to a GPU scene and checks CPU composition and Metal readback against literal pixel values. The test also replaces the catalog, attempts an invalid replacement and retries a corrected frame. `copy_pass.cpp` exercises cancellation after a failed transfer.
 

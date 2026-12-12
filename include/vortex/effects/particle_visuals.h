@@ -37,4 +37,36 @@ private:
     std::vector<sprites::Instance> instances_;
 };
 
+// Optional simulation and sprite publication for one particle scene. Mutations
+// and draws are serialized by the host. A borrowed visual reference is current
+// until the next mutation. Repeated reads never step particles or rebuild banks.
+class ParticleScene {
+public:
+    explicit ParticleScene(Limits limits={}) : system_(limits) {}
+    void configure(const std::vector<ParticleVisualMaterial>& materials) {
+        dirty_=true;
+        visuals_.configure(materials);
+    }
+    unsigned emit(const Burst& burst) {
+        dirty_=true;
+        return system_.emit(burst);
+    }
+    // A native event may produce multiple configured bursts or impact
+    // presets. Borrow the emitter during the callback only.
+    template<class Emit> void emissionBatch(Emit emit) { dirty_=true; emit(system_); }
+    void update(double seconds,CollisionQuery query={}) { dirty_=true; system_.update(seconds,query); }
+    void updateSurfaces(SurfaceQuery query) { system_.updateSurfaces(query); }
+    void clear() { system_.clear(); visuals_.clear(); dirty_=false; }
+    const auto& particles() const { return system_.particles(); }
+    const auto& decals() const { return system_.decals(); }
+    const ParticleVisuals& visuals() const {
+        if (dirty_) { visuals_.update(system_.particles()); dirty_=false; }
+        return visuals_;
+    }
+private:
+    System system_;
+    mutable ParticleVisuals visuals_;
+    mutable bool dirty_{};
+};
+
 } // namespace vortex::effects

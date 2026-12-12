@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/cell_light.h"
 
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
@@ -14,6 +15,7 @@ struct Projection {
     // The array has width entries and is used only with DepthInput::NoNaN.
     const double* columnDepthLimit = nullptr;
     double referenceHeight = 150; // Positive logical height used by maxProjectedPixels.
+    const CellLight* light=nullptr;
 };
 
 struct Rectangle {

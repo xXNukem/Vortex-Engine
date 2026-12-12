@@ -49,6 +49,14 @@ inline bool applyChannelSumPalette(std::vector<std::uint32_t>& pixels,unsigned m
     return true;
 }
 using ChannelTables = std::array<std::array<std::uint32_t,256>,3>;
+// Build the same pointwise RGB transfer for indexed and packed frames.
+template<class Transform> ChannelTables makeChannelTables(Transform transform) {
+    ChannelTables table;
+    for (unsigned channel=0;channel<3;++channel)
+        for (unsigned byte=0;byte<256;++byte)
+            table[channel][byte]=std::uint32_t(std::uint8_t(transform(channel,byte)))<<(24-8*channel);
+    return table;
+}
 // Table entries occupy their respective R, G and B bit fields of RGBA8888.
 // Buffers may coincide or be disjoint. Opaque output replaces alpha with 255.
 inline void applyChannelTables(const std::uint32_t* src,std::uint32_t* dst,std::size_t count,

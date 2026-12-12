@@ -3,6 +3,7 @@
 #include "vortex/core/geometry/point.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 
 namespace vortex {
@@ -29,6 +30,13 @@ constexpr Point closestSegmentPoint(Point a, Point b, Point point)
 {
     return segmentPoint(a, b, closestSegmentFraction(a, b, point));
 }
+// Signed perpendicular distance to the directed infinite line. A degenerate
+// edge returns zero.
+inline double orientedLineDistance(Point a,Point b,Point point) {
+    const Point edge{b.x-a.x,b.y-a.y};
+    const double extent=std::hypot(edge.x,edge.y);
+    return extent>0 ? cross(edge,{point.x-a.x,point.y-a.y})/extent : 0;
+}
 // First inclusive ray parameter within [0,range], including collinear segments
 // and origin contacts. Supply finite points, a direction and nonnegative range.
 // Unlike intersectPreparedRay this query admits zero distance and overlap.
@@ -50,6 +58,22 @@ inline std::optional<double> raySegmentDistance(Point a, Point b, Point start,
     const double along = cross(delta, direction) / denominator;
     if (time >= 0 && time <= range && along >= 0 && along <= 1) return time;
     return std::nullopt;
+}
+// Only crossings directed towards the left side of the oriented edge.
+inline std::optional<double> forwardCrossing(Point a,Point b,Point start,Point motion) {
+    const Point edge{b.x-a.x,b.y-a.y};
+    if (cross(edge,motion)<=0 || cross(edge,{start.x+motion.x-a.x,start.y+motion.y-a.y})<0)
+        return {};
+    return raySegmentDistance(a,b,start,motion,1);
+}
+
+// Intersection in integral local coordinates, rounding displacement towards
+// zero. Inputs are signed 16-bit local positions. The far endpoint is open.
+inline bool crossesClearance(int oldNormal,int oldTangent,int normal,int tangent,
+                             int clearance,int low,int high) {
+    if (oldNormal<clearance || normal>=clearance) return false;
+    const auto at=oldTangent+std::int64_t(tangent-oldTangent)*(clearance-oldNormal)/(normal-oldNormal);
+    return at>=low && at<=high;
 }
 // The inclusive query retains the finite range and accepts collinear
 // contacts. Optional facing culling uses the directed segment normal.

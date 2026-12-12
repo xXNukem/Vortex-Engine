@@ -111,3 +111,15 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex
 )
+
+if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vortex_installed_room COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/check_room.py" --engine-build "${PROJECT_BINARY_DIR}" --config "$<CONFIG>")
+    set_tests_properties(vortex_installed_room PROPERTIES LABELS portable)
+    if(APPLE AND VORTEX_ENABLE_GPU)
+        add_test(NAME vortex_installed_room_metal COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/check_room.py" --engine-build "${PROJECT_BINARY_DIR}" --config "$<CONFIG>" --metal)
+        set_tests_properties(vortex_installed_room_metal PROPERTIES LABELS metal)
+    endif()
+endif()

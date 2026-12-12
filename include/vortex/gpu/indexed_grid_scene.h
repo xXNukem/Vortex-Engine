@@ -1,0 +1,78 @@
+#pragma once
+#include <vortex/gpu/prepared_span_scene.h>
+#include <vortex/core/graphics/color.h>
+#include <array>
+#include <limits>
+#include <vector>
+
+namespace vortex::gpu {
+// Device-thread renderer for translated indexed grid planes, walls and sprite
+// columns. Plane callbacks for different row pairs may run on worker threads.
+// Catalogs contain an identity variant followed by the configured shade tables.
+// Palette changes affect resolve only. Source images are borrowed during replace.
+class IndexedGridScene {
+public:
+    explicit IndexedGridScene(SDL_GPUDevice* device) : spans_(device) {}
+    template<class Material>
+    bool replace(std::size_t slots,unsigned variants,Material material,IndexedMaterial sky,std::uint8_t fill,
+                 int ceilingKey=0) {
+        if (!variants || slots>(std::numeric_limits<std::size_t>::max()-4)/3/variants)
+            return SDL_SetError("Invalid grid material count");
+        std::array<std::uint32_t,256> indices;
+        for (unsigned i=0;i<256;++i) indices[i]=packOpaqueRgb(i,i,i);
+        const auto extras=slots*variants*3;
+        std::vector<SpanMaterial> catalog(extras+3);
+        for (std::size_t slot=0;slot<slots;++slot) for (unsigned v=0;v<variants;++v) {
+            auto image=material(slot,v);
+            if (!image) continue;
+            const auto first=(slot*variants+v)*3;
+            image->palette=indices.data();
+            catalog[first]=IndexedBlock{*image};
+            catalog[first+1]=IndexedTile{*image};
+            image->key=ceilingKey;
+            catalog[first+2]=IndexedTile{*image};
+        }
+        sky.palette=indices.data();
+        catalog[extras]=IndexedTile{sky};
+        catalog[extras+1]=IndexedTile{{&fill,1,1,indices.data()}};
+        catalog[extras+2]=ColorBlock{indices.data(),indices.size()};
+        if (!spans_.replaceMaterials(catalog)) return false;
+        variants_=variants;
+        extras_=extras;
+        return true;
+    }
+    bool beginFrame(int width,int height) {
+        if (!variants_ || height%2) return SDL_SetError("Indexed grid requires a catalog and paired rows");
+        if (!spans_.beginFrame(width,height)) return false;
+        horizon_=height/2;
+        return true;
+    }
+    // Suitable for renderGridPlanes, including its parallel workers. Sprite
+    // spans already carry translated indices. Column source handles use
+    // slot * variants + variant, with an offset into that source's texels.
+    static void planeInterval(void* context,const first_person::GridPlaneInterval& s) {
+        auto& self=*static_cast<IndexedGridScene*>(context);
+        const std::size_t variant=s.shadeTable ? std::size_t(*s.shadeTable)+1 : 0;
+        const auto surface=[&](int slot,int role) {
+            if (slot<0) return self.extras_+1;
+            if (variant>=self.variants_ || std::size_t(slot)>=self.extras_/3/self.variants_)
+                throw std::out_of_range("Unknown grid plane material");
+            return (std::size_t(slot)*self.variants_+variant)*3+role;
+        };
+        self.spans_.appendGridPlane(self.horizon_,s,surface(s.floorSlot,1),surface(s.ceilingSlot,2),self.extras_);
+    }
+    bool submit(SDL_GPUTexture* target,const first_person::IndexedColumns& columns,
+                const std::array<std::uint32_t,256>& palette) {
+        spans_.setColumns(columns,extras_+2,[&](std::size_t source) {
+            if (source>=extras_/3) throw std::out_of_range("Unknown grid column material");
+            return source*3;
+        });
+        return spans_.submitIndexed(target,palette);
+    }
+private:
+    PreparedSpanScene spans_;
+    std::size_t extras_{};
+    unsigned variants_{};
+    int horizon_{};
+};
+}

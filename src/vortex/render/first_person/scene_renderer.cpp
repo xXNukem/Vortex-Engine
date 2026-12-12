@@ -118,7 +118,8 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         const auto rows = [&] {
             VORTEX_MEASURE(Walls);
             return rasterizeWallColumn(pixels, p.width, p.height, column, hit.distance,
-                                       projected, material.texture, material.textureX, material.color, nullptr, view.wallAttenuation);
+                                       projected, material.texture, material.textureX, material.color, nullptr,
+                                       view.wallAttenuation,wallLightGain(view,column,hit.distance));
         }();
         if (requiresDepth) {
             VORTEX_MEASURE(Depth);
@@ -151,7 +152,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         VORTEX_MEASURE(Planes);
         const Sample<Timed> sample(timing, Stage::Planes);
         planes::renderPass(pixels, view.camera,
-                           {p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight, view.wallHeight},
+                           {p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight, view.wallHeight,view.light},
                            *style.planes, style.planeRepeat, &buffers.wallCoverage, pool);
     }
 
@@ -169,7 +170,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         }
         VORTEX_MEASURE(Sprites);
         const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal,
-                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight};
+                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight,view.light};
         for (std::size_t i = 0; i < style.layerCount; ++i) {
             const auto& layer = style.layers[i];
             if (!layer.bank || !layer.objects) continue;

@@ -49,8 +49,17 @@ std::pair<int, int> rasterizeWallColumn(
     double wallDistance, const ProjectedColumn& projected, const Texture* texture,
     int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation)
 {
+    return rasterizeWallColumn(pixels,width,height,column,wallDistance,projected,texture,textureX,
+                               baseColor,depth,attenuation,1.);
+}
+
+std::pair<int, int> rasterizeWallColumn(
+    std::vector<std::uint32_t>& pixels, int width, int height, int column,
+    double wallDistance, const ProjectedColumn& projected, const Texture* texture,
+    int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation,double lightGain)
+{
     const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
-    const double shade = distanceShade(projected.depth, attenuation);
+    const double shade = distanceShade(projected.depth, attenuation)*lightGain;
     const int begin = int(std::ceil(std::clamp(projected.unclippedTop, 0.0,
                                               double(height)) - 0.5));
     const int end = int(std::ceil(std::clamp(projected.unclippedBottom, 0.0,

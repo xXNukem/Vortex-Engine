@@ -71,6 +71,12 @@ public:
     // Replacing the samples clears voices and resets statistics.
     void setSamples(std::vector<Sample> samples);
     bool play(std::size_t id, PlayOptions options = {});
+    // Replace all voices on this mixer with one cue, or stop on an empty
+    // request. Independent mixers retain their playheads.
+    bool replace(std::optional<std::size_t> id,PlayOptions options={}) {
+        clear();
+        return !id || play(*id,options);
+    }
     void stop(std::size_t id);
     void clear();
     void setVolume(float volume);

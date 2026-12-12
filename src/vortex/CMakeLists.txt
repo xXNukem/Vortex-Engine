@@ -63,7 +63,7 @@ if(VORTEX_ENABLE_SDL3 AND TARGET SDL3::SDL3)
     target_include_directories(vortex_input_sdl PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>"
         "$<INSTALL_INTERFACE:include>")
-    target_link_libraries(vortex_input_sdl PUBLIC SDL3::SDL3)
+    target_link_libraries(vortex_input_sdl PUBLIC vortex_core SDL3::SDL3)
     target_compile_features(vortex_input_sdl PUBLIC cxx_std_17)
     set_target_properties(vortex_input_sdl PROPERTIES CXX_EXTENSIONS NO)
 endif()

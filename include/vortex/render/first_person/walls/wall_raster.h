@@ -42,5 +42,9 @@ std::pair<int, int> rasterizeWallColumn(
     std::vector<std::uint32_t>& pixels, int width, int height, int column,
     double wallDistance, const ProjectedColumn& projected, const Texture* texture,
     int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation);
+std::pair<int, int> rasterizeWallColumn(
+    std::vector<std::uint32_t>& pixels, int width, int height, int column,
+    double wallDistance, const ProjectedColumn& projected, const Texture* texture,
+    int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation,double lightGain);
 
 } // namespace vortex

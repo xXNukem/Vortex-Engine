@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/geometry/opening_groups.h"
 
 #include "vortex/render/first_person/sprites/sprite_types.h"
 #include "vortex/render/first_person/vertical_spans.h"
@@ -105,6 +106,49 @@ void appendIndexedColumn64(const std::uint8_t* indices, const IndexedSpriteStyle
 struct IndexedSplit64 {
     int horizontal{}, vertical{};
     bool shareCenterColumn{};
+};
+
+// Convert a sampled opening to the 64-texel split used by both ordered
+// indexed columns and standard masked billboards. Fully open leaves vanish,
+// including the shared centre column. Offsets are measured in texels.
+inline IndexedSplit64 openingSplit(const OpeningPose& pose,bool shareCenter=false) {
+    if (!(pose.offset.x>=0 && pose.offset.x<=32 && pose.offset.y>=0 && pose.offset.y<=32))
+        throw std::invalid_argument("Invalid indexed opening offset");
+    return {int(pose.offset.x),int(pose.offset.y),shareCenter && !pose.passable};
+}
+
+// Sample a column-major keyed panel into a row-major sprite image. The
+// caller supplies the 4096 indices, RGB palette and placement anchors.
+// Render-only scratch; the simulation and its sampled phase remain immutable.
+void sampleOpeningImage(Image&,const std::uint8_t* source,const std::array<Rgb,256>& palette,
+                        const OpeningPose&,bool shareCenter=false);
+
+// A retained opening image for standard scenes. Configure once with a pinned
+// 64x64 source and palette. Present any number of times per simulation tick.
+// Call invalidate() after editing the source or palette. Bank revisions are detected.
+class OpeningImage {
+public:
+    OpeningImage(const std::array<std::uint8_t,4096>& source,const std::array<Rgb,256>& palette)
+        : source_(source),palette_(palette) {}
+    void invalidate() { revision_=0; }
+    void present(Bank& bank,std::size_t index,const OpeningPose& pose,bool shareCenter=false) {
+        const auto split=openingSplit(pose,shareCenter);
+        if (revision_==bank.version.value && index==index_ && split.horizontal==split_.horizontal &&
+            split.vertical==split_.vertical && split.shareCenterColumn==split_.shareCenterColumn &&
+            pose.passable==open_) return;
+        sampleOpeningImage(bank.editImage(index),source_.data(),palette_,pose,shareCenter);
+        split_=split;
+        open_=pose.passable;
+        index_=index;
+        revision_=bank.version.value;
+    }
+private:
+    const std::array<std::uint8_t,4096>& source_;
+    const std::array<Rgb,256>& palette_;
+    std::uint64_t revision_{};
+    std::size_t index_{};
+    IndexedSplit64 split_{};
+    bool open_{};
 };
 
 // As appendIndexedColumn64, sampling column u (0..63) of a borrowed,

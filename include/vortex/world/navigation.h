@@ -1,5 +1,7 @@
 #pragma once
 #include <cstddef>
+#include <optional>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <vector>
@@ -21,6 +23,39 @@ std::vector<bool> reachable(std::size_t count,std::size_t start,Enumerate enumer
         });
     }
     return seen;
+}
+// Follow crossings of one directed displacement through connected regions.
+// Equal fractions select the last enumerated edge. A strict lower bound
+// prevents revisiting coincident crossings, including the entry edge. Enumerate a stable finite set for the segment.
+template<class Enumerate,class Blocked>
+bool blockedAlongSegment(std::size_t count,std::size_t node,double after,Enumerate enumerate,Blocked blocked) {
+    while (node<count) {
+        double nearest=1;
+        std::size_t destination=count, firstEdge=0;
+        enumerate(node,[&](std::size_t edge,std::size_t next,double fraction) {
+            if (next<count && fraction>after && fraction<=nearest) {
+                nearest=fraction;
+                destination=next;
+                firstEdge=edge;
+            }
+        });
+        if (destination==count) return false;
+        if (blocked(node,firstEdge)) return true;
+        node=destination;
+        after=nearest;
+    }
+    return false;
+}
+// Native adjacency tables with a separate crossing query per link. The
+// executor owns enumeration order, ties and the advancing segment cursor.
+struct Crossing { std::size_t next; double fraction; };
+template<class Count,class Query,class Blocked>
+bool blockedAlongSegment(std::size_t regions,std::size_t from,double after,Count count,Query query,Blocked blocked) {
+    return blockedAlongSegment(regions,from,after,[&](std::size_t node,auto visit) {
+        const auto n=count(node);
+        for (std::size_t edge=0;edge<n;++edge)
+            if (const auto link=query(node,edge)) visit(edge,link->next,link->fraction);
+    },blocked);
 }
 struct RouteChoice {
     std::size_t link=0;
@@ -48,4 +83,38 @@ RouteChoice firstLink(std::size_t from,std::size_t target,Point start,std::vecto
     });
     return best;
 }
+template<class Point> struct PositionedLink { std::size_t next; Point entry,exit; };
+template<class Point> struct Waypoint {
+    std::size_t region;
+    std::optional<Point> point; // Empty after following all near portals.
+};
+
+// Walk the least-cost route until the next far portal or the target region.
+// The caller provides adjacency data, a decoder and the policy that accepts
+// a nearby portal. Keep the original start for all distance tests. An invalid
+// near transition or missing route returns no result. A cycle returns the
+// last region after count steps so the host can select its fallback.
+template<class Point,class Links,class Decode,class Cost,class Accept>
+std::optional<Waypoint<Point>> nextWaypoint(std::size_t count,std::size_t from,std::size_t target,
+        Point start,double nearDistance,Links links,Decode decode,Cost cost,Accept accept) {
+    if (from>=count || target>=count) return {};
+    std::vector<bool> visited(count);
+    const auto enumerate=[&](std::size_t node,const auto& visit) {
+        const auto& edges=links(node);
+        for (std::size_t i=0;i<edges.size();++i) {
+            const auto link=decode(edges[i]);
+            visit(i,link.next,link.entry,link.exit);
+        }
+    };
+    for (std::size_t hop=0;from!=target && hop<count;++hop) {
+        const auto choice=firstLink(from,target,start,visited,enumerate,cost);
+        if (!std::isfinite(choice.cost)) return {};
+        const auto link=decode(links(from)[choice.link]);
+        if (cost(start,link.entry)>=nearDistance) return Waypoint<Point>{from,link.entry};
+        if (!accept(link)) return {};
+        from=link.next;
+    }
+    return Waypoint<Point>{from,{}};
+}
+
 }

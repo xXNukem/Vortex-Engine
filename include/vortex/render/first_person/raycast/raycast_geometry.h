@@ -1,6 +1,6 @@
 #pragma once
 
-#include "vortex/core/geometry/point.h"
+#include "vortex/core/geometry/opening_geometry.h"
 
 #include <cstdint>
 #include <optional>
@@ -42,6 +42,18 @@ struct PreparedRayScene {
 
 PreparedRaySurface prepareRaySurface(Point a, Point b, Point camera,
                                      std::uint16_t material, double textureSpan);
+
+// Append one-sided moving faces using the same geometry as opening contacts.
+// The decoder returns a visible fraction per group; face materials are IDs.
+template<class Groups,class Coverage>
+void prepareOpeningSurfaces(PreparedRayScene& scene,Point camera,const Groups& groups,Coverage coverage) {
+    for (const auto& group:groups)
+        visitOpeningLeaves(group,coverage(group),[&](const auto& face,Segment line,double span) {
+            const Point edge{line.b.x-line.a.x,line.b.y-line.a.y};
+            if (cross(edge,{camera.x-line.a.x,camera.y-line.a.y})<0)
+                scene.dynamicSurfaces.push_back(prepareRaySurface(line.a,line.b,camera,face.material,span));
+        });
+}
 
 std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface,
                                                Point direction);

@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/cell_light.h"
 #include <cmath>
 #include <map>
 
@@ -62,7 +63,14 @@ struct View {
     StaticRayGrid* grid = nullptr;
     WallAttenuation wallAttenuation{};
     double spriteReferenceHeight = 150; // Positive logical height for sprite size caps.
+    const CellLight* light=nullptr; // Optional borrowed world light, shared by every surface pass.
 };
+
+inline double wallLightGain(const View& view,int column,double depth) {
+    if (!view.light) return 1.;
+    const auto ray=columnRay(view.projection,column);
+    return view.light->sample(view.camera.x+depth*ray.x,view.camera.y+depth*ray.y)/255.;
+}
 
 using ColumnVisitor = bool (*)(void*, int, const RayHit&, const ProjectedColumn&);
 bool visitWallColumns(const View& view, ColumnVisitor visitor, void* context,

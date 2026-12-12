@@ -145,6 +145,10 @@ find_package(Vortex CONFIG REQUIRED COMPONENTS CPU GPU)
 target_link_libraries(my_game PRIVATE Vortex::CPU Vortex::GPU)
 ```
 
+## Deterministic room example
+
+From the checkout, run `python3 tools/check_room.py` to install the engine in a clean prefix and test the independent C++17 room without a window. On a Metal device, run `python3 tools/check_room.py --metal --frames /tmp/vortex-room` to compare both renderers and write the 18 frames. The room uses synthetic assets. The [system and consumer record](docs/arch-020.md) identifies the production calls and compatibility tests.
+
 ## Technical documentation
 
 The [technical guide](docs/README.md) covers [architecture](docs/architecture.md),

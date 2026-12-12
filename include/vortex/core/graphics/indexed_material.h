@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/frame_operations.h"
 #include <cstddef>
 #include <cstdint>
 namespace vortex {
@@ -29,5 +30,18 @@ struct IndexedMaterial {
         for(int y=0;y<height;++y)
             for(int x=0;x<width;++x) dst[y*stride+x]=rgba(indices[std::size_t(y)*width+x]);
     }
+    // Map the palette once, then render the indexed material with its usual
+    // translation and source-key semantics. Transform returns a byte for each
+    // (RGB channel, unmodified byte). Destination row stride is in pixels.
+    template<class Transform>
+    void writeChannels(std::uint32_t* dst,std::size_t stride,Transform transform,bool opaque=true) const {
+        std::array<std::uint32_t,256> mapped;
+        const auto tables=makeChannelTables(transform);
+        applyChannelTables(palette,mapped.data(),mapped.size(),tables,opaque);
+        auto material=*this;
+        material.palette=mapped.data();
+        material.write(dst,stride);
+    }
+
 };
 }

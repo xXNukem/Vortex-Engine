@@ -1,14 +1,32 @@
 #pragma once
 
+#include <SDL3/SDL_events.h>
+#include "vortex/core/rational_time.h"
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_video.h>
 #include <array>
 #include <initializer_list>
 #include <vector>
 
-union SDL_Event;
 
 namespace vortex::input {
+
+// A window-filtered sampled clock. The application supplies event timestamps
+// in the same units as sample() and applies its own focus policy synchronously.
+class WindowClock : public ActiveClock {
+public:
+    WindowClock(SDL_WindowID window,bool active,std::uint64_t now) : ActiveClock(active,now),window_(window) {}
+    template<class Changed>
+    void handle(const SDL_Event& event,std::uint64_t now,Changed changed) {
+        if ((event.type!=SDL_EVENT_WINDOW_FOCUS_GAINED && event.type!=SDL_EVENT_WINDOW_FOCUS_LOST) ||
+            event.window.windowID!=window_) return;
+        const bool gained=event.type==SDL_EVENT_WINDOW_FOCUS_GAINED;
+        focus(gained,now);
+        changed(gained);
+    }
+private:
+    SDL_WindowID window_;
+};
 
 // Main-thread modal keyboard state independent of capture. Forward only events
 // for the host window. Losing focus discards all held keys. Repeats update the

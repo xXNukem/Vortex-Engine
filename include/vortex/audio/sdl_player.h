@@ -33,6 +33,19 @@ public:
     void close();
     void pause(bool paused);
     bool lock();
+    template<class Apply> bool withLock(Apply apply) {
+        if (!lock()) return false;
+        struct Guard {
+            OutputStream& stream;
+            ~Guard() { stream.unlock(); }
+        } guard{*this};
+        apply();
+        return true;
+    }
+    // Consume an ordered native cue batch atomically with respect to the producer.
+    template<class Range,class Apply> bool control(const Range& commands,Apply apply) {
+        return withLock([&] { for (const auto& command:commands) apply(command); });
+    }
     void unlock(); // Only following a successful lock on this thread.
 private:
     bool openDevice(int rate, float gain, Produce produce, void* context, std::string& error);

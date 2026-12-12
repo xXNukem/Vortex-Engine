@@ -6,6 +6,8 @@
 
 This document is the **one authoritative statement of Vortex's target architecture and design invariants**. `docs/architecture.md` documents the current implementation. If they seem inconsistent, report the discrepancy: do not silently redesign the implementation or rewrite this contract.
 
+Read this contract in full before architecture-related implementation or review. Check the file length and read successive ranges through the last line if output is truncated. Apply the entry and closure checks in ARCH-013.
+
 ## Permanent objective
 
 Vortex Engine will evolve from its current independent C++17 rendering/audio/input libraries into a **complete, native, modular, extensible, highly decoupled first-person game engine with its own first-party development tools**. A developer must eventually be able to build a simple FPS without writing a raycaster, reimplementing the engine, or learning the renderer's internals. Low-level access remains available for accurate recreations and specialized needs.
@@ -78,9 +80,11 @@ Sibling modules depend only on what they actually need; cycles and reverse depen
 
 On every public API addition, document **purpose, ownership of inputs/buffers, preconditions, lifetime/threading rules where relevant, and the associated test** in the header or its immediately linked documentation. On nontrivial changes, update the relevant row or module documentation so a new developer can locate the implementation. Don't create duplicate APIs or files for the same feature.
 
-## High-level usability milestone (not implemented yet)
+## High-level usability milestone
 
 A developer unfamiliar with Extremis RE should be able to build and run a minimal Wolfenstein-style room (window, textured walls, floor/ceiling, camera, keyboard and mouse) using a tiny independent project and a documented public API. The developer must not need to prepare low-level rays, callbacks and framebuffer internals for the common path. The low-level interface remains supported for specialized consumers. Prove usability by a reproducible sample and integration tests, not by claims.
+
+ARCH-020 exercises deterministic simulation and observation through the installed C++17 room. The interactive runtime and first-party editor retain their own acceptance milestones.
 
 ## Architecture change control
 
@@ -109,13 +113,15 @@ If a task can be fulfilled within the agreed boundaries, **do not propose a new 
 
 - **Sprite sampling API.** Render owns the portable pixel-center coverage and texel selection functions shared by CPU, GPU and external callers. See [current architecture](architecture.md).
 
+- **ARCH-020 — 2026-12-11.** The owner adopted system-level external use and production adoption as the acceptance criterion in ARCH-013. The full runtime and first-party editor remain independent milestones.
+
 ### ARCH-005 — Mechanisms, policies and adapters
 
 Core owns value operations on points, segments and RGB images. Render owns ray intersections, projection, distance attenuation, rasterization, physical sampling, ordered spans and workers. AudioSDL owns the output device and synchronization of a borrowed PCM producer. These capabilities are available independently of a game scene.
 
 The game decides which surfaces move, how phase advances, which contacts block passage, which animation frame or shade table applies, and when voices start or stop. Data adapters supply the endpoints, palette choices, draw order and PCM sources needed by the owning engine operation. Device capture and playback belong to their backends. Window ownership, logical resolution, time policy and event dispatch remain with the application.
 
-A moving leaf can use Core segment interpolation and the existing dynamic ray surfaces. No common door state machine, dynamic colored-light system or universal animation clock has been established. A future implementation needs a concrete consumer and must preserve the low-level APIs.
+A moving leaf can use Core segment interpolation and the existing dynamic ray surfaces. At ARCH-005, no common door state machine, dynamic colored-light system or universal animation clock had been established. A future implementation needs a concrete consumer and must preserve the low-level APIs.
 
 ### ARCH-007 — Prepared spans, contacts and device boundaries
 
@@ -123,7 +129,7 @@ Render composes prepared horizontal CPU spans with the same signed 16.16 coordin
 
 Core owns inclusive finite ray/segment contact, including collinear overlap; Render owns forward-only prepared ray hits. AudioSDL owns both callback and queued mono PCM output. Applications own cues, rates and replacement policy. SDL input and audio backends require Vortex's explicit build option even when a parent project already uses SDL.
 
-Render consumes world decal data; Effects supplies simulation and a sprite adapter. Both fit the CPU target without a link cycle or a required SDL backend. Door state machines, advanced lighting, general animation and additional platform services remain future work.
+Render consumes world decal data; Effects supplies simulation and a sprite adapter. Both fit the CPU target without a link cycle or a required SDL backend. At ARCH-007 door state machines, advanced lighting, general animation and additional platform services were future work. ARCH-013 governs subsequent extensions.
 
 ### Scene and platform ownership (ARCH-009)
 
@@ -137,6 +143,12 @@ PresentationSDL is an optional SDL3 component for texture upload, destination re
 
 Vortex owns reusable mechanisms and their generic orchestration for classic FPS games, from primitives to complete optional subsystems. One production implementation can establish the need. A coherent capability must have meaningful semantics independent of the consumer; generic parameter types alone are insufficient. Games own proprietary resources and formats, configuration, original rules, gameplay decisions and the order of game events.
 
+### Third-game acceptance (ARCH-020)
+
+Accept a reusable system when an independent C++17 client of the installed package can configure it, issue orders and consume coherent simulation, query and rendering results. The optional public route executes its complete cycle using the established mechanisms and one authoritative state, including borrowed game records where appropriate. A client may supply decisions, point queries and event responses. Trace callbacks, templates and adapters to identify who performs traversal, contact resolution, timing, publication and resource management.
+
+Extend the external use case with each system extension. Exercise policy variants, migrate every applicable production route, remove the superseded generic work and justify each remaining adapter operation. Record behavioural compatibility separately from independent use and adoption. Recheck the affected call graph and register reproducible cases in CTest. Review other systems when their behaviour or dependencies change.
+
 A configurable policy selects among valid behaviours of a mechanism. A data adapter translates representations, selects parameters and connects game policies to engine calls. A platform backend owns device operations and resource lifecycle. Image traversal, scaling and composition, rasterization, contact resolution, PCM mixing, generic pass coordination, device management, input tracking and time conversion each require an explicit ownership decision even inside an adapter.
 
 Before adding functionality, identify its mechanisms, inspect existing APIs and reuse compatible ones. For a missing reusable capability, identify its owning module and propose the smallest coherent extension. Ordinary migration to an existing public API requires no additional structural approval. Disruptive architectural changes remain subject to the change-control process above.
@@ -144,6 +156,15 @@ Before adding functionality, identify its mechanisms, inspect existing APIs and 
 Before declaring completion, inventory every equivalent production path by behaviour, including CPU, GPU, fallbacks, cinematics, menus, HUD, presentation and runtime tools. For each, record its owner, actual API call, removed implementation, focused validation and any proven semantic difference. An extraction remains open while an equivalent implementation lacks justification. Each exception names its file and function, incompatible behaviour, owner, evidence, scope and removal condition. Original provenance, a single consumer, a missing API or a passing suite alone cannot justify an exception.
 
 Public contracts specify applicable units, coordinates, coverage, sampling, ownership, lifetime, resource identity and revision, invalidation, failure and retry. Equivalent CPU and GPU capabilities share these contracts. Validate full, partial and absent material inputs where supported. Declare direct target dependencies and exercise optional components independently. Record the selected Vortex source or package, revision and local modifications used in validation. Resolve this contract from that instance and report divergences from pinned or vendored copies. Local instructions must preserve these requirements.
+
+**Entry evidence.** In the existing task record, identify the selected source/revision and local changes (or package fingerprint), the production entry point and the observable behaviour. Trace the game policy, adapter, executor and coordinator of that whole behaviour, including resource lifetime where relevant. Identify a compatible engine call or the gap in its established owner. Complete ordinary extensions within the authorized scope. Record missing instructions or broken references and use the versioned entry point to recover the applicable procedure.
+
+**Closure evidence.** Retrace the actual callers through the final result and release of any owned resources. Use the per-path evidence above. Record residual consumer execution or its scoped exception. Recheck a prior exception when a new caller, API or semantic requirement changes its scope. Distinguish DOS/functional results from evidence of ownership. State whether the review was self-performed or independent. Use one verdict per finding:
+
+- **COMPLIANT** — the complete route and equivalent paths have reproducible ownership evidence.
+- **REQUIRES CORRECTION** — a demonstrated violation is correctable within existing ownership.
+- **INSUFFICIENT EVIDENCE** — a route, reference or justification needed for the decision remains unverified.
+- **REQUIRES STRUCTURAL DECISION** — the remedy meets the structural change criteria above. Identify the decision for the owner.
 
 ### ARCH-014 — Semantic differences and temporary exceptions
 

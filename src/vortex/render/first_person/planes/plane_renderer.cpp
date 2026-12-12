@@ -28,7 +28,7 @@ struct CoverageBlock {
 template <bool CheckCoverage>
 void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row,
                 const Texture& texture, const plane_material::Sampling& sampling,
-                const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,
+                const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,const CellLight* light,
                 std::uint64_t u, std::uint64_t v, std::uint64_t du, std::uint64_t dv)
 {
     // Unsigned arithmetic reproduces one accumulator addition for every skipped column.
@@ -47,7 +47,8 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
             uv = plane_material::coordinates(row.x + x * row.stepX, row.y + x * row.stepY,
                                              texture.width, texture.height, sampling);
         }
-        const auto rgb = source[uv.y * std::size_t(texture.width) + uv.x];
+        auto rgb = source[uv.y * std::size_t(texture.width) + uv.x];
+        if (light) rgb=scaleLight(rgb,light->sample(row.x+x*row.stepX,row.y+x*row.stepY));
         pixels[x] = (std::uint32_t(rgb.r) << 24) | (std::uint32_t(rgb.g) << 16) |
                     (std::uint32_t(rgb.b) << 8) | 255;
     }
@@ -55,7 +56,7 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
 
 void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
                const Texture& texture, const plane_material::Sampling& sampling,
-               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks)
+               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,const CellLight* light)
 {
     // A 32.32 texel accumulator leaves
     // less than one low bit of truncation error per column (including origin).
@@ -83,7 +84,7 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
     const unsigned guard = unsigned(width) + 16;
     if (blocks.empty()) {
         renderSpan<false>(pixels, 0, width, y, row, texture, sampling, coverage,
-                          fixedPoint, guard, u, v, du, dv);
+                          fixedPoint, guard, light, u, v, du, dv);
         return;
     }
     int begin = 0;
@@ -96,10 +97,10 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
         const int end = i == blocks.size() ? width : int(i) * blockWidth;
         if (visibility == Visibility::Visible) {
             renderSpan<false>(pixels, begin, end, y, row, texture, sampling, coverage,
-                              fixedPoint, guard, u, v, du, dv);
+                              fixedPoint, guard, light, u, v, du, dv);
         } else if (visibility == Visibility::Mixed) {
             renderSpan<true>(pixels, begin, end, y, row, texture, sampling, coverage,
-                             fixedPoint, guard, u, v, du, dv);
+                             fixedPoint, guard, light, u, v, du, dv);
         }
         begin = end;
     }
@@ -163,7 +164,7 @@ void renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
             const auto& texture = plane_material::select(materials, row->ceiling);
             if (validTexture(texture))
                 renderRow(pixels.data() + std::size_t(y) * p.width,
-                          p.width, y, *row, texture, sampling, coverage, blocks);
+                          p.width, y, *row, texture, sampling, coverage, blocks,p.light);
         }
     });
 }

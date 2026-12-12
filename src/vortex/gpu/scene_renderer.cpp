@@ -139,7 +139,7 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
     const auto& p=v.projection;
     if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style) ||
         !walls.prepare(v,resolve,context,&depths)) return false;
-    if(spritePass && !spritePass->prepare(v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,depths.data(),v.spriteReferenceHeight},objects)) return false;
+    if(spritePass && !spritePass->prepare(v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,depths.data(),v.spriteReferenceHeight,v.light},objects)) return false;
     const bool drawPaint=style.decals && !style.decals->empty() && style.decalMaterialCount;
     if(drawPaint) {
         if(!style.decalMaterials) return SDL_SetError("Missing decal material table");
@@ -192,7 +192,7 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
     z.texture=depth;z.cycle=true;z.load_op=SDL_GPU_LOADOP_CLEAR;z.store_op=SDL_GPU_STOREOP_DONT_CARE;
     if(!recordRenderPass(cmd,color,&z,[&](SDL_GPURenderPass* pass) {
         walls.draw(cmd,pass,atlas.binding());
-        if (floor.width || ceiling.width) planes.draw(cmd,pass,v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,v.wallHeight},style.planeRepeat,atlas.binding(),floor,ceiling);
+        if (floor.width || ceiling.width) planes.draw(cmd,pass,v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,v.wallHeight,v.light},style.planeRepeat,atlas.binding(),floor,ceiling);
         if(drawPaint) paint.draw(cmd,pass);
         if(spritePass) spritePass->draw(cmd,pass);
     }) || !post.tryComposite(cmd,worldColor)) {

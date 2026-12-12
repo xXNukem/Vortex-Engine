@@ -181,10 +181,9 @@ void appendIndexedColumn64(const std::uint8_t* indices,const IndexedSpriteStyle&
     }
 }
 
-void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64 split,
-                                const IndexedSpriteStyle& style, int x, int horizon, int scale,
-                                int k, double physicalHalfHeight,
-                                std::vector<first_person::VerticalSpan>& out) {
+namespace {
+const std::uint8_t* splitColumn(const std::uint8_t* image,int u,IndexedSplit64 split,
+                                std::array<std::uint8_t,64>& shifted) {
     if (u < 0 || u >= 64 || split.horizontal < 0 || split.horizontal > 32 ||
         split.vertical < 0 || split.vertical > 32)
         throw std::invalid_argument("Indexed split coordinates");
@@ -192,10 +191,9 @@ void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64
     const bool low = u < 32;
     const int source = low ? u + split.horizontal : u - split.horizontal;
     if (low ? source >= 32 + int(split.shareCenterColumn) : source < 32)
-        return;
+        return nullptr;
 
     const auto* column = image + 64 * source;
-    std::array<std::uint8_t, 64> shifted;
     if (split.vertical) {
         const int length = 32 - split.vertical;
         std::copy_n(column + split.vertical, length, shifted.begin());
@@ -203,6 +201,35 @@ void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64
         std::copy_n(column + 32, length, shifted.end() - length);
         column = shifted.data();
     }
+    return column;
+}
+}
+
+void sampleOpeningImage(Image& image,const std::uint8_t* source,const std::array<Rgb,256>& palette,
+                        const OpeningPose& pose,bool shareCenter) {
+    if (!source) throw std::invalid_argument("Missing opening image");
+    const auto split=openingSplit(pose,shareCenter);
+    image.texture.width=image.texture.height=64;
+    image.indices.resize(4096);
+    image.texture.pixels.resize(4096);
+    std::array<std::uint8_t,64> shifted;
+    for (int u=0;u<64;++u) {
+        const auto* column=pose.passable ? nullptr : splitColumn(source,u,split,shifted);
+        for (int v=0;v<64;++v) {
+            const auto id=column ? column[v] : 0;
+            image.indices[v*64+u]=id;
+            image.texture.pixels[v*64+u]=palette[id];
+        }
+    }
+}
+
+void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64 split,
+                                const IndexedSpriteStyle& style, int x, int horizon, int scale,
+                                int k, double physicalHalfHeight,
+                                std::vector<first_person::VerticalSpan>& out) {
+    std::array<std::uint8_t,64> shifted;
+    const auto* column=splitColumn(image,u,split,shifted);
+    if (!column) return;
     appendIndexedColumn64(column, style, x, horizon, scale, k, physicalHalfHeight, out);
 }
 

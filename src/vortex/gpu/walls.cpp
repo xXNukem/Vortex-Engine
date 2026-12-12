@@ -151,8 +151,8 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
     viewport_[0] = float(w);
     viewport_[1] = float(h);
     if (spriteColumnDepth) spriteColumnDepth->assign(w, INFINITY);
-    struct State { std::vector<double>* depths; Walls& walls; ResolveWall resolve; const void* context; int height; WallAttenuation attenuation; };
-    State state{spriteColumnDepth,*this,resolve,context,h,view.wallAttenuation};
+    struct State { std::vector<double>* depths; Walls& walls; ResolveWall resolve; const void* context; int height; const first_person::View& view; };
+    State state{spriteColumnDepth,*this,resolve,context,h,view};
     return first_person::visitWallColumns(view, [](void* data,int x,const RayHit& hit,const ProjectedColumn& p) {
         auto& s = *static_cast<State*>(data);
         if (s.depths) (*s.depths)[x] = hit.distance;
@@ -162,7 +162,7 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
         auto t = s.resolve(s.context,hit);
         if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
         s.walls.appendColumn({float(x),first,end,float(1/(1+hit.distance)),float(p.unclippedTop),
-            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(distanceShade(p.depth, s.attenuation)),
+            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(distanceShade(p.depth,s.view.wallAttenuation)*first_person::wallLightGain(s.view,x,hit.distance)),
             float(t.x),float(t.firstRow),float(t.rows)},p);
         return true;
     }, &state);

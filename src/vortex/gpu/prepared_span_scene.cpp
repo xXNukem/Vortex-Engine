@@ -110,6 +110,38 @@ void PreparedSpanScene::appendColumnSpan(int x,MaterialHandle block, first_perso
     columns_.at(x).push_back({block,span});
 }
 
+bool PreparedSpanScene::submitIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette) {
+    if (!target || rows_.empty() || columns_.empty()) return SDL_SetError("Incomplete indexed scene");
+    const int width=int(columns_.size()), height=int(rows_.size());
+    if (width!=indexWidth_ || height!=indexHeight_) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type=SDL_GPU_TEXTURETYPE_2D;
+        info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width=width;
+        info.height=height;
+        info.layer_count_or_depth=info.num_levels=1;
+        std::unique_ptr<SDL_GPUTexture,ReleaseTexture> candidate{SDL_CreateGPUTexture(device_,&info),{device_}};
+        if (!candidate) return false;
+        margins_.resize(height);
+        indexTarget_=std::move(candidate);
+        indexWidth_=width;
+        indexHeight_=height;
+    }
+    if (!resolve_) resolve_=std::make_unique<OverlayPass>(device_);
+    if (!submit(indexTarget_.get())) return false;
+    ChannelTables channels{};
+    for (unsigned i=0;i<palette.size();++i) {
+        channels[0][i]=palette[i]&0xff000000;
+        channels[1][i]=palette[i]&0x00ff0000;
+        channels[2][i]=palette[i]&0x0000ff00;
+    }
+    OverlayLayers lookup;
+    lookup.channels=&channels;
+    const OverlayLayout layout{width,height,width,height,height,false};
+    return resolve_->draw(indexTarget_.get(),target,layout,margins_,lookup);
+}
+
 bool PreparedSpanScene::submit(SDL_GPUTexture* target) {
     if (!target || !atlas_ || rows_.empty()) return SDL_SetError("Incomplete prepared scene");
     const int width=int(columns_.size()),height=int(rows_.size());
