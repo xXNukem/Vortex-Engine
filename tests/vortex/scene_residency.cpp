@@ -273,11 +273,13 @@ bool gridAndBillboardScene(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer
     if (!gpuScene.replaceMaterials({gpu::IndexedTile{surfaces.floor},gpu::IndexedTile{surfaces.ceiling},
                                     gpu::IndexedTile{sky},gpu::ColorBlock{palette.data(),palette.size()}}) ||
         !gpuScene.beginFrame(width,height)) return false;
-    renderGridPlanes(view,policy,gridScratch,workers,nullptr,[](void* context,const GridPlaneInterval& s) {
-        auto& scene=*static_cast<gpu::PreparedSpanScene*>(context);
-        scene.row(horizon-1-s.row).push_back({s.begin,s.end,s.begin,std::size_t(s.ceilingSlot),2,s.uv,s.skyUV});
-        scene.row(horizon+s.row).push_back({s.begin,s.end,s.begin,std::size_t(s.floorSlot),{},s.uv,{}});
-    },&gpuScene);
+    // A noncapturing callback must receive the local horizon through its context (MSVC C3493).
+    struct SceneContext { gpu::PreparedSpanScene& scene; int horizon; } context{gpuScene,horizon};
+    renderGridPlanes(view,policy,gridScratch,workers,nullptr,[](void* opaque,const GridPlaneInterval& s) {
+        auto& state=*static_cast<SceneContext*>(opaque);
+        state.scene.row(state.horizon-1-s.row).push_back({s.begin,s.end,s.begin,std::size_t(s.ceilingSlot),2,s.uv,s.skyUV});
+        state.scene.row(state.horizon+s.row).push_back({s.begin,s.end,s.begin,std::size_t(s.floorSlot),{},s.uv,{}});
+    },&context);
     for (int x=0;x<width;++x)
         for (const auto& span:billboards.columns.at(x)) gpuScene.appendColumnSpan(x,3,span);
     gpu::SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
