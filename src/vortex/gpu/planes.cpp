@@ -1,35 +1,34 @@
-#include "vortex/gpu/planes.h"
-#include "planes_shaders.h"
+#include <vortex/gpu/planes.h>
+
 #include "horizontal_shaders.h"
-#include "vortex/gpu/materials.h"
+#include "planes_shaders.h"
+#include "shader_setup.h"
 #include "upload_instances.h"
+
+#include <vortex/gpu/materials.h>
+
 #include <algorithm>
 #include <cmath>
-
-
+#include <cstdint>
+#include <iterator>
 
 namespace vortex::gpu {
 namespace {
 SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool horizontal) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint = fragment ? "fs" : "vs";
-    info.stage = fragment ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
     info.num_samplers = fragment;
     info.num_uniform_buffers = !horizontal || !fragment;
-    auto bytes = [&](const auto& data) { info.code = data; info.code_size = sizeof(data)-1; };
 #ifdef __APPLE__
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    (horizontal ? bytes(horizontal_metal) : bytes(planes_metal));
+    if (horizontal) return detail::createShader(device, fragment, info, horizontal_metal);
+    return detail::createShader(device, fragment, info, planes_metal);
 #else
-    if (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format = SDL_GPU_SHADERFORMAT_DXIL;
-        if (fragment) (horizontal ? bytes(horizontal_fs_dxil) : bytes(planes_fs_dxil)); else (horizontal ? bytes(horizontal_vs_dxil) : bytes(planes_vs_dxil));
-    } else {
-        info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-        if (fragment) (horizontal ? bytes(horizontal_fs_spv) : bytes(planes_fs_spv)); else (horizontal ? bytes(horizontal_vs_spv) : bytes(planes_vs_spv));
+    if (horizontal) {
+        return detail::createShader(device, fragment, info, horizontal_vs_dxil, horizontal_fs_dxil,
+                                    horizontal_vs_spv, horizontal_fs_spv);
     }
+    return detail::createShader(device, fragment, info, planes_vs_dxil, planes_fs_dxil,
+                                planes_vs_spv, planes_fs_spv);
 #endif
-    return SDL_CreateGPUShader(device, &info);
 }
 }
 Planes::~Planes() {
@@ -58,9 +57,12 @@ bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal) {
         p.vertex_shader = vs;
         p.fragment_shader = fs;
         p.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-        p.depth_stencil_state.enable_depth_test = p.depth_stencil_state.enable_depth_write = true;
-        p.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
-        p.target_info = {&color,1,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,true};
+        if (!horizontal) {
+            p.depth_stencil_state.enable_depth_test = true;
+            p.depth_stencil_state.enable_depth_write = true;
+            p.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
+        }
+        p.target_info = detail::colorTarget(&color, !horizontal);
         static_assert(sizeof(HorizontalSpan)==80);
         SDL_GPUVertexBufferDescription buffer{0,sizeof(HorizontalSpan),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
         SDL_GPUVertexAttribute attrs[]={{0,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,0},
@@ -68,8 +70,6 @@ bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal) {
             {3,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,48},{4,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,64}};
         if (horizontal) {
             p.vertex_input_state={&buffer,1,attrs,5};
-            p.depth_stencil_state={};
-            p.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_INVALID,false};
         }
         pipeline_ = SDL_CreateGPUGraphicsPipeline(device_,&p);
         SDL_ReleaseGPUShader(device_,fs);
@@ -145,8 +145,8 @@ bool Planes::prepareHorizontalSpans(int width, int height, const HorizontalSpan*
             spans_.clear();
             return SDL_SetError("Invalid horizontal span");
         }
-        s.begin=std::max(0,s.begin);
-        s.end=std::min(width,s.end);
+        s.begin = std::max<Sint32>(0, s.begin);
+        s.end = std::min<Sint32>(width, s.end);
         if (s.row>=0 && s.row<height && s.begin<s.end) spans_.push_back(s);
     }
     return true;
@@ -159,12 +159,6 @@ bool Planes::upload(SDL_GPUCommandBuffer* cmd) {
 
 void Planes::drawHorizontalSpans(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass,
                                  SDL_GPUTextureSamplerBinding atlas) const {
-    if (spans_.empty()) return;
-    SDL_GPUBufferBinding binding{instances_,0};
-    SDL_PushGPUVertexUniformData(cmd,0,viewport_,sizeof(viewport_));
-    SDL_BindGPUGraphicsPipeline(pass,pipeline_);
-    SDL_BindGPUVertexBuffers(pass,0,&binding,1);
-    SDL_BindGPUFragmentSamplers(pass,0,&atlas,1);
-    SDL_DrawGPUPrimitives(pass,4,Uint32(spans_.size()),0,0);
+    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, spans_.size());
 }
 }

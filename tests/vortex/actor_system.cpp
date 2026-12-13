@@ -1,26 +1,34 @@
+#include "test_check.h"
+
 #include <vortex/world/region_actor.h>
 #include <vortex/world/navigation.h>
 #include <vortex/world/player_motion.h>
 #include <vortex/core/geometry/grid_contact.h>
 #include <vortex/render/first_person/sprites/actor_poses.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace vortex;
-void check(bool result,const char* why) {
-    if (!result) throw std::runtime_error(why);
-}
+using vortex_test::check;
+using vortex_test::throws;
 
 void gridTraversal() {
     std::vector<int> table(15,-1);
     ActorGrid grid{5,3,1,table};
     GridActorPose actor{{0,1}};
     check(grid.claim(0,actor.position) && grid.claim(1,{2,1}),"shared grid claims");
-    bool rejected=false;
-    try { grid.place(0,actor.position,{5,2}); }
-    catch (const std::out_of_range&) { rejected=true; }
+    const bool rejected = throws<std::out_of_range>([&] { grid.place(0,actor.position,{5,2}); });
     check(rejected && table[5]==0,"Invalid placement released the source cell");
     const auto vacant=[](auto,int){return false;};
     std::vector<int> probes;
@@ -103,10 +111,17 @@ void gridOrders() {
           terrain==1 && probes==2 && reports==2,"zero length axis attempt");
     check(apply({0,0,0,1,false},PhaseTrigger::tick).phaseSteps && actor.phase==1 &&
           terrain==1 && probes==3 && reports==3,"stationary tick");
-    bool rejected=false;
-    try { apply({1,0,1,1,false,2},PhaseTrigger::attempt,-1); }
-    catch (const std::invalid_argument&) { rejected=true; }
+    const bool rejected = throws([&] { apply({1,0,1,1,false,2},PhaseTrigger::attempt,-1); });
     check(rejected && actor.heading==1 && table[0]==7 && reports==3,"invalid actor changed placement");
+
+    const auto outside = grid.move(7, actor, {1, 0, 1, 1, false},
+        [](GridPosition& point, bool, int) {
+            point.x = -1;
+            return true;
+        }, [](GridPosition, int) { return false; }, PhaseTrigger::displacement, 4);
+    check(outside.contact == ActorContact::terrain && outside.contactPosition.x == -1 &&
+          !outside.completed && !outside.phaseSteps && actor.position.x == 0 && table[0] == 7,
+          "out-of-grid correction must leave the actor in its original cell");
 }
 
 // Independent reference. Walk every integral coordinate and compare the
@@ -243,9 +258,7 @@ void roundingAndBoxes() {
               pose.polygon==unsigned(world),"lookup and commit rounding order");
         auto invalid=order;
         invalid.cycle.stride=0;
-        bool rejected=false;
-        try { motion.advance(pose,invalid,locate); }
-        catch (const std::invalid_argument&) { rejected=true; }
+        const bool rejected = throws([&] { motion.advance(pose,invalid,locate); });
         check(rejected && pose.position.x==int(world),"invalid cycle changed the actor");
     }
 
@@ -324,9 +337,9 @@ void planarMovement() {
     free.advance(actor,state,{1,1,0,0},1,cycle,speed,step);
     check(std::abs(std::hypot(actor.x,actor.y)-2)<1e-12 && actor.y<0,"normalized diagonal");
     const auto previous=actor;
-    bool rejected=false;
-    try { free.advance(actor,state,{1,1,0,std::numeric_limits<double>::quiet_NaN()},1,cycle,speed,step); }
-    catch (const std::invalid_argument&) { rejected=true; }
+    const bool rejected = throws([&] {
+        free.advance(actor,state,{1,1,0,std::numeric_limits<double>::quiet_NaN()},1,cycle,speed,step);
+    });
     check(rejected && actor.x==previous.x && actor.y==previous.y && actor.angle==previous.angle,
           "Invalid input changed the pose");
 }
@@ -343,9 +356,7 @@ void strideMarkers() {
           "stride slack in world units and cycles");
     check(split.advance(std::numeric_limits<double>::max())==std::numeric_limits<std::uint64_t>::max(),
           "large distance saturation");
-    bool rejected=false;
-    try { StrideCadence invalid{1,0}; }
-    catch (const std::invalid_argument&) { rejected=true; }
+    const bool rejected = throws([&] { StrideCadence invalid{1,0}; });
     check(rejected,"invalid stride length");
 }
 
@@ -406,9 +417,9 @@ void publication() {
     sprites::appendActorSprites(bank,3,read,spritesOut,0,&records);
     check(records==std::vector<std::uint16_t>{0,2} && spritesOut.size()==2 && spritesOut[1].height==12 &&
           spritesOut[1].flipX && spritesOut[1].x==2,"ordered publication with absent actors");
-    bool failed=false;
-    try { sprites::appendActorSprites(bank,5,read,spritesOut,0,&records); }
-    catch (const std::out_of_range&) { failed=true; }
+    const bool failed = throws<std::out_of_range>([&] {
+        sprites::appendActorSprites(bank,5,read,spritesOut,0,&records);
+    });
     check(failed && records.size()==2 && spritesOut.size()==2,"invalid image rolled back both arrays");
 }
 }

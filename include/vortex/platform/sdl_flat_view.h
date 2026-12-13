@@ -1,7 +1,10 @@
 #pragma once
 
-#include <SDL3/SDL_render.h>
 #include "vortex/render/first_person/scene_renderer.h"
+
+#include <SDL3/SDL_render.h>
+
+#include <cstdint>
 
 namespace vortex::presentation {
 
@@ -19,7 +22,8 @@ bool drawFlatView(SDL_Renderer* renderer,const first_person::View& view,
     const auto color=[renderer](std::uint32_t c) {
         return SDL_SetRenderDrawColor(renderer,Uint8(c>>24),Uint8(c>>16),Uint8(c>>8),Uint8(c));
     };
-    const float split=float(p.height-p.height/2);
+    const int floorRows = p.height / 2;
+    const float split = float(p.height - floorRows);
     const SDL_FRect upper{0,0,float(p.width),split};
     const SDL_FRect lower{0,split,float(p.width),float(p.height)-split};
     if(!color(ceiling) || !SDL_RenderFillRect(renderer,&upper) ||

@@ -1,14 +1,16 @@
 #pragma once
 #include "vortex/core/rational_time.h"
-#include <array>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
-#include <vector>
 #include <type_traits>
+#include <vector>
 
 // Synchronous operations. Supply exclusive access to mutable state during a call.
 // Independent examples and edge cases: tests/vortex/simulation_mechanisms.cpp.
@@ -115,7 +117,7 @@ struct SampledFrame {
         static_assert(std::is_unsigned_v<UInt>);
         if (!enabled) return;
         if (!length) ++ordinal;
-        else ordinal=ordinal<*length ? stepLoop(ordinal,*length) : 0;
+        else ordinal = ordinal < *length ? static_cast<UInt>(stepLoop(ordinal, *length)) : UInt{};
     }
 };
 
@@ -143,9 +145,8 @@ public:
         elapsed_=std::min(double(length),elapsed_+frames);
         const auto sample=FrameSequence{length}.sample(static_cast<unsigned>(
             std::min(double(length),elapsed_+tolerance)));
-        const bool finished=sample.complete && !complete_;
         complete_=sample.complete;
-        return {sample.frame,finished};
+        return sample;
     }
 private:
     double elapsed_{};
@@ -320,7 +321,7 @@ void advanceFrameTracks(Tracks& tracks,Counter elapsed,Choose choose,Publish pub
         static_assert(std::numeric_limits<Tick>::is_integer && !std::numeric_limits<Tick>::is_signed);
         track.remaining-=elapsed;
         if (track.remaining<=std::numeric_limits<Tick>::max()/2) continue;
-        track.remaining=track.varyPeriod ? choose(track.period) : track.period;
+        track.remaining = track.varyPeriod ? static_cast<Tick>(choose(track.period)) : track.period;
         const unsigned length=static_cast<unsigned>(track.frames.size());
         if (!length) throw std::invalid_argument("Empty timed track");
         track.phase=track.varyFrame ? choose(length-1) :

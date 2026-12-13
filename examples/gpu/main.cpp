@@ -1,15 +1,39 @@
-#include "vortex/gpu/render_pass.h"
 #include "triangle_shader.h"
 #include "wall_demo.h"
+
+#include <vortex/gpu/device.h>
+#include <vortex/gpu/render_pass.h>
 #include <vortex/gpu/texture_upload.h>
-#include "vortex/gpu/device.h"
 #include <SDL3/SDL.h>
+
+#include <cinttypes>
 #include <cstdio>
-#include <cstring>
-#include <string>
+#include <exception>
 #include <string_view>
 
 namespace {
+constexpr DemoMode parseMode(std::string_view flag) {
+    if (flag == "--verify") return {DemoScene::triangle, DemoAction::verify};
+    if (flag == "--bench-effects") return {DemoScene::effects, DemoAction::benchmark};
+    if (flag == "--bench-effects-heavy") return {DemoScene::effects, DemoAction::heavy};
+    if (flag == "--profile-effects") return {DemoScene::effects, DemoAction::profile};
+
+    constexpr std::string_view prefix = "--verify-";
+    const bool verify = flag.substr(0, prefix.size()) == prefix;
+    if (verify) flag.remove_prefix(prefix.size());
+    else if (flag.substr(0, 2) == "--") flag.remove_prefix(2);
+    else return {};
+
+    const auto action = verify ? DemoAction::verify : DemoAction::show;
+    if (flag == "walls") return {DemoScene::walls, action};
+    if (flag == "planes") return {DemoScene::planes, action};
+    if (flag == "sprites") return {DemoScene::sprites, action};
+    if (flag == "materials") return {DemoScene::materials, action};
+    if (flag == "effects") return {DemoScene::effects, action};
+    if (flag == "fisheye") return {DemoScene::fisheye, action};
+    return {}; // Unrecognized first arguments are driver names.
+}
+
 struct Scene {
     SDL_GPUDevice* gpu;
     bool good=true;
@@ -100,12 +124,7 @@ struct Scene {
 
 bool run(SDL_Window* window, const char* driver, bool verify) {
     vortex::gpu::Device device;
-#ifdef __APPLE__
-    constexpr auto formats = SDL_GPU_SHADERFORMAT_MSL;
-#else
-    constexpr auto formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV;
-#endif
-    if (!device.open(window, formats, driver, verify)) return false;
+    if (!device.open(window, demoShaderFormats, driver, verify)) return false;
     Scene scene{device.handle()};
     if (!scene.initialize(window)) return false;
     std::printf("GPU driver %s\n", SDL_GetGPUDeviceDriver(device.handle()));
@@ -120,27 +139,21 @@ bool run(SDL_Window* window, const char* driver, bool verify) {
         Uint32 w{}, h{};
         if (!device.present(Scene::draw, &scene, w, h) || !scene.good) return false;
         if (!verify) continue;
-        if (w == sizes[index][0] && h == sizes[index][1]) {
-            std::printf("Submitted %ux%u\n", w,h);
+        if (w == Uint32(sizes[index][0]) && h == Uint32(sizes[index][1])) {
+            std::printf("Submitted %" PRIu32 "x%" PRIu32 "\n", w, h);
             if (++index == 3) return SDL_WaitForGPUIdle(device.handle());
             if (!SDL_SetWindowSize(window,sizes[index][0],sizes[index][1])) return false;
             deadline = SDL_GetTicks() + 5000;
         } else if (SDL_GetTicks() > deadline) {
-            return SDL_SetError("Swapchain remained at %ux%u",w,h);
+            return SDL_SetError("Swapchain remained at %" PRIu32 "x%" PRIu32, w, h);
         }
     }
 }
 }
 int main(int argc, char** argv) {
-    const std::string_view mode = argc > 1 ? argv[1] : "";
-    const bool heavy = mode=="--bench-effects-heavy";
-    const bool fish = mode=="--fisheye" || mode=="--verify-fisheye";
-    const bool effects = fish || heavy || mode=="--effects" || mode=="--verify-effects" || mode=="--bench-effects" || mode=="--profile-effects";
-    const bool materials = effects || mode == "--materials" || mode == "--verify-materials";
-    const bool sprites = materials || mode == "--sprites" || mode == "--verify-sprites";
-    const bool planes = sprites || mode == "--planes" || mode == "--verify-planes";
-    const bool walls = planes || mode == "--walls" || mode == "--verify-walls";
-    const bool verify = mode=="--verify-fisheye" || heavy || mode=="--verify-effects" || mode=="--bench-effects" || mode=="--profile-effects" || mode == "--verify-materials" || mode == "--verify-sprites" || mode == "--verify" || mode == "--verify-walls" || mode == "--verify-planes";
+    const auto mode = parseMode(argc > 1 ? argv[1] : "");
+    const bool walls = mode.scene != DemoScene::triangle;
+    const bool verify = mode.verify();
     const int driverIndex = walls || verify ? 2 : 1;
     const char* driver = argc > driverIndex ? argv[driverIndex] : nullptr;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -149,7 +162,12 @@ int main(int argc, char** argv) {
     }
     auto* window = SDL_CreateWindow("Vortex GPU",verify ? 1920 : 960,verify ? 1080 : 540,
         SDL_WINDOW_RESIZABLE | (verify ? SDL_WINDOW_BORDERLESS : 0));
-    bool ok = window && (walls ? runWalls(window,driver,verify,planes,sprites,materials,effects,heavy || mode=="--bench-effects" || mode=="--profile-effects",mode=="--profile-effects",heavy,fish) : run(window,driver,verify));
+    bool ok = false;
+    try {
+        if (window) ok = walls ? runWalls(window, driver, mode) : run(window, driver, verify);
+    } catch (const std::exception& e) {
+        SDL_SetError("%s", e.what());
+    }
     if (!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();

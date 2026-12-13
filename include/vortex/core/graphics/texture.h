@@ -3,10 +3,11 @@
 #include "vortex/core/graphics/color.h"
 
 #include <algorithm>
-#include <cstddef>
-#include <vector>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex {
 struct Texture {
@@ -73,13 +74,19 @@ inline bool validTexture(const Texture& texture)
     return texture.width > 0 && texture.height > 0 &&
            texture.pixels.size() == std::uint64_t(texture.width) * texture.height;
 }
+namespace detail {
+inline bool textureRegionFits(const Texture& target, int x, int y, const Texture& source) {
+    return validTexture(target) && validTexture(source) && x >= 0 && y >= 0 &&
+           x <= target.width - source.width && y <= target.height - source.height;
+}
+}
+
 // Copy a row-major RGB image into a destination at (x,y). Reject invalid
 // textures and out-of-bounds rectangles before writing. Caller owns both
 // images and must have exclusive access to the destination during the copy.
 inline bool copyTextureRegion(Texture& target, int x, int y, const Texture& source)
 {
-    if (!validTexture(target) || !validTexture(source) || x < 0 || y < 0 ||
-        x > target.width - source.width || y > target.height - source.height) return false;
+    if (!detail::textureRegionFits(target, x, y, source)) return false;
     if (&source == &target) return true;
     for (int row = 0; row < source.height; ++row)
         std::copy_n(source.pixels.data() + std::size_t(row) * source.width, source.width,

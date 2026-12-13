@@ -1,15 +1,17 @@
 #pragma once
 
+#include "vortex/core/graphics/display_layout.h"
+
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_timer.h>
-#include <type_traits>
-#include <utility>
+
 #include <cmath>
 #include <cstddef>
-#include "vortex/core/graphics/display_layout.h"
+#include <cstdint>
 #include <memory>
 #include <optional>
-#include <cstdint>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 struct SDL_GPUTexture;
@@ -262,7 +264,8 @@ private:
 // their renderer. Rebind input to a fresh window before retiring its predecessor.
 // For same-window recreation SDL requires destruction first. A failed create
 // leaves the window live, the renderer null and the state guard disarmed.
-// All callbacks are synchronous. The caller continues to own the current pair.
+// All callbacks are synchronous. If release throws, discard the new pair
+// and propagate the exception. The caller continues to own the current pair.
 using WindowFactory=SDL_Window* (*)(SDL_Window*,SDL_Renderer**);
 enum class RendererChange { rejected, failed, ready };
 template<class Release,class Create,class Rebind>
@@ -276,6 +279,8 @@ RendererChange replaceRenderer(SDL_Window*& window,SDL_Renderer*& renderer,Rende
     using Window=std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)>;
     Window next(factory ? factory(window,&software) : nullptr,SDL_DestroyWindow);
     if (factory && (!next || !software)) return RendererChange::rejected;
+    // On a failed release the renderer must retire before its candidate window.
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> candidate(software, SDL_DestroyRenderer);
     release();
     state.rebind(nullptr);
     SDL_DestroyRenderer(renderer);
@@ -283,7 +288,7 @@ RendererChange replaceRenderer(SDL_Window*& window,SDL_Renderer*& renderer,Rende
     if (next) {
         Window retired(window,SDL_DestroyWindow);
         window=next.release();
-        renderer=software;
+        renderer=candidate.release();
         state.rebind(renderer);
         rebind(window);
     } else {

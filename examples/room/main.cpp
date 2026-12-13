@@ -5,8 +5,13 @@
 #ifdef ROOM_INPUT
 #include "room_input.h"
 #endif
+
+#include <exception>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <string>
 
 int main(int argc,char** argv) try {
     Room room(argc>1 && std::string(argv[1])=="vertical");
@@ -39,6 +44,7 @@ int main(int argc,char** argv) try {
                 const char rgb[]{char(pixel>>24),char(pixel>>16),char(pixel>>8)};
                 out.write(rgb,sizeof rgb);
             }
+            out.close();
             if (!out) return 1;
         }
     }

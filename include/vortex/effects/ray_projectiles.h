@@ -6,6 +6,14 @@
 #include <vortex/effects/projectile_motion.h>
 #include <vortex/render/first_person/sprites/billboard_query.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
 namespace vortex::effects {
 
 // Horizontal flight in world units. Angle is in radians from +X toward +Y.
@@ -199,7 +207,7 @@ private:
                                     const Policy& policy,ProjectileImage image) {
         const bool target=p.contact && p.contact->surface==RaySurface::target;
         sprites::Instance pose{p.x,p.y,p.z,image.height,image.image,false,false,p.contact && !target,target};
-        if (p.contact || (!p.offset.x && !p.offset.y)) return pose;
+        if (p.contact || (p.offset.x == 0 && p.offset.y == 0)) return pose;
         const auto ray=p.direction();
         double blend=1;
         if (scene.lookAhead>0) {

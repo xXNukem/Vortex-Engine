@@ -5,6 +5,9 @@
 #include <vortex/render/first_person/sprites/sprite_renderer.h>
 #include <vortex/render/first_person/planes/horizontal_span.h>
 
+#include <cstdint>
+#include <vector>
+
 using namespace vortex;
 static_assert(closestSegmentFraction({0,0}, {2,0}, {1,1}) == .5);
 static_assert(closestSegmentPoint({2,3}, {2,3}, {8,9}).y == 3);

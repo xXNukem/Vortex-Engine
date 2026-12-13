@@ -1,9 +1,16 @@
 #pragma once
 #include "pixel_canvas.h"
 #include "vortex/core/geometry/point.h"
+
+#include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 namespace vortex {
 
@@ -97,6 +104,7 @@ public:
                 it->anchorY=int(std::lround((it->anchorY*n+ay)/it->count));
             }
         }
+        const auto limit = std::min(r.maxRadius, std::max(view_.width, view_.height));
         for (auto label:clusters) {
             const PixelPoint size=measure(label.kind,label.count);
             if (size.x<0 || size.y<0) throw std::invalid_argument("Invalid map label radii");
@@ -106,28 +114,37 @@ public:
                 for (auto o:reserved)
                     if (std::abs(x-o.x)<=std::int64_t(size.x)+o.rx+r.spacing &&
                         std::abs(y-o.y)<=std::int64_t(size.y)+o.ry+r.spacing) return false;
-                label.x=int(x); label.y=int(y); label.radiusX=size.x; label.radiusY=size.y;
+                label.x = int(x);
+                label.y = int(y);
+                label.radiusX = size.x;
+                label.radiusY = size.y;
                 placed.push_back(label);
                 reserved.push_back({label.x,label.y,size.x,size.y});
                 return true;
             };
-            const auto limit=std::min(r.maxRadius,std::max(view_.width,view_.height));
-            bool found=false;
-            for (std::int64_t d=0;d<=limit && !found;d+=r.step) {
-                for (auto y=-d;y<=d && !found;y+=r.step) {
-                    const auto stride=std::abs(y)==d ? r.step : d*2;
-                    for (auto x=-d;x<=d && !found;x+=stride)
-                        found=place(label.anchorX+x,label.anchorY+y);
-                }
-            }
-            if (!found && r.combineOverflow) {
-                for (auto& previous:placed) if (previous.kind==label.kind) {
-                    combine(previous,label.count);
-                    break;
+            if (placeNear({label.anchorX, label.anchorY}, limit, r.step, place) || !r.combineOverflow)
+                continue;
+            const auto previous = std::find_if(placed.begin(), placed.end(), [&](const Label& other) {
+                return other.kind == label.kind;
+            });
+            if (previous != placed.end()) combine(*previous, label.count);
+        }
+        return placed;
+    }
+
+private:
+    template<class Place>
+    static bool placeNear(PixelPoint anchor, int limit, int step, Place place) {
+        for (std::int64_t radius = 0; radius <= limit; radius += step) {
+            for (auto y = -radius; y <= radius; y += step) {
+                // Interior rows visit only the two sides of the square.
+                const auto stride = std::abs(y) == radius ? step : radius * 2;
+                for (auto x = -radius; x <= radius; x += stride) {
+                    if (place(anchor.x + x, anchor.y + y)) return true;
                 }
             }
         }
-        return placed;
+        return false;
     }
 };
 

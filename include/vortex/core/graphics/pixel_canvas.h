@@ -1,7 +1,12 @@
 #pragma once
 #include "indexed_runs.h"
 #include "integer_line.h"
+
 #include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex {
 struct PixelPoint { int x,y; };

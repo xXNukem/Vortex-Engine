@@ -1,8 +1,12 @@
 #pragma once
 
 #include <vortex/core/graphics/overlay_layout.h>
+
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex {
 

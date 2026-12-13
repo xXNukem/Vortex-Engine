@@ -1,9 +1,12 @@
 #pragma once
 #include "vortex/core/graphics/frame_operations.h"
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <stdexcept>
 #include <limits>
+#include <stdexcept>
+
 namespace vortex {
 // Borrowed row-major image, 256 packed RGBA colors and optional 256-byte LUT.
 // A negative key disables transparency. The caller keeps all tables immutable

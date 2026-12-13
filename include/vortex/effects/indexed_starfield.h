@@ -1,8 +1,11 @@
 #pragma once
 #include <vortex/core/graphics/indexed_blit.h>
-#include <vector>
+
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex::effects {
 // Integer pinhole projection onto an indexed image. Positive depth faces the

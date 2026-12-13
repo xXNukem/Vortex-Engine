@@ -1,9 +1,11 @@
 #pragma once
 #include <vortex/core/geometry/incremental_line.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace vortex {
 enum class VerticalEndpoint { Include, ExcludeBottom };

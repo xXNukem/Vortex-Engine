@@ -7,6 +7,7 @@ The optional `Vortex::GPU` component provides hardware-accelerated rendering and
 | Guide | Contents |
 |:--|:--|
 | [Architecture and ownership](architecture.md) | Library boundaries, data flow, application responsibilities and lifetime rules |
+| [C++17 maintenance guide](cpp17.md) | Style, ownership, portability, diagnostic tools and review workflow |
 | [Rendering](rendering.md) | Scene setup, rays, surfaces, textures, sprites, depth, planes and post-processing, with a compilable example |
 | [Audio](audio.md) | PCM sample format, voices, loops, mixer control and SDL3 playback, with examples |
 | [SDL3 input](input.md) | Optional keyboard and mouse input, context changes, focus, capture and host ownership |

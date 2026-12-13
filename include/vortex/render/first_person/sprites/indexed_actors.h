@@ -3,6 +3,12 @@
 #include "indexed_panels.h"
 #include "../walls/tabulated_walls.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <vector>
+
 namespace vortex::sprites {
 
 // Read poses in tie order. A pose normally samples its own 16.16 cell.

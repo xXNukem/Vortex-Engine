@@ -1,6 +1,13 @@
 #pragma once
 #include "vortex/core/graphics/indexed_light_grid.h"
-#include "vortex/core/graphics/texture.h"
+#include "vortex/core/graphics/color.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex {
 // One square emitter in world units. (x,y) is the centre of its cell. Inner

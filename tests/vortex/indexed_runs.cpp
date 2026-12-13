@@ -1,20 +1,22 @@
+#include "test_check.h"
+
 #include <vortex/core/math/random.h>
 #include <vortex/core/graphics/indexed_layers.h>
 #include <vortex/core/graphics/indexed_blit.h>
+
+#include <array>
 #include <climits>
+#include <cstdint>
+#include <exception>
 #include <iostream>
-#include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace vortex;
-void check(bool ok,const char* why) {
-    if (!ok) throw std::runtime_error(why);
-}
-template<class Test>
-void reject(Test test) {
-    try { test(); } catch (const std::invalid_argument&) { return; }
-    throw std::runtime_error("invalid run data accepted");
-}
+using vortex_test::check;
+using vortex_test::reject;
+
+constexpr char acceptedRuns[] = "invalid run data accepted";
 
 void samples() {
     std::uint32_t seed=0x12345678;
@@ -64,9 +66,9 @@ void composition() {
     }
     const auto copy=screen;
     source.runs.push_back({1,1,2,source.indices.size()-1});
-    reject([&]{ a.compose({0,0,5,5},colors,screen,5,7); });
+    reject([&]{ a.compose({0,0,5,5},colors,screen,5,7); }, acceptedRuns);
     source.runs.back()={1,3,1,0};
-    reject([&]{ a.compose({0,0,5,5},colors,screen,5,7); });
+    reject([&]{ a.compose({0,0,5,5},colors,screen,5,7); }, acceptedRuns);
     source.runs.pop_back();
     IndexedPiece{&source,8,2}.compose({0,0,5,5},colors,screen,5,7);
     IndexedPiece{}.compose({0,0,5,5},colors,screen,5,7);
@@ -92,9 +94,9 @@ void retained() {
     auto bad=frame;
     bad.runs[0].length=2;
     const auto candidate=std::array<IndexedPiece,2>{{{&frame,2,1},{&bad}}};
-    reject([&]{layers.setPieces(candidate,cover);});
-    reject([&]{layers.setPieces(std::array{candidate[0]},IndexedPiece{&bad});});
-    reject([&]{layers.setPieces(std::array{candidate[0],IndexedPiece{&frame,0,0,false,nullptr,0}});});
+    reject([&]{layers.setPieces(candidate,cover);}, acceptedRuns);
+    reject([&]{layers.setPieces(std::array{candidate[0]},IndexedPiece{&bad});}, acceptedRuns);
+    reject([&]{layers.setPieces(std::array{candidate[0],IndexedPiece{&frame,0,0,false,nullptr,0}});}, acceptedRuns);
     check(!draw(),"failed replacement dirtied a retained set");
     layers.invalidate({0,0,4,2});
     check(draw() && result==std::vector<std::uint32_t>{1,9,5,9,2,4,2,9},"rejected image retained");
@@ -151,10 +153,10 @@ void scrolled() {
         }
     }
     const auto copy=out;
-    reject([&]{page.writeScrolled(out.data(),3,3);});
-    reject([&]{page.writeScrolled(out.data(),3,-1);});
-    reject([&]{page.writeScrolled(out.data(),1,1);});
-    reject([&]{page.writeScrolled(out.data(),SIZE_MAX,1);});
+    reject([&]{page.writeScrolled(out.data(),3,3);}, acceptedRuns);
+    reject([&]{page.writeScrolled(out.data(),3,-1);}, acceptedRuns);
+    reject([&]{page.writeScrolled(out.data(),1,1);}, acceptedRuns);
+    reject([&]{page.writeScrolled(out.data(),SIZE_MAX,1);}, acceptedRuns);
     check(copy==out,"partial scrolling page");
 }
 void cyclicWindow() {

@@ -1,20 +1,25 @@
-#include "vortex/core/math/fixed_point.h"
 #include "vortex/render/first_person/sprites/indexed_billboards.h"
+
+#include "vortex/core/math/fixed_point.h"
+#include "vortex/render/first_person/render_workers.h"
 #include "vortex/render/first_person/sprites/sprite_sampling.h"
 
-#include "vortex/render/first_person/render_workers.h"
-
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex::sprites {
 namespace {
-int pairedRow(int y,int horizon,int halfHeight) {
+int pairedRow(int y, int horizon, std::int64_t halfHeight) {
     const bool upper = y < horizon;
-    const int row = upper ? horizon - 1 - y : y - horizon;
-    const int offset = halfHeight < 32 ? 32 * (row + 1) / (halfHeight + 1)
-                        : (32 * (row + 1) - 1) / halfHeight;
+    const std::int64_t row = upper ? horizon - 1 - y : y - horizon;
+    const auto phase = 32 * (row + 1);
+    const int offset = int(halfHeight < 32 ? phase / (halfHeight + 1) : (phase - 1) / halfHeight);
     return upper ? 31 - offset : 32 + offset;
 }
 
@@ -56,12 +61,15 @@ void pairedSamples(IndexedBillboard& sprite, int center, int width, int horizon,
 
 void physicalSamples(IndexedBillboard& sprite, const IndexedProjection& view,
                      double z, double lateral, const std::vector<std::uint32_t>& primary) {
-    const double center = (view.logicalWidth / 2 + 1.0 + view.focalPixels * lateral / z) * view.scale;
+    // Truncate in logical coordinates before scaling, even for an odd viewport.
+    const int logicalCenter = view.logicalWidth / 2;
+    const int horizon = (view.logicalHeight / 2) * view.scale;
+    const double center = (logicalCenter + 1.0 + view.focalPixels * lateral / z) * view.scale;
     const double half = view.sizeNumerator / z;
     const double width = 2 * half * view.scale;
     const double height = 2 * (half + 1) * view.scale;
     const double left = center - width / 2;
-    const double top = (view.logicalHeight / 2) * view.scale - height / 2;
+    const double top = horizon - height / 2;
     const int end = coverageEdge(left + width, view.logicalWidth * view.scale);
     for (int x = coverageEdge(left, view.logicalWidth * view.scale); x < end; ++x)
         if (sprite.depth < primary[x])
@@ -98,7 +106,7 @@ void prepareIndexedBillboards(
         std::abs(std::int64_t(view.dx)) > 65536 || std::abs(std::int64_t(view.dy)) > 65536 ||
         view.nearDepth < 1 || view.sizeNumerator < 1 || view.focalPixels < 1 ||
         view.focalPixels > 32767 || view.sizeNumerator / view.nearDepth > 32767 ||
-        primaryDepth.size() != std::size_t(view.logicalWidth * view.scale))
+        primaryDepth.size() != std::size_t(view.logicalWidth) * std::size_t(view.scale))
         throw std::invalid_argument("Invalid indexed billboard projection");
     std::size_t count = 0;
     for (std::size_t i = 0; i < placements.size(); ++i) {
@@ -185,12 +193,16 @@ void appendIndexedSpriteSpans(const IndexedProjection& view, const Bank& bank,
 
 void appendIndexedColumn64(const std::uint8_t* indices,const IndexedSpriteStyle& style,int x,
                            int horizon,int scale,int k,double half,std::vector<first_person::VerticalSpan>& out) {
-    const int first=scale==1 ? horizon-std::min(horizon,k+1) : coverageEdge(horizon-half,2*horizon);
-    const int past=scale==1 ? 2*horizon-first : coverageEdge(horizon+half,2*horizon);
-    for(int y=first;y<past;++y) {
-        const int row=scale==1 ? pairedRow(y,horizon,k+1) : sourceTexel(y,horizon-half,2*half,64);
-        const auto index=style.index(indices[row],x/scale,y/scale);
-        if(index) first_person::appendConstantRun(out,y,y+1,*index);
+    // The native sampler includes one extra row even for the largest half-size.
+    const auto nativeHalf = std::int64_t(k) + 1;
+    const int first = scale == 1 ? horizon - int(std::min<std::int64_t>(horizon, nativeHalf))
+                                 : coverageEdge(horizon - half, 2 * horizon);
+    const int past = scale == 1 ? 2 * horizon - first : coverageEdge(horizon + half, 2 * horizon);
+    for (int y = first; y < past; ++y) {
+        const int row = scale == 1 ? pairedRow(y, horizon, nativeHalf)
+                                   : sourceTexel(y, horizon - half, 2 * half, 64);
+        const auto index = style.index(indices[row], x / scale, y / scale);
+        if (index) first_person::appendConstantRun(out, y, y + 1, *index);
     }
 }
 
@@ -231,7 +243,7 @@ void sampleOpeningImage(Image& image,const std::uint8_t* source,const std::array
     for (int u=0;u<64;++u) {
         const auto* column=splitColumn(source,u,split,shifted);
         for (int v=0;v<64;++v) {
-            const auto id=column ? column[v] : 0;
+            const auto id = column ? column[v] : std::uint8_t{0};
             image.indices[v*64+u]=id;
             image.texture.pixels[v*64+u]=palette[id];
         }

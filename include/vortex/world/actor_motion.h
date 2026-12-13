@@ -1,11 +1,18 @@
 #pragma once
 #include "vortex/core/frame_sequence.h"
 #include "vortex/core/geometry/box_contact.h"
-#include "vortex/core/geometry/slide.h"
 #include "vortex/core/geometry/incremental_line.h"
 #include "vortex/core/geometry/neighborhood.h"
+#include "vortex/core/geometry/slide.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <optional>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace vortex {
@@ -28,6 +35,14 @@ enum class ActorContact { none, terrain, occupied };
 // probes occupancy, including a stationary command. A RegionActorOrder
 // without a distance or with a steering veto skips the movement probe.
 enum class PhaseTrigger { sampled, attempt, displacement, tick };
+
+namespace actor_detail {
+inline bool advancesPhase(PhaseTrigger trigger, bool attempted, bool displaced) {
+    return trigger == PhaseTrigger::tick || (trigger == PhaseTrigger::attempt && attempted) ||
+           (trigger == PhaseTrigger::displacement && displaced);
+}
+}
+
 struct GridMoveResult {
     ActorContact contact{};
     GridPosition contactPosition{};
@@ -51,7 +66,10 @@ public:
         const int from=cell(position);
         if (from<0) return false;
         return anyNeighbor(width_,height_,from%width_,from/width_,radius,true,
-            [&](int x,int y){return occupants_[std::size_t(y*width_+x)]>=0;});
+            [&](int x, int y) {
+                const auto row = std::size_t(y) * std::size_t(width_);
+                return occupants_[row + std::size_t(x)] >= 0;
+            });
     }
     // First eligible actor in row-major order inside a closed square of
     // radius world units. position(id) returns an optional world position,
@@ -112,7 +130,8 @@ public:
     // traversed cell in travel order, including staggered diagonal crossings.
     // A veto rolls back this repetition. Publish runs after heading, occupancy
     // and phase, also on the veto. The caller owns the source cell. Policies
-    // must not mutate the table. Invalid commands throw invalid_argument.
+    // must not mutate the table. A correction outside the grid counts as
+    // terrain contact. Invalid commands throw invalid_argument.
     // Zero repetitions select the optional heading but neither probe nor
     // publish. Callback failures keep the last committed placement.
     template<class Passage,class Occupied,class Publish>
@@ -126,52 +145,23 @@ public:
         for (unsigned i=0;i<order.repetitions;++i) {
             const auto before=actor.position;
             auto next=before;
-            const int from=cell(before);
-            if (from<0) throw std::out_of_range("Actor outside grid");
-            int sx=0,sy=0;
-            bool yFirst=false;
-            line.advance([&](bool secondary,int sign) {
-                const bool vertical=secondary!=order.yFirst;
-                if (!sx && !sy) yFirst=vertical;
-                (vertical ? sy : sx)=sign;
-                return true;
-            });
-            int remaining=order.step;
-            do {
-                int stride=remaining;
-                if (order.step>units_) {
-                    if (sx) stride=std::min(stride,toNextCell(next.x,sx));
-                    if (sy) stride=std::min(stride,toNextCell(next.y,sy));
-                }
-                const auto probe=[&](bool vertical) {
-                    const int sign=vertical ? sy : sx;
-                    if (!sign) return true;
-                    auto& axis=vertical ? next.y : next.x;
-                    const auto attempt=std::int64_t(axis)+sign*std::int64_t(stride);
-                    if (attempt>std::numeric_limits<int>::max()) return false;
-                    axis=static_cast<int>(attempt);
-                    return cell(next)>=0 && passage(next,vertical,sign);
-                };
-                const bool clear=probe(yFirst) && probe(!yFirst);
-                const int to=cell(next);
-                if (!clear) result.contact=ActorContact::terrain;
-                else if ((to!=from && occupants_[std::size_t(to)]>=0) || occupied(next,from))
-                    result.contact=ActorContact::occupied;
-                remaining-=stride;
-            } while (remaining && result.contact==ActorContact::none);
-            const bool moved=result.contact==ActorContact::none;
-            if (moved) {
-                place(id,before,next);
-                actor.position=next;
+            result.contact = probeStep(next, line, order, passage, occupied);
+            const bool accepted = result.contact == ActorContact::none;
+            if (accepted) {
+                place(id, before, next);
+                actor.position = next;
                 ++result.completed;
             }
-            if (animation==PhaseTrigger::attempt || animation==PhaseTrigger::tick ||
-                (animation==PhaseTrigger::displacement && moved && (next.x!=before.x || next.y!=before.y))) {
+            const bool displaced = accepted && (next.x != before.x || next.y != before.y);
+            if (actor_detail::advancesPhase(animation, true, displaced)) {
                 actor.phase=stepLoop(actor.phase,frames);
                 ++result.phaseSteps;
             }
             publish(actor);
-            if (!moved) { result.contactPosition=next; break; }
+            if (!accepted) {
+                result.contactPosition = next;
+                break;
+            }
         }
         result.pose=actor;
         return result;
@@ -182,6 +172,48 @@ public:
         return move(id,actor,order,passage,occupied,animation,frames,[](const auto&){});
     }
 private:
+    // Keep the attempted position for contact reporting. Only move() commits it.
+    template<class Passage, class Occupied>
+    ActorContact probeStep(GridPosition& next, IncrementalLine& line, const GridMove& order,
+                           Passage& passage, Occupied& occupied) const {
+        const int from = cell(next);
+        if (from < 0) throw std::out_of_range("Actor outside grid");
+        int sx = 0, sy = 0;
+        bool yFirst = false;
+        line.advance([&](bool secondary, int sign) {
+            const bool vertical = secondary != order.yFirst;
+            if (!sx && !sy) yFirst = vertical;
+            (vertical ? sy : sx) = sign;
+            return true;
+        });
+
+        int remaining = order.step;
+        do {
+            int stride = remaining;
+            if (order.step > units_) {
+                if (sx) stride = std::min(stride, toNextCell(next.x, sx));
+                if (sy) stride = std::min(stride, toNextCell(next.y, sy));
+            }
+            const auto probe = [&](bool vertical) {
+                const int sign = vertical ? sy : sx;
+                if (!sign) return true;
+                auto& axis = vertical ? next.y : next.x;
+                const auto attempt = std::int64_t(axis) + sign * std::int64_t(stride);
+                if (attempt < std::numeric_limits<int>::min() || attempt > std::numeric_limits<int>::max())
+                    return false;
+                axis = static_cast<int>(attempt);
+                return cell(next) >= 0 && passage(next, vertical, sign);
+            };
+            if (!probe(yFirst) || !probe(!yFirst)) return ActorContact::terrain;
+            const int to = cell(next);
+            if (to < 0) return ActorContact::terrain;
+            if ((to != from && occupants_[std::size_t(to)] >= 0) || occupied(next, from))
+                return ActorContact::occupied;
+            remaining -= stride;
+        } while (remaining);
+        return ActorContact::none;
+    }
+
     int toNextCell(int coordinate,int sign) const {
         const int offset=coordinate%units_;
         return sign>0 ? units_-offset : offset+1;

@@ -1,16 +1,29 @@
+#include "test_check.h"
+
 #include <vortex/core/timeline.h>
 #include <vortex/core/frame_metrics.h>
 #include <vortex/core/graphics/channel_fade.h>
 #include <vortex/core/graphics/frame_tween.h>
+
+#include <array>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace vortex;
-void check(bool v,const char* why) { if (!v) throw std::runtime_error(why); }
-template<class F> void reject(F f) {
-    try {f();} catch (const std::invalid_argument&) {return;}
-    throw std::runtime_error("invalid input accepted");
-}
+using vortex_test::check;
+using vortex_test::reject;
+using vortex_test::throws;
+
 void sampling() {
     constexpr std::array<ColorStop,3> ramp{{{-1,{0,20,255}},{1,{255,20,80}},{2,{0,20,0}}}};
     auto middle=sampleGradient(ramp,0);
@@ -85,8 +98,7 @@ void metrics() {
     }
     M::addSample(&metrics,1,3*ms);
     M::addSample(nullptr,12,ms);
-    bool invalid=false;
-    try {M::Scope bad(&metrics,2);} catch (const std::out_of_range&) {invalid=true;}
+    const bool invalid = throws<std::out_of_range>([&] { M::Scope bad(&metrics,2); });
     check(invalid && metrics.frameSamplesNs()[1]==3*ms,"stage samples or bounds");
     clockNs=20*ms;
     check(!metrics.finish() && !metrics.finish(),"single frame below period");
@@ -132,9 +144,7 @@ void motion() {
     reject([]{FrameTween invalid(0,0);});
     reject([]{FrameTween{2,1}.rectangle({0,0,5,2},{0,0,1,1});});
     check(FrameTween{1,1}.between(INT_MIN,INT_MAX)==INT_MAX,"large signed delta");
-    bool caught=false;
-    try { FrameTween{INT_MIN,1}.between(INT_MAX,INT_MIN); }
-    catch (const std::overflow_error&) { caught=true; }
+    const bool caught = throws<std::overflow_error>([&] { FrameTween{INT_MIN,1}.between(INT_MAX,INT_MIN); });
     check(caught,"position overflow");
     constexpr TimedFrames strip{5,33,160};
     double time=33.0/160;
@@ -311,8 +321,7 @@ void digits() {
     }
     std::array<std::uint16_t,3> time{{2,0,0}};
     reject([&]{countdownDigits(time,0,{60,65537},10);});
-    try {countdownDigits(time,1,{60,1000},1);check(false,"missing digit");}
-    catch (const std::out_of_range&) {}
+    reject<std::out_of_range>([&] { countdownDigits(time, 1, {60, 1000}, 1); }, "missing digit");
     countdownDigits(time,0,{60,1000},1);
     check(time[0]==1 && time[1]==59 && time[2]==999,"different digit widths");
     countdownDigits(time,0,{60,1000},UINT64_MAX);

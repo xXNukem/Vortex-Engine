@@ -1,16 +1,29 @@
+#include "test_check.h"
+
 #include <vortex/core/graphics/channel_fade.h>
 #include <vortex/core/graphics/indexed_overlay.h>
 #include <vortex/core/graphics/indexed_text.h>
+
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
 
 namespace {
 using namespace vortex;
-void check(bool value,const char* why) {
-    if (!value) throw std::runtime_error(why);
-}
+using vortex_test::check;
+using vortex_test::reject;
+using vortex_test::throws;
 
 void channels() {
+    reject<std::out_of_range>([&] {
+        ChannelTransfer::tint(70, {2, 3, 6})(3, 37);
+    }, "tint accepted a fourth channel");
     for (unsigned percent=0;percent<=100;++percent) {
         const auto plain=ChannelTransfer::brightness(percent);
         const auto nearest=ChannelTransfer::brightness(percent,ChannelEncoding::nearestSixBits);
@@ -86,12 +99,17 @@ void text() {
     const auto words=GlyphRun{"aa/a",decode};
     std::array<float,3> xs{},ys{};
     std::size_t n=0;
-    check(words.visit(2.5f,3.5f,1.25f,4,[&](auto,float x,float y){xs[n]=x;ys[n++]=y;return true;}) &&
+    const auto recordPosition = [&](auto, float x, float y) {
+        xs.at(n) = x;
+        ys.at(n) = y;
+        ++n;
+        return true;
+    };
+    check(words.visit(2.5f,3.5f,1.25f,4,recordPosition) && n == xs.size() &&
           xs==std::array<float,3>{2.5f,7.5f,2.5f} && ys[2]==8.5f,"texture coordinates");
     n=0;
-    check(words.lines()==2 && words.height(8,5)==13 && words.visit(1,2,2,4,[&](auto,float x,float y) {
-            xs[n]=x;ys[n++]=y;return true;
-          },.5f) && xs[1]==10 && xs[2]==1 && ys[2]==10,"tracking and line reset");
+    check(words.lines()==2 && words.height(8,5)==13 && words.visit(1,2,2,4,recordPosition,.5f) &&
+          n == xs.size() && xs[1]==10 && xs[2]==1 && ys[2]==10,"tracking and line reset");
     n=0;
     check(!words.visit(0,0,1,1,[&](auto,float,float){return ++n<2;}) && n==2,
           "renderer failure continued traversal");
@@ -110,23 +128,25 @@ void text() {
     check(target.draw(GlyphRun{"ccc",columns},shrink).x==4,"accumulated advances");
     shrink.roundEach=true;
     check(target.draw(GlyphRun{"ccc",columns},shrink).x==3,"per-glyph advances");
+    const bool rejected = throws([&] {
+        GlyphRun{"?",[](std::string_view,std::size_t){return GlyphMetrics{1,0};}}.count();
+    });
+    check(rejected,"decoder failed to advance");
+}
+
+void revealLines() {
     const std::array<std::string_view,4> lines{"a","","abc","cc"};
     std::array<std::size_t,4> seen{};
-    n=0;
+    std::size_t n = 0;
     TextReveal{1,2}.lines(lines,-3,4,[](auto line){return line.size();},
         [&](auto line,int y,std::size_t visible,std::size_t total) {
             check(y==-3+4*int(n) && line.size()==total,"incorrect line offset");
-            seen[n++]=visible;
+            seen.at(n++) = visible;
         });
-    check(seen==std::array<std::size_t,4>{1,0,2,0},"ordered multiline reveal");
+    check(n == lines.size() && seen==std::array<std::size_t,4>{1,0,2,0},"ordered multiline reveal");
     const auto max=std::numeric_limits<std::size_t>::max();
     check(TextReveal{1,2}.visible(max)==max/2+1 && !TextReveal{1,0}.visible(max),
           "reveal overflow or zero period");
-    bool rejected=false;
-    try {
-        GlyphRun{"?",[](std::string_view,std::size_t){return GlyphMetrics{1,0};}}.count();
-    } catch (const std::invalid_argument&) { rejected=true; }
-    check(rejected,"decoder failed to advance");
 }
 
 void overlay() {
@@ -171,9 +191,7 @@ void overlay() {
     check(!draw(0)[11] && crossed[11]==104 && draw(3)==crossed && draw(4)==decltype(pixels){} &&
           draw(6)[31]==106 && draw(8)==decltype(pixels){} && draw(2)==crossed,
           "delayed, overlapping, missing, expired and replayed animation");
-    bool rejected=false;
-    try {target.mirrorRows(sprite,1,std::array<int,2>{2,4});}
-    catch (const std::invalid_argument&) {rejected=true;}
+    const bool rejected = throws([&] { target.mirrorRows(sprite,1,std::array<int,2>{2,4}); });
     check(rejected && pixels==crossed,"invalid row handled after partial write");
     std::array<std::uint8_t,256> mapping{};
     mapping[1]=7;
@@ -221,6 +239,13 @@ void digits() {
 }
 
 int main() {
-    try { channels();text();overlay();digits();centeredLines(); }
+    try {
+        channels();
+        text();
+        revealLines();
+        overlay();
+        digits();
+        centeredLines();
+    }
     catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -1,6 +1,12 @@
 #pragma once
 #include "vortex/render/first_person/scene_renderer.h"
+
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
 
 namespace vortex::decals::projection {
 constexpr double nearClip=1.0;
@@ -44,10 +50,11 @@ inline std::optional<Box> bounds(const effects::Decal& decal, Axes a, const firs
         constexpr double N=effects::StainLayer::resolution;
         const auto& layer=*decal.stain;
         if (layer.left>=layer.right || layer.top>=layer.bottom) return {};
-        u0=-1+2*std::max(0,layer.left-1)/N;
-        u1=-1+2*std::min(int(N),layer.right+1)/N;
-        v0=-1+2*std::max(0,layer.top-1)/N;
-        v1=-1+2*std::min(int(N),layer.bottom+1)/N;
+        // Expand in the projection type before clipping the one-texel margin.
+        u0 = -1 + 2 * std::max(0.0, double(layer.left) - 1) / N;
+        u1 = -1 + 2 * std::min(N, double(layer.right) + 1) / N;
+        v0 = -1 + 2 * std::max(0.0, double(layer.top) - 1) / N;
+        v1 = -1 + 2 * std::min(N, double(layer.bottom) + 1) / N;
     }
     const std::array<Vertex,4> v{{corner(decal,a,u0,v0),corner(decal,a,u1,v0),
                                   corner(decal,a,u1,v1),corner(decal,a,u0,v1)}};

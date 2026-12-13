@@ -1,13 +1,12 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
 #include "vortex/core/geometry/point.h"
 #include "vortex/effects/contact.h"
 #include "vortex/effects/decal.h"
-#include <memory>
+
+#include <cstddef>
+#include <cstdint>
 #include <unordered_map>
-#include <optional>
 #include <vector>
 
 namespace vortex::effects {
@@ -58,8 +57,12 @@ struct PaintProfile {
 // keeps the legacy maxDecals cap. maxPaintTiles=SIZE_MAX explicitly allows
 // persistent world paint to grow until the game clears the level. Other values
 // set an independent finite tile budget for constrained platforms.
-struct Limits { std::size_t maxParticles = 256, maxDecals = 512; bool accumulateStains = false;
-                std::size_t maxPaintTiles = 0; PaintProfile paint{}; };
+struct Limits {
+    std::size_t maxParticles = 256, maxDecals = 512;
+    bool accumulateStains = false;
+    std::size_t maxPaintTiles = 0;
+    PaintProfile paint{};
+};
 
 class System {
 public:

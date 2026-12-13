@@ -1,11 +1,18 @@
-#include <limits>
-#include "vortex/core/graphics/frame_operations.h"
-#include "vortex/core/graphics/indexed_material.h"
 #include "vortex/platform/sdl_presentation.h"
 
+#include "vortex/core/graphics/frame_operations.h"
+#include "vortex/core/graphics/indexed_material.h"
+
 #include <SDL3/SDL_surface.h>
-#include <stdexcept>
+
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex::presentation {
 
@@ -258,9 +265,9 @@ bool drawFrame(SDL_Renderer* r,SDL_Texture* t,const void* pixels,int pitch,const
     return SDL_UpdateTexture(t,nullptr,pixels,pitch) && SDL_RenderTexture(r,t,nullptr,destination);
 }
 bool drawFrameTexture(SDL_Renderer* renderer,SDL_Texture* texture,int outputWidth,int outputHeight,float aspect) {
-    if (!aspect) return SDL_RenderTexture(renderer,texture,nullptr,nullptr);
+    if (aspect == 0) return SDL_RenderTexture(renderer,texture,nullptr,nullptr);
     const auto frame=centeredFrame(outputWidth,outputHeight,aspect);
-    if (!frame.width) return SDL_SetError("Invalid presentation viewport");
+    if (frame.width == 0) return SDL_SetError("Invalid presentation viewport");
     const SDL_FRect dst{frame.x,frame.y,frame.width,frame.height};
     return SDL_RenderTexture(renderer,texture,nullptr,&dst);
 }

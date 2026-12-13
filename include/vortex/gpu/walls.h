@@ -1,7 +1,9 @@
 #pragma once
 #include "vortex/render/first_person/scene_renderer.h"
-#include "vortex/render/first_person/walls/vertical_spans.h"
+#include "vortex/render/first_person/vertical_spans.h"
 #include <SDL3/SDL_gpu.h>
+
+#include <vector>
 
 namespace vortex::gpu {
 class Materials;

@@ -1,21 +1,22 @@
 #pragma once
 #include "vortex/core/graphics/frame_operations.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 namespace vortex::sprites {
-inline bool validMaskedImage(const Image& image) {
-    return validTexture(image.texture) && image.indices.size()==image.texture.pixels.size();
-}
-
 // Copy the complete source image, including transparent texels. Coordinates
 // are in the destination image. Invalid input leaves the bank untouched.
 inline bool copyImageRegion(Bank& bank,std::size_t destination,std::size_t source,int x,int y) {
     if (source>=bank.images.size() || destination>=bank.images.size()) return false;
     const auto& src=bank.images[source];
     auto& dst=bank.images[destination];
-    if (!validMaskedImage(src) || !validMaskedImage(dst) || x<0 || y<0 ||
-        x>dst.texture.width-src.texture.width || y>dst.texture.height-src.texture.height) return false;
+    if (!vortex::detail::textureRegionFits(dst.texture, x, y, src.texture) ||
+        src.indices.size() != src.texture.pixels.size() ||
+        dst.indices.size() != dst.texture.pixels.size()) return false;
     if (source==destination) return true;
     const auto width=std::size_t(src.texture.width);
     bool changed=false;

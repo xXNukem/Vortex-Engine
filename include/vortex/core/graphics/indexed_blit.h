@@ -44,17 +44,19 @@ template<class Source, class Pixel, class Write>
 bool visitIndexed(const Source* source,int width,int height,int pitch,IndexedRect src,
                   Pixel* destination,int dstWidth,int dstHeight,int dstPitch,IndexedRect dst,
                   IndexedSampling sampling,IndexedTransform transform,Write write) {
-    if(!(transform.columnScale>=0 && transform.columnScale<=1) || !source || !destination || pitch<(transform.columnMajor?height:width) || dstPitch<dstWidth ||
-       width<=0 || height<=0 || dstWidth<0 || dstHeight<0 ||
-       src.y<0 || src.width<=0 || src.height<=0 || src.y>height-src.height ||
-       (!transform.wrapX && (src.x<0 || src.x>width-src.width)) ||
-       dst.width<=0 || dst.height<=0) return false;
+    if (!source || width <= 0 || height <= 0 || pitch < (transform.columnMajor ? height : width))
+        return false;
+    if (!destination || dstWidth < 0 || dstHeight < 0 || dstPitch < dstWidth ||
+        dst.width <= 0 || dst.height <= 0) return false;
+    if (src.width <= 0 || src.height <= 0 || src.y < 0 || src.y > height - src.height ||
+        (!transform.wrapX && (src.x < 0 || src.x > width - src.width))) return false;
+    if (!(transform.columnScale >= 0 && transform.columnScale <= 1)) return false;
+
+    const auto [left, top, columns, rows] = intersectIndexed(dst, {0, 0, dstWidth, dstHeight});
+    if (!columns || !rows) return true;
+    const int right = left + columns, bottom = top + rows;
     const auto stepX=(std::int64_t(src.width)<<16)/dst.width;
     const auto stepY=(std::int64_t(src.height)<<16)/dst.height;
-    const int left=std::max(0,dst.x),top=std::max(0,dst.y);
-    const auto right=std::min<std::int64_t>(dstWidth,std::int64_t(dst.x)+dst.width);
-    const auto bottom=std::min<std::int64_t>(dstHeight,std::int64_t(dst.y)+dst.height);
-    if(left>=right || top>=bottom) return true;
     const auto sample=[sampling](std::int64_t pos,std::int64_t step,int original,int scaled) {
         return sampling==IndexedSampling::Fixed16 ? (pos*step)>>16 : pos*original/scaled;
     };
@@ -138,12 +140,12 @@ template<class Pixel>
 bool fillRect(Pixel* output,int width,int height,int pitch,IndexedRect area,
               Pixel color,bool alternate=false) {
     if (!output || width<0 || height<0 || pitch<width || area.width<0 || area.height<0) return false;
-    const auto right=std::min<std::int64_t>(width,std::int64_t(area.x)+area.width);
-    const auto bottom=std::min<std::int64_t>(height,std::int64_t(area.y)+area.height);
-    for (int y=std::max(0,area.y);y<bottom;++y) {
-        auto x=std::max<std::int64_t>(0,area.x);
+    const auto [left, top, columns, rows] = intersectIndexed(area, {0, 0, width, height});
+    for (int y = top; y < top + rows; ++y) {
+        std::int64_t x = left;
         if (alternate) x+=(x-area.x+std::int64_t(y)-area.y)&1;
-        for (;x<right;x+=alternate?2:1) output[std::size_t(y)*pitch+x]=color;
+        const auto row = std::int64_t(y) * pitch;
+        for (; x < left + columns; x += alternate ? 2 : 1) output[row + x] = color;
     }
     return true;
 }
@@ -177,11 +179,10 @@ inline bool mapIndexed(std::uint8_t* output,int width,int height,int pitch,Index
                        const std::uint8_t* mapping) {
     if (!mapping || !output || width<0 || height<0 || pitch<width ||
         area.width<0 || area.height<0) return false;
-    const auto right=std::min<std::int64_t>(width,std::int64_t(area.x)+area.width);
-    const auto bottom=std::min<std::int64_t>(height,std::int64_t(area.y)+area.height);
-    for (int y=std::max(0,area.y);y<bottom;++y) {
+    const auto [left, top, columns, rows] = intersectIndexed(area, {0, 0, width, height});
+    for (int y = top; y < top + rows; ++y) {
         auto* row=output+std::size_t(y)*pitch;
-        for (int x=std::max(0,area.x);x<right;++x) row[x]=mapping[row[x]];
+        for (int x = left; x < left + columns; ++x) row[x] = mapping[row[x]];
     }
     return true;
 }

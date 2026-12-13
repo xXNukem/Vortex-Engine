@@ -2,7 +2,11 @@
 
 #include "indexed_blit.h"
 #include "vortex/core/frame_sequence.h"
+
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>

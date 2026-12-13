@@ -2,6 +2,9 @@
 
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
 
+#include <cstdint>
+#include <vector>
+
 namespace vortex::detail { class WorkerPool; }
 
 namespace vortex::sprites {

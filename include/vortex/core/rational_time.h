@@ -1,12 +1,14 @@
 #pragma once
+
 #include <algorithm>
 #include <array>
-#include <initializer_list>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
-#include <type_traits>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 namespace vortex {
 // Gate elapsed intervals supplied by the host. An interval is continuous

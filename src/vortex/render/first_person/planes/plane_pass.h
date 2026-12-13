@@ -2,6 +2,10 @@
 
 #include "vortex/render/first_person/planes/plane_renderer.h"
 
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 namespace vortex::detail { class WorkerPool; }
 
 namespace vortex::planes {

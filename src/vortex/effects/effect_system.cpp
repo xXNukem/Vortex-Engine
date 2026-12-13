@@ -1,13 +1,17 @@
-#include <vortex/core/math/random.h>
 #include "vortex/effects/effect_system.h"
+#include "emission_checks.h"
+
+#include <vortex/core/math/constants.h>
+#include <vortex/core/math/random.h>
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstddef>
+#include <cstdint>
 
 namespace vortex::effects {
 namespace {
-constexpr double pi = 3.14159265358979323846;
+using math::pi;
 Vec3 add(Vec3 a, Vec3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
 Vec3 scale(Vec3 a, double s) { return {a.x*s,a.y*s,a.z*s}; }
 double dot(Vec3 a, Vec3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
@@ -22,7 +26,7 @@ Vec3 unit(Vec3 p)
 }
 using math::random01;
 using math::xorShift32;
-bool finite(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
+using emission::finite;
 }
 
 System::System(Limits limits):limits_(limits)
@@ -33,25 +37,19 @@ System::System(Limits limits):limits_(limits)
 
 void System::clear()
 {
-    particles_.clear();decals_.clear();stainIndex_.clear();sequence_=1;
+    particles_.clear();
+    decals_.clear();
+    stainIndex_.clear();
+    sequence_ = 1;
 }
 
 unsigned System::emit(const Burst& burst)
 {
-    if (!finite(burst.origin) || !finite(burst.direction) || dot(burst.direction,burst.direction)<1e-20 ||
-        !std::isfinite(burst.coneRadians) || burst.coneRadians<0 || burst.coneRadians>pi ||
-        !std::isfinite(burst.speedMin) || !std::isfinite(burst.speedMax) ||
-        burst.speedMin<0 || burst.speedMax<burst.speedMin ||
-        !std::isfinite(burst.lifetime) || burst.lifetime<=0 ||
-        !std::isfinite(burst.gravity) || !std::isfinite(burst.markSizeMin) ||
-        !std::isfinite(burst.markSizeMax) || burst.markSizeMin<=0 ||
-        burst.markSizeMax<burst.markSizeMin ||
-        !std::isfinite(burst.decalChance) || burst.decalChance<0 || burst.decalChance>1 ||
-        !std::isfinite(burst.horizontalDamping) || burst.horizontalDamping<0 ||
-        !std::isfinite(burst.visualScale) || burst.visualScale<=0 || burst.visualScale>4 ||
-        !std::isfinite(burst.originJitter) || burst.originJitter<0 || burst.originJitter>10000 ||
-        !burst.materialVariants || burst.material>
-        std::numeric_limits<std::uint32_t>::max()-(burst.materialVariants-1)) return 0;
+    if (!finite(burst.origin) || !finite(burst.direction) || dot(burst.direction, burst.direction) < 1e-20 ||
+        !(burst.coneRadians >= 0 && burst.coneRadians <= pi) ||
+        !(burst.visualScale > 0 && burst.visualScale <= 4) ||
+        !emission::validRanges(burst, burst.material)) return 0;
+
     const auto available=limits_.maxParticles-particles_.size();
     const unsigned count=static_cast<unsigned>(std::min<std::size_t>(burst.count,available));
     if (!count) return 0;
@@ -66,8 +64,7 @@ unsigned System::emit(const Burst& burst)
         const Vec3 direction=add(scale(axis,cosAngle),add(scale(side,sine*std::cos(azimuth)),
                                                           scale(up,sine*std::sin(azimuth))));
         const double speed=burst.speedMin+(burst.speedMax-burst.speedMin)*random01(seed);
-        // Spatially distributed emission prevents a flat green spot at the exact bullet location.
-        // Random positions are generated once, never during rendering.
+        // Consume the same three samples even when the jitter radius is zero.
         const double az=2*pi*random01(seed), h=2*random01(seed)-1;
         const double radius=burst.originJitter*std::cbrt(random01(seed));
         const double sideLength=std::sqrt(std::max(0.0,1-h*h))*radius;
@@ -103,9 +100,8 @@ std::size_t System::emitJets(Vec3 origin,Point axis,double fallbackAngle,double 
 
 void System::deposit(const Particle& particle, const Impact& impact)
 {
-    if ((!limits_.accumulateStains && !limits_.maxDecals) ||
-        (limits_.accumulateStains && !limits_.maxDecals && !limits_.maxPaintTiles) ||
-        !finite(impact.point) || !finite(impact.normal)) return;
+    const bool hasBudget = limits_.maxDecals || (limits_.accumulateStains && limits_.maxPaintTiles);
+    if (!hasBudget || !finite(impact.point) || !finite(impact.normal)) return;
     auto state=particle.randomState;
     if (random01(state)>=particle.decalChance) return;
     const double size=particle.markSizeMin+(particle.markSizeMax-particle.markSizeMin)*random01(state);

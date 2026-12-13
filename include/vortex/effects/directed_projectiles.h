@@ -3,8 +3,16 @@
 #include <vortex/core/frame_sequence.h>
 #include <vortex/effects/contact.h>
 #include <vortex/effects/projectile_motion.h>
+
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex::effects {
 

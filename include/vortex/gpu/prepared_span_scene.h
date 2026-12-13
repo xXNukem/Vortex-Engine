@@ -5,8 +5,15 @@
 #include <vortex/gpu/overlay_pass.h>
 #include <vortex/render/first_person/indexed_columns.h>
 #include <vortex/render/first_person/planes/grid_planes.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <variant>
+#include <vector>
 
 namespace vortex::gpu {
 // Tiles repeat in two dimensions. Blocks are addressed by a linear pixel offset.

@@ -1,7 +1,9 @@
 #pragma once
 #include "vortex/render/first_person/scene_renderer.h"
 #include <SDL3/SDL_gpu.h>
+
 #include <memory>
+#include <vector>
 
 namespace vortex::gpu {
 struct SurfaceEffectStats {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "vortex/core/graphics/texture.h"
+#include "vortex/core/graphics/color.h"
 
 #include <cstdint>
 

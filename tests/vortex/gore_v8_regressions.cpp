@@ -1,19 +1,22 @@
 #include "vortex/effects/effect_system.h"
 #include "vortex/effects/impact_response.h"
 #include "vortex/effects/particle_visuals.h"
+#include "static_wall.h"
+
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <vector>
+
 using namespace vortex::effects;
 namespace {
-std::optional<Impact> hit(void*,Vec3 a,Vec3 b) {
-    if(a.x>=120 || b.x<120)return {};
-    const double t=(120-a.x)/(b.x-a.x);
-    return Impact{{120,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t},{-1,0,0},4,Surface::Wall};
+auto coveredTexelCount(const StainLayer& layer) {
+    return std::count_if(layer.texels.begin(), layer.texels.end(),
+                         [](const auto& texel) { return texel.coverage != 0; });
 }
-unsigned filled(const StainLayer& l) {unsigned n=0;for(auto& t:l.texels) n+=t.coverage!=0;return n;}
 }
 int main() {
     System effects({256,256,true});
@@ -50,18 +53,20 @@ int main() {
     Burst b;b.origin={100,10,128};b.direction={1,0,0};b.count=1;
     b.coneRadians=0;b.speedMin=b.speedMax=300;b.gravity=0;
     b.markSizeMin=b.markSizeMax=15;b.decalChance=1;b.seed=8;
-    stains.emit(b);stains.update(.10,{hit,nullptr});
+    stains.emit(b);stains.update(.10,{effect_test::staticWall<120, 4>, nullptr});
     assert(!stains.decals().empty());
-    auto saved=stains.decals()[0].stain;
-    const auto c=filled(*saved);
+    const auto saved = stains.decals().front().stain;
+    assert(saved);
+    const auto originalCount = coveredTexelCount(*saved);
     for(int i=1;i<30;++i) {
         b.origin.y=10+i*250;b.seed=8+i;
-        stains.emit(b);stains.update(.1,{hit,nullptr});
+        stains.emit(b);stains.update(.1,{effect_test::staticWall<120, 4>, nullptr});
     }
-    assert(stains.decals().size()<=2 && stains.decals()[0].stain==saved && filled(*saved)==c);
+    assert(!stains.decals().empty() && stains.decals().size() <= 2);
+    assert(stains.decals().front().stain == saved && coveredTexelCount(*saved) == originalCount);
     assert(saved->revision>0);
     // Zero new lifetime decay for existing stains; only level reset clears them.
     for(int i=0;i<100;++i)stains.update(1.0,{});
-    assert(stains.decals()[0].stain==saved);
+    assert(!stains.decals().empty() && stains.decals().front().stain == saved);
     stains.clear();assert(stains.decals().empty());
 }

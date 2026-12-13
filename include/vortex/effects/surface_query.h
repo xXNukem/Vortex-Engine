@@ -1,12 +1,18 @@
 #pragma once
-#include "vortex/effects/contact.h"
+#include "vortex/core/geometry/opening_geometry.h"
 #include "vortex/core/geometry/segment.h"
-#include <limits>
+#include "vortex/effects/contact.h"
+
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
-#include "vortex/core/geometry/opening_geometry.h"
+#include <vector>
+
 namespace vortex::effects {
 // Segment parameter is inclusive at both endpoints. For equal times the
 // accumulator retains the first submitted contact. Inputs are borrowed by value.

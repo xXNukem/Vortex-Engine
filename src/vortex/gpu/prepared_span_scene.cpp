@@ -1,10 +1,18 @@
 #include <vortex/gpu/prepared_span_scene.h>
 #include <vortex/gpu/render_pass.h>
 #include "submit_commands.h"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
@@ -162,8 +170,7 @@ bool PreparedSpanScene::submit(SDL_GPUTexture* target) {
             const auto& region=regions_[entry.block];
             const int begin=std::max(0,span.begin),end=std::min(height,span.end);
             if (begin>=end) continue;
-            const auto a=first_person::spanNumerator(span,begin),b=first_person::spanNumerator(span,end-1);
-            if (std::min(a,b)<0 || Uint64(std::max(a,b)/span.divisor)+span.offset>=region.count)
+            if (!first_person::span_detail::samplesFit(span, begin, end, region.count))
                 return SDL_SetError("Prepared column samples exceed material bounds");
             span.offset+=region.base;
             batch_.spans.push_back(span);

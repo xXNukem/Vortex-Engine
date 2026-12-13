@@ -1,34 +1,34 @@
 #include <vortex/gpu/overlay_pass.h>
+
+#include "overlay_shaders.h"
+#include "shader_setup.h"
+#include "submit_commands.h"
+
 #include <vortex/gpu/copy_pass.h>
 #include <vortex/gpu/render_pass.h>
-#include "submit_commands.h"
-#include "overlay_shaders.h"
+
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
 constexpr auto format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-SDL_GPUShader* shader(SDL_GPUDevice* device,bool fragment) {
+SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint=fragment?"fs":"vs";
-    info.stage=fragment?SDL_GPU_SHADERSTAGE_FRAGMENT:SDL_GPU_SHADERSTAGE_VERTEX;
-    info.num_samplers=info.num_uniform_buffers=fragment;
-    info.num_storage_buffers=fragment?2:0;
-    auto bytes=[&](auto& data){info.code=data;info.code_size=sizeof(data)-1;};
+    info.num_samplers = fragment;
+    info.num_storage_buffers = fragment ? 2 : 0;
+    info.num_uniform_buffers = fragment;
 #ifdef __APPLE__
-    info.format=SDL_GPU_SHADERFORMAT_MSL;
-    bytes(overlay_hlsl);
+    return detail::createShader(device, fragment, info, overlay_hlsl);
 #else
-    if(SDL_GetGPUShaderFormats(device)&SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format=SDL_GPU_SHADERFORMAT_DXIL;
-        if(fragment) bytes(overlay_fs_dxil); else bytes(overlay_vs_dxil);
-    } else {
-        info.format=SDL_GPU_SHADERFORMAT_SPIRV;
-        if(fragment) bytes(overlay_fs_spv); else bytes(overlay_vs_spv);
-    }
+    return detail::createShader(device, fragment, info, overlay_vs_dxil, overlay_fs_dxil,
+                                overlay_vs_spv, overlay_fs_spv);
 #endif
-    return SDL_CreateGPUShader(device,&info);
 }
 struct Storage {
     SDL_GPUDevice* device;
@@ -46,7 +46,7 @@ struct Storage {
         info.size=bytes;
         auto* next=SDL_CreateGPUBuffer(device,&info);
         if (!next) return false;
-        SDL_GPUTransferBufferCreateInfo ti{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes};
+        SDL_GPUTransferBufferCreateInfo ti{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0};
         auto* staging=SDL_CreateGPUTransferBuffer(device,&ti);
         if (!staging) { SDL_ReleaseGPUBuffer(device,next); return false; }
         if (gpu) SDL_ReleaseGPUBuffer(device,gpu);
@@ -129,22 +129,8 @@ bool OverlayPass::initialize() {
     SDL_GPUSamplerCreateInfo si{};
     if (!state_->sampler) state_->sampler=SDL_CreateGPUSampler(device,&si);
     if (!state_->sampler) return false;
-    auto& compose=state_->compose;
-    auto* vs=shader(device,false);
-    if(!vs) return false;
-    auto* fs=shader(device,true);
-    if(fs) {
-        SDL_GPUColorTargetDescription color{};
-        color.format=format;
-        SDL_GPUGraphicsPipelineCreateInfo pipeline{};
-        pipeline.vertex_shader=vs; pipeline.fragment_shader=fs;
-        pipeline.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pipeline.target_info.color_target_descriptions=&color; pipeline.target_info.num_color_targets=1;
-        compose=SDL_CreateGPUGraphicsPipeline(device,&pipeline);
-        SDL_ReleaseGPUShader(device,fs);
-    }
-    SDL_ReleaseGPUShader(device,vs);
-    return compose!=nullptr;
+    state_->compose = detail::createFullscreenPipeline(device, format, shader);
+    return state_->compose != nullptr;
 }
 
 SDL_GPUTexture* OverlayPass::compose(SDL_GPUTexture* source,const OverlayLayout& layout,const OverlayLayers& layers) {

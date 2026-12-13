@@ -2,6 +2,12 @@
 #include "indexed_scene.h"
 #include <vortex/render/first_person/walls/wall_catalog.h>
 
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 // Both views borrow the same published field for the whole instant. The
 // RGB camera looks north toward y=1.75. Its wall and actors never change.
 struct FieldScene {

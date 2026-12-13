@@ -1,9 +1,13 @@
 #pragma once
 #include "indexed_runs.h"
+
+#include <algorithm>
 #include <array>
-#include <limits>
-#include <vector>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex {
 // Retained keyed patches in registration order. set redraws the owned source

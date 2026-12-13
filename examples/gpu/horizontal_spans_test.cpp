@@ -1,8 +1,12 @@
-#include "vortex/gpu/render_pass.h"
-#include "vortex/gpu/materials.h"
 #include "span_test.h"
+
+#include "vortex/gpu/materials.h"
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <climits>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace vortex::gpu;
@@ -34,7 +38,9 @@ bool compare(SDL_GPUDevice* device, SDL_GPUTexture* target, SDL_GPUTransferBuffe
         std::vector<Uint32> expected(width*height);
         for (const auto& s:spans) {
             if (s.row<0 || s.row>=height) continue;
-            for (int x=std::max(0,s.begin); x<std::min(width,s.end); ++x) {
+            const auto begin = std::max<Sint32>(0, s.begin);
+            const auto end = std::min<Sint32>(width, s.end);
+            for (auto x = begin; x < end; ++x) {
                 auto sample=[&](PlaneTile tile, HorizontalUV coords) {
                     const auto dx=Sint64(x)-s.origin;
                     int u=coordinate(coords.u,coords.du,dx,tile.width);
@@ -47,17 +53,10 @@ bool compare(SDL_GPUDevice* device, SDL_GPUTexture* target, SDL_GPUTransferBuffe
             }
         }
         if (!planes.prepareHorizontalSpans(width,height,spans.data(),spans.size(),materials)) return false;
-        auto* cmd=SDL_AcquireGPUCommandBuffer(device);
-        if (!cmd) return false;
-        if (!planes.upload(cmd)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        SDL_GPUColorTargetInfo color{};
-        color.texture=target;
-        color.load_op=SDL_GPU_LOADOP_CLEAR;
-        color.store_op=SDL_GPU_STOREOP_STORE;
-        if(!vortex::gpu::recordRenderPass(cmd,color,nullptr,[&](SDL_GPURenderPass* pass) {
-            planes.drawHorizontalSpans(cmd,pass,materials.binding());
-        })) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        if (!span_test::check(device,cmd,target,download,expected,frame)) return false;
+        if (!span_test::check(device, target, download, expected, frame, planes,
+                              [&](SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) {
+                                  planes.drawHorizontalSpans(cmd, pass, materials.binding());
+                              })) return false;
     }
     return true;
 }

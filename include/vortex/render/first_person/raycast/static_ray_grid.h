@@ -3,6 +3,8 @@
 #include "vortex/render/first_person/raycast/raycast_geometry.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace vortex {
 namespace detail { struct GridQuery; }
@@ -53,9 +55,6 @@ private:
     static unsigned firstBit(std::uint64_t bits);
 
     static int cell(double position, double origin);
-
-    static bool clipAxis(double start, double speed, double low, double high,
-                         double& entry, double& exit);
 
     RayHit castWithScratch(const PreparedRayScene& scene, Point camera, Point direction,
                           double backtrack, unsigned* visitedCells, std::size_t* testedWalls,

@@ -2,6 +2,8 @@
 
 #include "vortex/core/math/heading.h"
 #include "vortex/render/first_person/sprites/indexed_billboards.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>

@@ -1,8 +1,15 @@
 #pragma once
 #include "scene_renderer.h"
 #include "vortex/core/math/constants.h"
+
+#include <cmath>
+#include <cstdint>
 #include <memory>
+#include <new>
+#include <optional>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex::first_person {
 

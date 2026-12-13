@@ -1,8 +1,12 @@
 #pragma once
 
 #include "indexed_blit.h"
+
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -216,6 +220,9 @@ public:
             throw std::invalid_argument("Invalid text layout");
         const auto limit=box.glyphHeight ? box.glyphHeight : box.lineHeight;
         const bool words=box.wrap==TextWrap::words;
+        const auto scaled = [scale = box.columnScale](std::int64_t length) {
+            return scale == 1.f ? length : std::int64_t(float(length) * scale);
+        };
         const auto place=[&](bool draw,std::size_t visible,std::size_t& total) {
             int x=box.left,y=box.top;
             std::int64_t advance=0;
@@ -224,21 +231,15 @@ public:
                 y=detail::textCoordinate(std::int64_t(y)+box.lineHeight);
             };
             const auto fits=[&]{ return std::int64_t(y)+limit<=box.bottom; };
-            std::size_t end=0,tokens=0;
+            std::size_t wordEnd = 0, tokens = 0;
             total=0;
             for (std::size_t i=0;i<text_.size() && tokens<box.prefix;++tokens) {
                 if (!fits()) return TextResult{x,y,false};
-                if (words && i>=end) {
-                    end=i;
-                    std::int64_t width=0;
-                    while (end<text_.size()) {
-                        const auto token=read(end);
-                        if (token.kind!=GlyphKind::glyph) break;
-                        width+=token.advance;
-                        if (width>std::int64_t(box.right)-box.left) return TextResult{x,y,false};
-                        end+=token.bytes;
-                    }
-                    if (width && x>box.left && x+width>box.right) nextLine();
+                if (words && i >= wordEnd) {
+                    wordEnd = i;
+                    const auto width = measureWord(wordEnd, std::int64_t(box.right) - box.left);
+                    if (!width) return TextResult{x, y, false};
+                    if (*width && x > box.left && x + *width > box.right) nextLine();
                     if (!fits()) return TextResult{x,y,false};
                 }
                 const auto glyph=read(i);
@@ -253,9 +254,6 @@ public:
                     ++total;
                 }
                 advance+=glyph.advance;
-                const auto scaled=[&](std::int64_t length) {
-                    return box.columnScale==1.f ? length : std::int64_t(float(length)*box.columnScale);
-                };
                 x=detail::textCoordinate(box.roundEach ? std::int64_t(x)+scaled(glyph.advance)
                                                        : std::int64_t(box.left)+scaled(advance));
                 if (box.wrap==TextWrap::afterGlyph && x>box.right) nextLine();
@@ -272,6 +270,20 @@ public:
         return place(true,visible,total);
     }
 private:
+    // Measure the whole word even when only a prefix is visible. Stop at
+    // the first glyph that proves it cannot fit on an empty line.
+    std::optional<std::int64_t> measureWord(std::size_t& end, std::int64_t available) const {
+        std::int64_t width = 0;
+        while (end < text_.size()) {
+            const auto token = read(end);
+            if (token.kind != GlyphKind::glyph) break;
+            width += token.advance;
+            if (width > available) return std::nullopt;
+            end += token.bytes;
+        }
+        return width;
+    }
+
     auto read(std::size_t i) const {
         auto glyph=decode_(text_,i);
         if (!glyph.bytes || glyph.bytes>text_.size()-i || glyph.advance<0)

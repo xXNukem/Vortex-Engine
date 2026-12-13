@@ -1,7 +1,10 @@
 #include "vortex/platform/sdl_presentation.h"
 #include <SDL3/SDL.h>
+
 #include <cstdio>
+#include <exception>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace vortex::presentation;
@@ -107,6 +110,26 @@ void exercise(SDL_Window*& window,SDL_Renderer*& renderer) {
     auto refuse=[](SDL_Window*,SDL_Renderer**)->SDL_Window* {return nullptr;};
     CHECK(replaceRenderer(window,renderer,state,discard,create,rebind,refuse)==RendererChange::rejected);
     CHECK(order==0 && window==before && renderer==live && target && state.valid());
+
+    struct ReleaseFailed {};
+    SDL_WindowID attempted = 0;
+    const auto interrupt = [&] {
+        int count = 0;
+        auto** windows = SDL_GetWindows(&count);
+        CHECK(windows);
+        for (int i = 0; i < count; ++i)
+            if (windows[i] != before) attempted = SDL_GetWindowID(windows[i]);
+        SDL_free(windows);
+        throw ReleaseFailed{};
+    };
+    try {
+        replaceRenderer(window, renderer, state, interrupt, create, rebind, makeReplacement);
+        CHECK(false);
+    } catch (const ReleaseFailed&) {
+        CHECK(attempted && !SDL_GetWindowFromID(attempted));
+        CHECK(window == before && renderer == live && target && state.valid());
+    }
+
     CHECK(replaceRenderer(window,renderer,state,discard,create,rebind)==RendererChange::ready);
     CHECK(order==2 && window==before && state.valid() && target.prepare(renderer,24,16));
     CHECK(replaceRenderer(window,renderer,state,discard,create,rebind,makeReplacement)==RendererChange::ready);

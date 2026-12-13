@@ -1,14 +1,16 @@
 #pragma once
 #include <vortex/core/geometry/incremental_line.h>
 #include <vortex/core/geometry/point.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
-#include <stdexcept>
 #include <vector>
 
 // Synchronous operations. Supply exclusive access to mutable state during a call.
@@ -122,9 +124,18 @@ void advanceFlights(std::vector<Record>& shots,unsigned steps,int stride,Guide g
                 const auto x=std::int64_t(shot.x)+(vertical ? 0 : delta);
                 const auto y=std::int64_t(shot.y)+(vertical ? delta : 0);
                 switch (contact(shot,x,y)) {
-                case FlightContact::pass: shot.x=x; shot.y=y; return true;
-                case FlightContact::stop: shot.impact=true; break;
-                case FlightContact::expire: shot.life=0; break;
+                case FlightContact::pass:
+                    // The contact policy sees the signed proposal. Only an accepted
+                    // step wraps into the unsigned world coordinates of DirectedFlight.
+                    shot.x = static_cast<decltype(shot.x)>(x);
+                    shot.y = static_cast<decltype(shot.y)>(y);
+                    return true;
+                case FlightContact::stop:
+                    shot.impact = true;
+                    break;
+                case FlightContact::expire:
+                    shot.life = 0;
+                    break;
                 }
                 return false;
             });

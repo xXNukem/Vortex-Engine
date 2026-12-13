@@ -1,35 +1,32 @@
-#include <vortex/gpu/copy_pass.h>
-#include "vortex/gpu/render_pass.h"
-#include "vortex/gpu/postprocess.h"
+#include <vortex/gpu/postprocess.h>
+
+#include "../render/first_person/postprocess/fisheye_pass.h"
 #include "postprocess_shaders.h"
+#include "shader_setup.h"
+#include "submit_commands.h"
+
+#include <vortex/gpu/copy_pass.h>
+#include <vortex/gpu/render_pass.h>
+
 #include <algorithm>
 #include <cmath>
-
-
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
 SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint = fragment ? "fs" : "vs";
-    info.stage = fragment ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
     info.num_samplers = fragment;
     info.num_storage_buffers = fragment;
     info.num_uniform_buffers = fragment;
-    auto bytes = [&](const auto& data) { info.code = data; info.code_size = sizeof(data)-1; };
 #ifdef __APPLE__
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    bytes(postprocess_hlsl);
+    return detail::createShader(device, fragment, info, postprocess_hlsl);
 #else
-    if (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format = SDL_GPU_SHADERFORMAT_DXIL;
-        if (fragment) bytes(postprocess_fs_dxil); else bytes(postprocess_vs_dxil);
-    } else {
-        info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-        if (fragment) bytes(postprocess_fs_spv); else bytes(postprocess_vs_spv);
-    }
+    return detail::createShader(device, fragment, info, postprocess_vs_dxil, postprocess_fs_dxil,
+                                postprocess_vs_spv, postprocess_fs_spv);
 #endif
-    return SDL_CreateGPUShader(device, &info);
 }
 }
 
@@ -53,14 +50,17 @@ bool Postprocess::cacheBoundaries(int width,int height,FisheyeEffect::Settings s
         const double dy=y-cy;
         for(int x=0;x<width;++x) {
             const double dx=x-cx;
-            const double radius=(dx*dx*aspect*aspect+dy*dy)/extent;
-            const double scale=1.0-strength*(1.0-std::min(radius,1.0));
+            const double scale = vortex::detail::FisheyePass::radialScale(dx, dy, aspect, strength, extent);
             const double sx=cx+dx*scale,sy=cy+dy*scale;
             if (std::abs(sx-std::floor(sx)-0.5)>tolerance &&
                 std::abs(sy-std::floor(sy)-0.5)>tolerance) continue;
-            entries.push_back({Uint32(y*width+x),Uint32(std::lround(sy)*width+std::lround(sx))});
+            const auto pixel = Uint32(y) * Uint32(width) + Uint32(x);
+            const auto source = Uint32(std::lround(sy)) * Uint32(width) + Uint32(std::lround(sx));
+            entries.push_back({pixel, source});
         }
     }
+    if (entries.size() > UINT32_MAX / sizeof(Entry))
+        return SDL_SetError("Fisheye boundary buffer too large");
     const Uint32 count=Uint32(entries.size());
     if (!count && boundaries_) { frame_.count=0; return true; }
     SDL_GPUBufferCreateInfo info{};
@@ -69,22 +69,20 @@ bool Postprocess::cacheBoundaries(int width,int height,FisheyeEffect::Settings s
     auto* buffer=SDL_CreateGPUBuffer(device_,&info);
     if (!buffer) return false;
     if (count) {
-        SDL_GPUTransferBufferCreateInfo upload{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,info.size};
+        SDL_GPUTransferBufferCreateInfo upload{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, info.size, 0};
         auto* transfer=SDL_CreateGPUTransferBuffer(device_,&upload);
         auto* data=transfer ? SDL_MapGPUTransferBuffer(device_,transfer,false) : nullptr;
         bool ok=false;
         if (data) {
             SDL_memcpy(data,entries.data(),info.size);
             SDL_UnmapGPUTransferBuffer(device_,transfer);
-            if (auto* cmd=SDL_AcquireGPUCommandBuffer(device_)) {
-                SDL_GPUTransferBufferLocation src{transfer,0};
-                SDL_GPUBufferRegion dst{buffer,0,info.size};
-                ok=vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
-                    SDL_UploadToGPUBuffer(copy,&src,&dst,false);
+            ok = detail::submitCommands(device_, [&](SDL_GPUCommandBuffer* commands) {
+                SDL_GPUTransferBufferLocation source{transfer, 0};
+                SDL_GPUBufferRegion destination{buffer, 0, info.size};
+                return recordCopyPass(commands, [&](SDL_GPUCopyPass* copy) {
+                    SDL_UploadToGPUBuffer(copy, &source, &destination, false);
                 });
-                if (ok) ok=SDL_SubmitGPUCommandBuffer(cmd);
-                else SDL_CancelGPUCommandBuffer(cmd);
-            }
+            });
         }
         if (transfer) SDL_ReleaseGPUTransferBuffer(device_,transfer);
         if (!ok) { SDL_ReleaseGPUBuffer(device_,buffer); return false; }
@@ -96,31 +94,20 @@ bool Postprocess::cacheBoundaries(int width,int height,FisheyeEffect::Settings s
 }
 
 bool Postprocess::prepare(SDL_GPUTextureFormat format,int width,int height,FisheyeEffect::Settings settings) {
+    if (width < 2 || height < 2)
+        return SDL_SetError("Invalid fisheye geometry or strength");
     const double cx=(width-1)*0.5, cy=(height-1)*0.5;
     const double a=settings.pixelAspect, strength=settings.strength;
     const double extent=cx*cx*a*a+cy*cy;
-    if (width<2 || height<2 || !(a>0 && strength>=0 && strength<=1 && std::isfinite(extent)))
+    if (!(a>0 && strength>=0 && strength<=1 && std::isfinite(extent)))
         return SDL_SetError("Invalid fisheye geometry or strength");
+    // Both sides of the boundary lookup use 32-bit linear pixel indices.
+    if (strength != 0 && Uint64(width) * Uint64(height) > UINT32_MAX)
+        return SDL_SetError("Fisheye surface too large");
     active_=strength!=0;
     if (!active_) return true;
     if (!pipeline_ || format!=format_) {
-        auto* vs=shader(device_,false);
-        if (!vs) return false;
-        auto* fs=shader(device_,true);
-        SDL_GPUGraphicsPipeline* next=nullptr;
-        if (fs) {
-            SDL_GPUColorTargetDescription color{};
-            color.format=format;
-            SDL_GPUGraphicsPipelineCreateInfo info{};
-            info.vertex_shader=vs;
-            info.fragment_shader=fs;
-            info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-            info.target_info.color_target_descriptions=&color;
-            info.target_info.num_color_targets=1;
-            next=SDL_CreateGPUGraphicsPipeline(device_,&info);
-            SDL_ReleaseGPUShader(device_,fs);
-        }
-        SDL_ReleaseGPUShader(device_,vs);
+        auto* next = detail::createFullscreenPipeline(device_, format, shader);
         if (!next) return false;
         if (pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_,pipeline_);
         pipeline_=next;

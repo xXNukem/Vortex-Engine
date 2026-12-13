@@ -1,19 +1,26 @@
+#include "test_check.h"
+
 #include <vortex/render/first_person/indexed_grid.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <bitset>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::first_person;
-void require(bool ok,const char* message) {
-    if (!ok) throw std::runtime_error(message);
-}
-template<class Failure=std::invalid_argument,class Call>
-void rejects(Call call) {
-    try { call(); }
-    catch (const Failure&) { return; }
-    throw std::runtime_error("invalid input accepted");
-}
+using vortex_test::check;
+using vortex_test::reject;
+
 constexpr int unit=65536;
 
 void projection() {
@@ -26,23 +33,23 @@ void projection() {
             const auto& below=halves[1];
             const int horizon=48*scale;
             const int end=std::min(horizon,size+scale);
-            require(above.begin==horizon-end && above.end==horizon &&
+            check(above.begin==horizon-end && above.end==horizon &&
                     below.begin==horizon && below.end==horizon+end,"centred primary extent");
             for (int i=0;i<end;++i) {
                 const auto top=spanNumerator(above,horizon-1-i)/above.divisor+above.offset;
                 const auto bottom=spanNumerator(below,horizon+i)/below.divisor+below.offset;
-                require(top>=0 && top<16 && bottom>=16 && bottom<32 && top+bottom==31,
+                check(top>=0 && top<16 && bottom>=16 && bottom<32 && top+bottom==31,
                         "upper and lower sampling disagree");
             }
         }
-        require(!p.band(1,0) && !p.band(49*scale,0),"band limits");
+        check(!p.band(1,0) && !p.band(49*scale,0),"band limits");
     }
     p.scale=1;
-    require(p.column(gridMinX,0)==31 && p.column(gridMaxY,65535)==0 &&
+    check(p.column(gridMinX,0)==31 && p.column(gridMaxY,65535)==0 &&
             p.column(gridMaxX,65535)==31 && p.column(gridMinY,0)==0,"u orientation");
     auto map=GridWallPolicy{};
     map.transition=[](const void*,int x,int y,int tx,int ty) {
-        require(x==4 && y==5 && tx==3 && ty==4,"wrong predecessor");
+        check(x==4 && y==5 && tx==3 && ty==4,"wrong predecessor");
         return GridBandTransition{false,true};
     };
     int boundary=123;
@@ -50,29 +57,29 @@ void projection() {
     for (bool preserve:{false,true}) {
         p.preserveNegativeCorner=preserve;
         const auto h=gridBandCrossing(p,map,corner,{10*unit,2048},boundary);
-        require(h && h->column==(preserve ? 1 : 30) && h->face==gridMaxY &&
+        check(h && h->column==(preserve ? 1 : 30) && h->face==gridMaxY &&
                 h->depth==10*unit && h->boundary==123,"diagonal band");
         GridWallMaterials materials;
         materials.bandMaterial=[](const void*,const GridBandHit&){return 11u;};
         const auto b=projectGridBand(p,materials,*h,{});
-        require(b && b->slot==2 && b->span.offset==3*256+unsigned(h->column)*8,"atlas offset");
+        check(b && b->slot==2 && b->span.offset==3*256+unsigned(h->column)*8,"atlas offset");
         GridWallHit tied{};
         tied.depth=h->depth;
         tied.scale=1;
-        require(!projectGridBand(p,materials,*h,tied),"primary scale has priority");
+        check(!projectGridBand(p,materials,*h,tied),"primary scale has priority");
     }
     map.transition=[](const void*,int,int,int,int){return GridBandTransition{true,false};};
-    require(!gridBandCrossing(p,map,corner,{900,0},boundary) && boundary==900,"covered boundary");
+    check(!gridBandCrossing(p,map,corner,{900,0},boundary) && boundary==900,"covered boundary");
     auto broken=p;
     broken.width=std::numeric_limits<int>::max();
-    rejects([&]{gridBandCrossing(broken,map,corner,{10,0},boundary);});
+    reject([&]{gridBandCrossing(broken,map,corner,{10,0},boundary);});
     broken=p;
     broken.texels=std::numeric_limits<int>::min();
-    rejects([&]{broken.column(gridMinX,0);});
+    reject([&]{broken.column(gridMinX,0);});
     p.bandRows=7;
-    rejects([&]{p.validate();});
+    reject([&]{p.validate();});
     p.bandRows=0;
-    rejects<std::overflow_error>([&]{p.primary(std::numeric_limits<int>::max());});
+    reject<std::overflow_error>([&]{p.primary(std::numeric_limits<int>::max());});
 }
 
 struct Image {
@@ -93,23 +100,23 @@ void maskedColumns() {
         if (key>=0 && key<count) indices[key]=0;
         IndexedColumns batch;
         const auto build=[&](unsigned offset) {
-            batch.prepare(2,8,[](int){return 0;},[](int,int)->std::optional<IndexedColumnSurface>{return {};},
+            batch.prepare(2,8,[](int){return 0;},[](int,std::size_t)->std::optional<IndexedColumnSurface>{return {};},
                 [&](int) {
                     return IndexedColumnSurface{ColumnSamples::from(1,indices.data(),0,count,{}),
                         {-8,3,0,0,1,1,offset},VerticalSpan{3,15,3,4,-1,2,offset},true};
                 },std::vector<std::vector<VerticalSpan>>{});
         };
-        rejects<std::out_of_range>([&]{build(UINT32_MAX);});
-        rejects<std::out_of_range>([&]{build(unsigned(count-2));});
+        reject<std::out_of_range>([&]{build(UINT32_MAX);});
+        reject<std::out_of_range>([&]{build(unsigned(count-2));});
         build(0);
         std::array<std::array<int,8>,2> visible{};
         batch.visit([&](int x,const ColumnSamples* samples,const VerticalSpan& s) {
-            require(samples && s.begin>=0 && s.end<=8,"keyed span escaped viewport");
+            check(samples && s.begin>=0 && s.end<=8,"keyed span escaped viewport");
             for (int y=s.begin;y<s.end;++y) ++visible[x][y];
         });
         constexpr int sequence[]{0,1,2,2,1,1,0,0};
         for (auto& column:visible) for (int y=0;y<8;++y)
-            require(column[y]==(sequence[y]!=key),"keyed run phase or overlap");
+            check(column[y]==(sequence[y]!=key),"keyed run phase or overlap");
     }
 }
 void scene(unsigned threads) {
@@ -139,25 +146,25 @@ void scene(unsigned threads) {
     bool published=false;
     frame.prepare(workers,view,rays,materials,[&](const sprites::GridObjectView& objects) {
         const auto& contacts=objects.hits;
-        require(contacts.size()==6 && objects.camera.dx==unit && !objects.camera.dy,"object policy order");
+        check(contacts.size()==6 && objects.camera.dx==unit && !objects.camera.dy,"object policy order");
         std::bitset<24> seen;
         rays.publish(seen);
-        require(seen.count()==3 && seen[7] && seen[8] && seen[9],"inset visibility");
+        check(seen.count()==3 && seen[7] && seen[8] && seen[9],"inset visibility");
         std::vector<std::uint32_t> depths;
         primaryDepths(contacts,depths);
-        require(depths==std::vector<std::uint32_t>(6,114688),"inset depth");
+        check(depths==std::vector<std::uint32_t>(6,114688),"inset depth");
         published=true;
         std::vector<std::vector<VerticalSpan>> sprites(6);
         sprites[2].push_back({2,5,0,0,0,1,8});
         return sprites;
     });
-    require(published && hits[2].face==gridMinX && hits[2].column==1,"inset publication");
+    check(published && hits[2].face==gridMinX && hits[2].column==1,"inset publication");
     std::vector<std::uint32_t> pixels;
     for (int i=0;i<3;++i) {
-        require(frame.render(workers,view,pixels),"compose");
+        check(frame.render(workers,view,pixels),"compose");
         for (int y=0;y<8;++y) for (int x=0;x<6;++x) {
             const int index=y<2 || y>=6 ? 7 : x==2 && y<5 ? 8 : 5;
-            require(pixels.at(y*6+x)==palette[index],"plane/wall/object order");
+            check(pixels.at(y*6+x)==palette[index],"plane/wall/object order");
         }
     }
     for (unsigned index:{255u,256u,257u,287u,288u,1u}) {
@@ -168,26 +175,26 @@ void scene(unsigned threads) {
                 return sprites;
             });
         };
-        if (index>255) rejects<std::out_of_range>(draw);
+        if (index>255) reject<std::out_of_range>(draw);
         else {
             draw();
-            require(frame.render(workers,view,pixels) && pixels[16]==palette[index],"palette edge or retry");
+            check(frame.render(workers,view,pixels) && pixels[16]==palette[index],"palette edge or retry");
         }
     }
     std::bitset<23> tooSmall;
-    rejects([&]{rays.publish(tooSmall);});
+    reject([&]{rays.publish(tooSmall);});
     image.missing=true;
-    rejects([&]{frame.prepare(workers,view,rays,materials);});
-    rejects([&]{frame.render(workers,view,pixels);});
+    reject([&]{frame.prepare(workers,view,rays,materials);});
+    reject([&]{frame.render(workers,view,pixels);});
     image.missing=false;
     --rays.visibleCount;
-    rejects([&]{frame.prepare(workers,view,rays,materials);});
+    reject([&]{frame.prepare(workers,view,rays,materials);});
     ++rays.visibleCount;
     rays.map.cell=[](const void*,int,int) { return GridWallCell{}; };
     frame.prepare(workers,view,rays,materials);
     std::vector<std::uint32_t> depths;
     primaryDepths(hits,depths);
-    require(depths==std::vector<std::uint32_t>(6,UINT32_MAX) &&
+    check(depths==std::vector<std::uint32_t>(6,UINT32_MAX) &&
             frame.render(workers,view,pixels) && pixels==std::vector<std::uint32_t>(48,palette[7]),
             "stale hit or sprite on retry");
     rays.map.cell=[](const void*,int x,int) {
@@ -196,12 +203,12 @@ void scene(unsigned threads) {
     frame.prepare(workers,view,rays,materials);
     std::bitset<24> seen;
     rays.publish(seen,false);
-    require(seen.count()==1 && seen[7],"solids included in free space");
+    check(seen.count()==1 && seen[7],"solids included in free space");
     rays.publish(seen);
-    require(seen.count()==2 && seen[7] && seen[8],"solid missing from map");
+    check(seen.count()==2 && seen[7] && seen[8],"solid missing from map");
     rays.map.cell=[](const void*,int,int)->GridWallCell { throw std::runtime_error("missing cell"); };
-    rejects<std::runtime_error>([&]{frame.prepare(workers,view,rays,materials);});
-    rejects([&]{frame.render(workers,view,pixels);});
+    reject<std::runtime_error>([&]{frame.prepare(workers,view,rays,materials);});
+    reject([&]{frame.render(workers,view,pixels);});
 }
 }
 

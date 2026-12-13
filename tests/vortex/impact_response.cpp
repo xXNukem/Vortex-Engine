@@ -1,21 +1,14 @@
 #include "vortex/effects/impact_response.h"
+#include "static_wall.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 using namespace vortex::effects;
 
-namespace {
-std::optional<Impact> wall(void*,Vec3 a,Vec3 b)
-{
-    if (a.x<30 && b.x>=30) {
-        const double t=(30-a.x)/(b.x-a.x);
-        return Impact{{30,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t},{-1,0,0},4,Surface::Wall};
-    }
-    return {};
-}
-}
 int main()
 {
     ImpactPreset preset;
@@ -36,7 +29,8 @@ int main()
     const auto rHigh=emitImpact(high,event,preset);
     assert(rHigh.severity>rLow.severity);
     assert(rHigh.emitted>=rLow.emitted && rHigh.emitted<=preset.hardCap);
-    assert(emitImpact(repeat,event,preset).emitted==rHigh.emitted);
+    const auto repeated = emitImpact(repeat, event, preset);
+    assert(repeated.emitted == rHigh.emitted);
     assert(repeat.particles().size()==high.particles().size());
     bool differentShades=false;
     const auto first=high.particles().front().material;
@@ -50,15 +44,25 @@ int main()
     assert(differentShades);
     // Drag damps motion only after integrating a fixed simulation step.
     const auto vx=high.particles().front().velocity.x;
-    high.update(.03,{wall,nullptr});
+    high.update(.03,{effect_test::staticWall<30, 4>, nullptr});
     if(!high.particles().empty()) assert(std::abs(high.particles().front().velocity.x)<=
         std::max(std::abs(vx)*2.5,1000.0));
-    for(int i=0;i<40;++i) high.update(.03,{wall,nullptr});
+    for(int i=0;i<40;++i) high.update(.03,{effect_test::staticWall<30, 4>, nullptr});
     assert(high.particles().empty());
     assert(!high.decals().empty());
     for(const auto& d:high.decals()) assert(d.material>=2 && d.material<6);
 
+    // On LLP64 the unsigned limit exceeds LONG_MAX. The pool remains bounded.
+    System limited({2, 0});
+    auto wide = preset;
+    wide.minParticles = wide.maxParticles = wide.hardCap = std::numeric_limits<unsigned>::max();
+    event.intensity = 3;
+    const auto saturated = emitImpact(limited, event, wide);
+    assert(saturated.requested == wide.hardCap && saturated.emitted == 2);
+
     System none;
+    event.intensity = 1;
     event.damage=std::numeric_limits<double>::quiet_NaN();
-    assert(emitImpact(none,event,preset).emitted==0 && none.particles().empty());
+    const auto rejected = emitImpact(none, event, preset);
+    assert(rejected.emitted == 0 && none.particles().empty());
 }

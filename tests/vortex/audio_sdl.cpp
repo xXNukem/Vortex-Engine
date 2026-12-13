@@ -1,14 +1,19 @@
+#include "test_check.h"
+
 #include "vortex/audio/sdl_player.h"
 
 #include <SDL3/SDL.h>
+
+#include <array>
+#include <exception>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
-void check(bool condition, const char* message)
-{
-    if (!condition) throw std::runtime_error(message);
-}
+using vortex_test::check;
 }
 
 int main()

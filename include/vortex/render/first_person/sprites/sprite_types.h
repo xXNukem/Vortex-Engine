@@ -2,9 +2,13 @@
 
 #include "vortex/core/graphics/texture.h"
 
-#include <cstddef>
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::sprites {
 struct Image {
@@ -12,6 +16,17 @@ struct Image {
     int anchorX = 0, anchorY = 0;
     std::vector<std::uint8_t> indices; // Index 0 alone is transparent, regardless of RGB.
 };
+
+inline bool validMaskedImage(const Image& image) {
+    return validTexture(image.texture) && image.indices.size() == image.texture.pixels.size();
+}
+
+namespace projection_detail {
+// An anchor may lie outside its image. Widen before reflecting either axis.
+inline double displayedAnchor(int extent, int anchor, bool flipped) {
+    return flipped ? double(extent) - anchor : anchor;
+}
+}
 
 // Borrow a complete index plane. Anchor coordinates refer to the
 // final image. Zero output dimensions select the corresponding source size.

@@ -1,8 +1,11 @@
 #pragma once
 
 #include <vortex/core/graphics/color.h>
+
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 
 namespace vortex::palette {
 

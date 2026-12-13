@@ -1,8 +1,13 @@
 #include "vortex/render/first_person/walls/wall_raster.h"
 
+#include "vortex/core/graphics/color.h"
+
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace vortex {
 ProjectedColumn projectWall(int height, double focal, double eyeHeight,
@@ -30,9 +35,8 @@ double distanceShade(double depth, WallAttenuation attenuation)
 
 std::uint32_t rgbaPixel(Rgb color, double shade)
 {
-    return (std::uint32_t(color.r * shade) << 24) |
-           (std::uint32_t(color.g * shade) << 16) |
-           (std::uint32_t(color.b * shade) << 8) | 255;
+    return packOpaqueRgb(std::uint32_t(color.r * shade), std::uint32_t(color.g * shade),
+                         std::uint32_t(color.b * shade));
 }
 
 std::pair<int, int> rasterizeWallColumn(
@@ -61,15 +65,13 @@ std::pair<int, int> rasterizeWallColumn(
     const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
     const double shade=distanceShade(projected.depth,attenuation);
     const int scale=wallLightScale(shade,lightGain);
-    const auto pixel=[&](Rgb color) {
+    const auto pixel = [&](Rgb color) -> std::uint32_t {
         if (scale<0) return rgbaPixel(color,shade*lightGain);
         const auto channel=[&](unsigned c){ return c*unsigned(scale)/wallLightUnit; };
-        return (channel(color.r)<<24) | (channel(color.g)<<16) | (channel(color.b)<<8) | 255u;
+        return packOpaqueRgb(channel(color.r), channel(color.g), channel(color.b));
     };
-    const int begin = int(std::ceil(std::clamp(projected.unclippedTop, 0.0,
-                                              double(height)) - 0.5));
-    const int end = int(std::ceil(std::clamp(projected.unclippedBottom, 0.0,
-                                            double(height)) - 0.5));
+    const int begin = int(wall_detail::coverageEdge(projected.unclippedTop, height));
+    const int end = int(wall_detail::coverageEdge(projected.unclippedBottom, height));
     const auto flatPixel = pixel(baseColor);
     // VORTEX_WALL_RASTER_FASTPATH_V1: a column reuses the same 74 source texels
     // many times at high resolution. Shade each texel once, not each output pixel.

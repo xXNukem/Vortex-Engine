@@ -1,8 +1,11 @@
 #pragma once
 #include "vortex/core/geometry/slide.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 // Synchronous operations. Supply exclusive access to mutable state during a call.
 // Independent examples and edge cases: tests/vortex/simulation_mechanisms.cpp.

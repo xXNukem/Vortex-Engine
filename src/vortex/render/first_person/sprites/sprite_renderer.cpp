@@ -1,12 +1,16 @@
-#include "vortex/render/first_person/sprites/sprite_sampling.h"
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
 
 #include "../../worker_pool.h"
 #include "sprite_pass.h"
+#include "sprite_projection.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
 
 #ifdef VORTEX_RENDER_PROFILE
 #include "render_profile.h"
@@ -21,15 +25,8 @@
 
 namespace vortex::sprites {
 namespace {
-bool valid(const Image& image)
-{
-    const auto& texture = image.texture;
-    return validTexture(texture) && image.indices.size() == texture.pixels.size();
-}
-
-struct Bounds {
-    int x0, x1, y0, y1;
-};
+using projection_detail::Bounds;
+using projection_detail::sampleAxis;
 
 struct Occluder {
     int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
@@ -48,15 +45,6 @@ std::size_t rasterGrain(std::size_t rows, std::size_t work)
     return std::max(spriteRowsPerTask, 1 + (rows - 1) / tasks);
 }
 
-Bounds clip(const Rectangle& rect, const Projection& projection)
-{
-    VORTEX_MEASURE(SpriteClip);
-    return {coverageEdge(rect.left, projection.width),
-            coverageEdge(rect.left + rect.width, projection.width),
-            coverageEdge(rect.top, projection.height),
-            coverageEdge(rect.top + rect.height, projection.height)};
-}
-
 void buildRuns(std::vector<Run>& runs, const Instance& object, const Image& image,
                const Rectangle& rect, Bounds bounds, const double* limit)
 {
@@ -69,8 +57,7 @@ void buildRuns(std::vector<Run>& runs, const Instance& object, const Image& imag
             VORTEX_WORK(WallColumns, 1);
             continue;
         }
-        int u = sourceTexel(x, rect.left, rect.width, width);
-        if (object.flipX) u = width - 1 - u;
+        const int u = sampleAxis(x, rect.left, rect.width, width, object.flipX);
         if (runs.size() != first && runs.back().end == x && runs.back().u == u)
             runs.back().end = x + 1;
         else
@@ -96,6 +83,12 @@ bool hidden(const Image& image, const Rectangle& rect, Bounds bounds, Occluder& 
     return false;
 }
 
+// Borrow the texel. With a by-value Rgb, Apple Clang 21 scaled all three channels even at full brightness.
+std::uint32_t litTexel(const Rgb& texel, unsigned gain) {
+    const auto color = gain == 255 ? texel : scaleLight(texel, gain);
+    return VORTEX_PROBE(SpriteTexel, packOpaqueRgb(color.r, color.g, color.b));
+}
+
 template<bool noNaN, bool overlaySpriteAtEqualDepth = false>
 void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
             const Instance& object, const Image& image, const Rectangle& rect,
@@ -110,8 +103,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
         const auto row = std::size_t(y) * projection.width;
         auto* rowDepth = depth.data() + row;
         auto* rowPixels = pixels.data() + row;
-        int v = sourceTexel(y, rect.top, rect.height, texture.height);
-        if (flipY) v = texture.height - 1 - v;
+        const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY);
         const auto textureRow = std::size_t(v) * texture.width;
         for (std::size_t i = 0; i < runCount; ++i) {
             const auto& run = runs[i];
@@ -120,8 +112,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 VORTEX_WORK(TransparentPixels, run.end - run.begin);
                 continue;
             }
-            const auto c = gain==255 ? texture.pixels[source] : scaleLight(texture.pixels[source],gain);
-            const auto color = VORTEX_PROBE(SpriteTexel, packOpaqueRgb(c.r, c.g, c.b));
+            const auto color = litTexel(texture.pixels[source], gain);
             int x = run.begin;
             if constexpr (noNaN && !overlaySpriteAtEqualDepth) {
                 // Classify four pixels of the same opaque texel before writing.
@@ -145,14 +136,14 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                         VORTEX_WORK(Stores, blockWidth);
                         continue;
                     }
-                    for (int i = 0; i < blockWidth; ++i) {
-                        if ((mask & (1u << i)) == 0) {
+                    for (int lane = 0; lane < blockWidth; ++lane) {
+                        if ((mask & (1u << lane)) == 0) {
                             VORTEX_WORK(DepthRejects, 1);
                             continue;
                         }
                         VORTEX_WORK(Stores, 1);
-                        VORTEX_PROBE(SpriteWrite, (rowPixels[x + i] = color,
-                                                  rowDepth[x + i] = objectDepth));
+                        VORTEX_PROBE(SpriteWrite, (rowPixels[x + lane] = color,
+                                                  rowDepth[x + lane] = objectDepth));
                     }
                 }
             }
@@ -163,11 +154,8 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                     if constexpr (!overlaySpriteAtEqualDepth) {
                         continue;
                     } else {
-                        // Hit testing projects onto the target's billboard plane.
-                        // Allow for roundoff from computing that point along the shot ray.
-                        constexpr double coincidentDepthTolerance = 1e-8;
                         if (VORTEX_PROBE(SpriteGate,
-                            objectDepth - rowDepth[x] > coincidentDepthTolerance ||
+                            objectDepth - rowDepth[x] > projection_detail::coincidentDepthTolerance ||
                             !projection.columnDepthLimit ||
                             rowDepth[x] >= projection.columnDepthLimit[x])) continue;
                         VORTEX_WORK(Stores, 1);
@@ -195,63 +183,38 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
 {
     const auto gain=projection.lighting().sample(object.x,object.y);
     const auto& texture = image.texture;
-    // At an oblique wall, a camera-facing impact billboard straddles the
-    // wall's Z buffer. Estimate the struck wall surface from its inverse-depth
-    // slope at the impact point (inverse depth is linear in screen X).
-    // Only marked wall impacts use this; every other sprite is unchanged.
-    bool wallSurface=false;
-    int centerX=0;
-    double inverseCenter=0, inverseSlope=0;
-    if (rect.width>0 && rect.height>0) {
-        const double scale=rect.width / texture.width;
-        const int cx=int(std::floor(rect.left + image.anchorX*scale));
-        const int cy=int(std::floor(rect.top + image.anchorY*scale));
-        if (cx>0 && cx+1<projection.width && cy>=0 && cy<projection.height) {
-            const std::size_t center=std::size_t(cy)*projection.width+cx;
-            const double middle=depth[center], left=depth[center-1], right=depth[center+1];
-            if (std::isfinite(middle) && std::isfinite(left) && std::isfinite(right) &&
-                middle>0 && left>0 && right>0 &&
-                std::abs(middle-rect.depth)<=std::max(1.0,rect.depth*.02) &&
-                std::abs(left-middle)<=middle*.4 && std::abs(right-middle)<=middle*.4) {
-                wallSurface=true;
-                centerX=cx;
-                inverseCenter=1.0/middle;
-                inverseSlope=(1.0/right-1.0/left)*.5;
-            }
-        }
-    }
+    const auto plane = projection_detail::impactPlane(image, rect, projection, [&](int x, int y) {
+        return depth[std::size_t(y) * projection.width + x];
+    });
+    if (!plane) return false;
     const bool flipX = object.flipX;
     const bool flipY = object.flipY;
-    if (!wallSurface) return false;
     VORTEX_MEASURE(SpriteRaster);
     const auto rows = std::size_t(bounds.y1 - bounds.y0);
     const auto work = std::size_t(bounds.x1 - bounds.x0) * rows;
     detail::forRanges(pool, rows, rasterGrain(rows, work), [&](std::size_t begin, std::size_t end) {
         for (int y = bounds.y0 + int(begin); y < bounds.y0 + int(end); ++y) {
-            int v = sourceTexel(y, rect.top, rect.height, texture.height);
-            if (flipY) v = texture.height - 1 - v;
+            const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY);
             for (int x = bounds.x0; x < bounds.x1; ++x) {
                 const auto target = std::size_t(y) * projection.width + x;
-                const double inverse=inverseCenter+(x-centerX)*inverseSlope;
+                const double inverse = plane->inverseAt(x);
                 if (inverse<=0) continue;
                 const double expected=1.0/inverse;
                 // Reject a foreground object or a different wall plane.
                 VORTEX_WORK(DepthTests, 1);
                 if (VORTEX_PROBE(SpriteGate, !std::isfinite(depth[target]) ||
-                    std::abs(depth[target]-expected)>std::max(.5,expected*.015))) {
+                    std::abs(depth[target] - expected) > plane->tolerance(expected))) {
                     VORTEX_WORK(DepthRejects, 1);
                     continue;
                 }
-                int u = sourceTexel(x, rect.left, rect.width, texture.width);
-                if (flipX) u = texture.width - 1 - u;
+                const int u = sampleAxis(x, rect.left, rect.width, texture.width, flipX);
                 const auto source = std::size_t(v) * texture.width + u;
                 if (VORTEX_PROBE(SpriteTexel, image.indices[source] == 0)) {
                     VORTEX_WORK(TransparentPixels, 1);
                     continue;
                 }
                 VORTEX_WORK(Stores, 1);
-                const auto c = gain==255 ? texture.pixels[source] : scaleLight(texture.pixels[source],gain);
-                const auto color = VORTEX_PROBE(SpriteTexel, packOpaqueRgb(c.r, c.g, c.b));
+                const auto color = litTexel(texture.pixels[source], gain);
                 VORTEX_PROBE(SpriteWrite, (pixels[target] = color,
                                            depth[target] = std::min(depth[target], rect.depth)));
             }
@@ -264,7 +227,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
 std::optional<Rectangle> project(const Instance& object, const Image& image,
                                const CameraPose& camera, const Projection& p)
 {
-    if (!valid(image) || p.width <= 0 || p.height <= 0 || p.focal <= 0 ||
+    if (!validMaskedImage(image) || p.width <= 0 || p.height <= 0 || p.focal <= 0 ||
         !std::isfinite(object.height) || object.height <= 0) return std::nullopt;
     const double dx = object.x - camera.x, dy = object.y - camera.y;
     const double c = std::cos(camera.angle), s = std::sin(camera.angle);
@@ -275,10 +238,8 @@ std::optional<Rectangle> project(const Instance& object, const Image& image,
         const double maxPixels = std::max(1.0, double(object.maxProjectedPixels) * p.height / p.referenceHeight);
         scale = std::min(scale, maxPixels / std::max(image.texture.width, image.texture.height));
     }
-    const double anchorX = object.flipX
-        ? image.texture.width - image.anchorX : image.anchorX;
-    const double anchorY = object.flipY
-        ? image.texture.height - image.anchorY : image.anchorY;
+    const double anchorX = projection_detail::displayedAnchor(image.texture.width, image.anchorX, object.flipX);
+    const double anchorY = projection_detail::displayedAnchor(image.texture.height, image.anchorY, object.flipY);
     const double left = p.width * 0.5 + (dx * s - dy * c) * p.focal / depth - anchorX * scale;
     const double top = p.height * 0.5 - (object.z - p.eyeHeight) * p.focal / depth - anchorY * scale;
     if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(scale)) return std::nullopt;
@@ -359,9 +320,12 @@ void renderLayer(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
         }();
         if (!rectangle) continue;
         VORTEX_WORK(Projected, 1);
-        const auto bounds = clip(*rectangle, projection);
+        const auto bounds = [&] {
+            VORTEX_MEASURE(SpriteClip);
+            return projection_detail::clip(*rectangle, projection);
+        }();
         const auto [x0, x1, y0, y1] = bounds;
-        if (x0 >= x1 || y0 >= y1) {
+        if (bounds.empty()) {
             VORTEX_WORK(EmptyRect, 1);
             continue;
         }

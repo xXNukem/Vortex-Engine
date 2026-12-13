@@ -1,7 +1,12 @@
 #pragma once
 #include "vortex/core/geometry/segment.h"
 #include "vortex/core/geometry/circle_sweep.h"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <vector>
+
 namespace vortex {
 struct Segment { Point a,b; };
 struct SlideSettings {

@@ -1,8 +1,18 @@
-#include "vortex/gpu/render_pass.h"
 #include "vortex/gpu/scene_renderer.h"
+
 #include "vortex/gpu/diagnostics.h"
+#include "vortex/gpu/render_pass.h"
+#include "vortex/render/first_person/sprites/sprite_types.h"
+
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
+
 namespace vortex::gpu {
 SceneRenderer::SceneRenderer(SDL_GPUDevice* d, SDL_GPUTextureFormat f) : device(d), format(f) {}
 SceneRenderer::~SceneRenderer() {
@@ -34,7 +44,7 @@ bool SceneRenderer::resize(int w,int h) {
 }
 void SceneRenderer::collectBanks(const first_person::SceneStyle& style) {
     sources.clear();
-    for (size_t i=0;i<style.layerCount;++i) {
+    for (std::size_t i=0;i<style.layerCount;++i) {
         const auto* bank=style.layers[i].bank;
         if (bank && !bank->images.empty()) sources.push_back(bank);
     }
@@ -46,29 +56,44 @@ void SceneRenderer::collectBanks(const first_person::SceneStyle& style) {
     for (const auto* bank:sources) requested.emplace_back(bank->version.identity,bank->images.size());
 }
 
-bool SceneRenderer::atlasLayoutChanged() const {
-    if (requested!=resident) return true;
-    size_t base=0;
-    for (size_t i=0;i<sources.size();++i) {
-        const auto& bank=*sources[i];
-        if (revisions[i]!=bank.version.value) {
-            for (size_t j=0;j<bank.images.size();++j) {
-                if (bank.imageRevision(j)<=revisions[i]) continue;
-                const auto& image=bank.images[j];
-                const auto& old=merged->images[base+j];
-                if (old.texture.width!=image.texture.width || old.texture.height!=image.texture.height ||
-                    old.texture.pixels.size()!=image.texture.pixels.size() || old.indices.size()!=image.indices.size())
-                    return true;
+namespace {
+// Banks are in atlas order. Publish a bank's revision only after all of its
+// edits succeed, so an interrupted upload is retried on the next frame.
+template<class ImageEdit, class BankDone>
+bool visitSpriteChanges(const std::vector<const sprites::Bank*>& sources,
+                        const std::vector<std::uint64_t>& revisions, ImageEdit edit, BankDone done) {
+    std::size_t base = 0;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto& bank = *sources[i];
+        if (revisions[i] != bank.version.value) {
+            for (std::size_t j = 0; j < bank.images.size(); ++j) {
+                if (bank.imageRevision(j) <= revisions[i]) continue;
+                if (!edit(base + j, bank.images[j])) return false;
             }
+            done(i, bank.version.value);
         }
-        base+=bank.images.size();
+        base += bank.images.size();
     }
-    return false;
+    return true;
+}
+}
+
+bool SceneRenderer::atlasLayoutChanged() const {
+    // Preflight every edit before uploading any. A later layout mismatch
+    // requires replacement of the entire atlas.
+    if (requested != resident) return true;
+    const auto fits = [&](std::size_t slot, const sprites::Image& image) {
+        const auto& old = merged->images[slot];
+        return old.texture.width == image.texture.width && old.texture.height == image.texture.height &&
+               old.texture.pixels.size() == image.texture.pixels.size() && old.indices.size() == image.indices.size();
+    };
+    return !visitSpriteChanges(sources, revisions, fits, [](std::size_t, std::uint64_t) {});
 }
 
 bool SceneRenderer::replaceSpriteAtlas() {
     auto next=std::make_unique<sprites::Bank>();
     std::vector<std::uint64_t> nextRevisions;
+    nextRevisions.reserve(sources.size());
     for (const auto* bank:sources) {
         next->images.insert(next->images.end(),bank->images.begin(),bank->images.end());
         nextRevisions.push_back(bank->version.value);
@@ -88,29 +113,23 @@ bool SceneRenderer::replaceSpriteAtlas() {
 }
 
 bool SceneRenderer::refreshSpriteImages() {
-    size_t base=0;
-    for (size_t i=0;i<sources.size();++i) {
-        const auto& bank=*sources[i];
-        if (revisions[i]!=bank.version.value) {
-            for (size_t j=0;j<bank.images.size();++j) {
-                if (bank.imageRevision(j)<=revisions[i]) continue;
-                const auto& image=bank.images[j];
-                auto& old=merged->images[base+j];
-                if (validTexture(image.texture) && image.indices.size()==image.texture.pixels.size() &&
-                    (image.indices!=old.indices || std::memcmp(image.texture.pixels.data(),
-                        old.texture.pixels.data(),image.texture.pixels.size()*sizeof(Rgb))!=0)) {
-                    if (!spritePass->updateImage(base+j,image)) return false;
-                    old=image;
-                } else {
-                    old.anchorX=image.anchorX;
-                    old.anchorY=image.anchorY;
-                }
-            }
-            revisions[i]=bank.version.value;
+    const auto refresh = [&](std::size_t slot, const sprites::Image& image) {
+        auto& old = merged->images[slot];
+        const bool changed = sprites::validMaskedImage(image) &&
+            (image.indices != old.indices || std::memcmp(image.texture.pixels.data(),
+                old.texture.pixels.data(), image.texture.pixels.size() * sizeof(Rgb)) != 0);
+        if (changed) {
+            if (!spritePass->updateImage(slot, image)) return false;
+            old = image;
+        } else {
+            old.anchorX = image.anchorX;
+            old.anchorY = image.anchorY;
         }
-        base+=bank.images.size();
-    }
-    return true;
+        return true;
+    };
+    return visitSpriteChanges(sources, revisions, refresh, [&](std::size_t bank, std::uint64_t revision) {
+        revisions[bank] = revision;
+    });
 }
 
 bool SceneRenderer::prepareLayers(const first_person::SceneStyle& style) {
@@ -120,10 +139,10 @@ bool SceneRenderer::prepareLayers(const first_person::SceneStyle& style) {
         if (!replaceSpriteAtlas()) return false;
     } else if (!refreshSpriteImages()) return false;
     objects.clear();
-    for (size_t i=0;i<style.layerCount;++i) {
+    for (std::size_t i=0;i<style.layerCount;++i) {
         const auto& layer=style.layers[i];
         if (!layer.bank || !layer.objects || layer.bank->images.empty()) continue;
-        size_t offset=0;
+        std::size_t offset=0;
         for (auto key:resident) {
             if (key.first==layer.bank->version.identity) break;
             offset+=key.second;
@@ -141,7 +160,11 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
     const auto& p=v.projection;
     if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style) ||
         !walls.prepare(v,resolve,context,&depths)) return false;
-    if(spritePass && !spritePass->prepare(v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,depths.data(),v.spriteReferenceHeight,v.light,v.lightField},objects)) return false;
+    if (spritePass) {
+        const sprites::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight, depths.data(),
+                                             v.spriteReferenceHeight, v.light, v.lightField};
+        if (!spritePass->prepare(v.camera, projection, objects)) return false;
+    }
     const bool drawPaint=style.decals && !style.decals->empty() && style.decalMaterialCount;
     if(drawPaint) {
         if(!style.decalMaterials) return SDL_SetError("Missing decal material table");
@@ -168,13 +191,22 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
     }
     auto* cmd=SDL_AcquireGPUCommandBuffer(device);
     if(!cmd) return false;
-    if(!walls.upload(cmd) || (spritePass && !spritePass->upload(cmd)) || (drawPaint && !paint.upload(cmd))) {
-        gpu::traceOperation("world upload failed",device,SDL_GetError());
-        SDL_CancelGPUCommandBuffer(cmd);paint.clear();return false;
+    const auto cancel = [&] {
+        SDL_CancelGPUCommandBuffer(cmd);
+        paint.clear();
+        return false;
+    };
+    if (!walls.upload(cmd) || (spritePass && !spritePass->upload(cmd)) || (drawPaint && !paint.upload(cmd))) {
+        gpu::traceOperation("world upload failed", device, SDL_GetError());
+        return cancel();
     }
     SDL_GPUColorTargetInfo color{};
-    color.texture=post.sceneTarget(worldColor);color.cycle=true;
-    color.clear_color={float(style.ceilingColor>>24)/255,float((style.ceilingColor>>16)&255)/255,float((style.ceilingColor>>8)&255)/255,float(style.ceilingColor&255)/255};color.load_op=SDL_GPU_LOADOP_CLEAR;color.store_op=SDL_GPU_STOREOP_STORE;
+    color.texture = post.sceneTarget(worldColor);
+    color.cycle = true;
+    const auto channel = [&](unsigned shift) { return float((style.ceilingColor >> shift) & 255) / 255; };
+    color.clear_color = {channel(24), channel(16), channel(8), channel(0)};
+    color.load_op = SDL_GPU_LOADOP_CLEAR;
+    color.store_op = SDL_GPU_STOREOP_STORE;
     if(fillFloor) {
         SDL_GPUBlitInfo fill{};
         fill.source.texture=flatFloor->binding().texture;
@@ -191,17 +223,21 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
         color.load_op=SDL_GPU_LOADOP_LOAD;
     }
     SDL_GPUDepthStencilTargetInfo z{};
-    z.texture=depth;z.cycle=true;z.load_op=SDL_GPU_LOADOP_CLEAR;z.store_op=SDL_GPU_STOREOP_DONT_CARE;
-    if(!recordRenderPass(cmd,color,&z,[&](SDL_GPURenderPass* pass) {
-        walls.draw(cmd,pass,atlas.binding());
-        if (floor.width || ceiling.width) planes.draw(cmd,pass,v.camera,{width,height,v.planeAndSpriteFocal,p.eyeHeight,v.wallHeight,v.light,v.lightField},style.planeRepeat,atlas.binding(),floor,ceiling);
-        if(drawPaint) paint.draw(cmd,pass);
-        if(spritePass) spritePass->draw(cmd,pass);
-    }) || !post.tryComposite(cmd,worldColor)) {
-        SDL_CancelGPUCommandBuffer(cmd);
-        paint.clear();
-        return false;
-    }
+    z.texture = depth;
+    z.cycle = true;
+    z.load_op = SDL_GPU_LOADOP_CLEAR;
+    z.store_op = SDL_GPU_STOREOP_DONT_CARE;
+    const bool recorded = recordRenderPass(cmd, color, &z, [&](SDL_GPURenderPass* pass) {
+        walls.draw(cmd, pass, atlas.binding());
+        if (floor.width || ceiling.width) {
+            const planes::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight,
+                                                 v.wallHeight, v.light, v.lightField};
+            planes.draw(cmd, pass, v.camera, projection, style.planeRepeat, atlas.binding(), floor, ceiling);
+        }
+        if (drawPaint) paint.draw(cmd, pass);
+        if (spritePass) spritePass->draw(cmd, pass);
+    });
+    if (!recorded || !post.tryComposite(cmd, worldColor)) return cancel();
     if(gpu::submitCommands(device,cmd,"submit world")) return true;
     paint.clear();
     return false;

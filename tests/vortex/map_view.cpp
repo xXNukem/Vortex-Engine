@@ -1,15 +1,25 @@
+#include "test_check.h"
+
 #include <vortex/core/graphics/vector_map.h>
 #include <vortex/core/graphics/grid_map.h>
+
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <optional>
+#include <vector>
 
 namespace {
 using namespace vortex;
-void check(bool ok,const char* why) { if (!ok) throw std::runtime_error(why); }
-template<class F> void reject(F attempt) {
-    try { attempt(); }
-    catch (const std::invalid_argument&) { return; }
-    throw std::runtime_error("invalid map accepted");
-}
+using vortex_test::check;
+using vortex_test::reject;
+
+constexpr char acceptedMap[] = "invalid map accepted";
 
 // Independent continuous interpolation at each major-axis coordinate.
 // Delayed half ties belong to directed strokes. Sorted lines take them early.
@@ -18,13 +28,14 @@ void lines() {
     std::vector<std::uint8_t> pixels(7*pitch,17);
     PixelCanvas<std::uint8_t> canvas{{-4,-3,width,7},pixels,pitch};
     const auto sub=canvas.window({-3,-2,7,5});
-    for (int x=-6;x<=6;++x) for (int y=-5;y<=5;++y)
-    for (int u=-6;u<=6;++u) for (int v=-5;v<=5;++v)
-    for (bool directed:{false,true}) {
-        std::fill(pixels.begin(),pixels.end(),17);
-        auto expected=pixels;
-        const bool flip=!directed && (x>u || (x==u && y>v));
-        const int ax=flip?u:x,ay=flip?v:y,dx=(flip?x:u)-ax,dy=(flip?y:v)-ay;
+    const auto compareLine = [&](PixelPoint from, PixelPoint to, bool directed) {
+        std::fill(pixels.begin(), pixels.end(), 17);
+        auto expected = pixels;
+        const bool flip = !directed && (from.x > to.x || (from.x == to.x && from.y > to.y));
+        const auto start = flip ? to : from;
+        const auto end = flip ? from : to;
+        const int dx = end.x - start.x;
+        const int dy = end.y - start.y;
         const int length=std::max(std::abs(dx),std::abs(dy));
         const auto step=[&](int i,int delta) {
             if (!length) return 0;
@@ -34,12 +45,24 @@ void lines() {
         };
         for (int i=0;i<=length;++i) {
             if (directed ? (i/3)%2!=0 : dx==0 && i==length) continue;
-            const int col=ax+step(i,dx),row=ay+step(i,dy);
+            const int col = start.x + step(i, dx);
+            const int row = start.y + step(i, dy);
             if (std::abs(col)<=3 && std::abs(row)<=2) expected[(row+3)*pitch+col+4]=5;
         }
-        if (directed) sub.stroke({x,y},{u,v},5,3);
-        else sub.line(x,y,u,v,5,VerticalEndpoint::ExcludeBottom);
-        check(pixels==expected,"clipped line orientation, tie, padding or dash");
+        if (directed) sub.stroke(from, to, 5, 3);
+        else sub.line(from.x, from.y, to.x, to.y, 5, VerticalEndpoint::ExcludeBottom);
+        check(pixels == expected, "clipped line orientation, tie, padding or dash");
+    };
+
+    std::vector<PixelPoint> endpoints;
+    for (int x = -6; x <= 6; ++x) {
+        for (int y = -5; y <= 5; ++y) endpoints.push_back({x, y});
+    }
+    for (auto from : endpoints) {
+        for (auto to : endpoints) {
+            compareLine(from, to, false);
+            compareLine(from, to, true);
+        }
     }
     sub.stroke({INT_MIN,INT_MIN},{INT_MAX,INT_MAX},88);
     check(pixels[3*pitch+4]==88 && pixels[pitch+2]==88 && pixels[1]==17,"full range seek");
@@ -48,10 +71,10 @@ void lines() {
     check(pixels[pitch*3+1]==93 && pixels[pitch*3+4]==12 && pixels[pitch*3+7]==93,"wide endpoints");
     std::vector<std::uint8_t> patch{27};
     IndexedCanvas image({INT_MAX,INT_MAX,1,1},patch);
-    reject([&]{image.piece({UINT_MAX,UINT_MAX,{},{}},INT_MIN+1,INT_MIN+1);});
+    reject([&]{image.piece({UINT_MAX,UINT_MAX,{},{}},INT_MIN+1,INT_MIN+1);}, acceptedMap);
     check(patch[0]==27,"unrepresentable piece cannot touch the patch");
-    reject([&]{canvas.window({0,1,7,6});});
-    reject([&]{PixelCanvas<std::uint8_t> invalid({INT_MAX,0,2,1},pixels);});
+    reject([&]{canvas.window({0,1,7,6});}, acceptedMap);
+    reject([&]{PixelCanvas<std::uint8_t> invalid({INT_MAX,0,2,1},pixels);}, acceptedMap);
 }
 
 void geometry() {
@@ -91,13 +114,15 @@ void geometry() {
         return PixelPoint{3,3};
     });
     check(crowded.size()==1 && crowded[0].count==3,"overflow combines only like labels");
-    labels.front().draw(canvas,11u,12u,13u,2);
+    labels.front().draw<std::uint32_t>(canvas, 11, 12, 13, 2);
     check(pixels[2*41+13]==12 && pixels[2*41+11]==11 && pixels[10*41+21]==11,"label and leader");
     const auto before=pixels;
     for (auto sample:std::array<PixelPoint,4>{{{INT_MIN,1},{INT_MAX,2},{10,INT_MAX},{2,-1}}})
-        reject([&]{MapLabel<char>{'X',10,10,sample.x,13,sample.y,2,1}.draw(canvas,50u,51u,52u);});
+        reject([&] {
+            MapLabel<char>{'X', 10, 10, sample.x, 13, sample.y, 2, 1}.draw<std::uint32_t>(canvas, 50, 51, 52);
+        }, acceptedMap);
     check(before==pixels,"invalid bounds must not draw a leader");
-    reject([&]{p->labels<char>(sites,{0,1,1,0,4},{},measure);});
+    reject([&]{p->labels<char>(sites,{0,1,1,0,4},{},measure);}, acceptedMap);
 }
 
 void tiled() {
@@ -132,7 +157,7 @@ void tiled() {
     check(frame({2,2},{})[9]==30 && reads==4,"removed labels restore terrain");
     check(frame({2,2},MapCell{0,0})[7]==24 && reads==8,"panned map window");
     check(frame({1,1},{},1ull<<48)[7]==24 && reads==12,"high revision changed");
-    reject([]{GridMap invalid{{1,1},{2,1},{0,0},2};});
+    reject([]{GridMap invalid{{1,1},{2,1},{0,0},2};}, acceptedMap);
 }
 }
 int main() try { lines();geometry();tiled(); }

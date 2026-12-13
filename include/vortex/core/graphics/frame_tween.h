@@ -1,5 +1,8 @@
 #pragma once
 #include "indexed_blit.h"
+
+#include <climits>
+#include <cstdint>
 #include <stdexcept>
 
 namespace vortex {

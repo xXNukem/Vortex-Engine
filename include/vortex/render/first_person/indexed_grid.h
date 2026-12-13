@@ -1,7 +1,13 @@
 #pragma once
-#include <utility>
 #include "planes/grid_planes.h"
 #include "sprites/indexed_actors.h"
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person {
 

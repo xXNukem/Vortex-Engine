@@ -1,7 +1,14 @@
 #pragma once
 #include "indexed_layers.h"
 #include "pixel_canvas.h"
+
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <stdexcept>
 
 namespace vortex {
 using MapCell=std::array<int,2>;
@@ -96,16 +103,21 @@ public:
                 canvas.fill(p.x,p.y,size_,size_,cell.ink,cell.alternate);
             }
         });
-        if (std::any_of(marks.begin(),marks.end(),[](auto p){return bool(p);})) {
+        if (std::any_of(marks.begin(), marks.end(), [](const auto& p) { return p.has_value(); })) {
             std::array<int,signature.size()+3*N> key{};
             std::copy(signature.begin(),signature.end(),key.begin());
-            for (std::size_t i=0;i<N;++i) if (marks[i]) {
-                const auto off=signature.size()+i*3;
-                key[off]=1; key[off+1]=(*marks[i])[0]; key[off+2]=(*marks[i])[1];
+            for (std::size_t i = 0; i < N; ++i) {
+                if (!marks[i]) continue;
+                const auto offset = signature.size() + i * 3;
+                key[offset] = 1;
+                key[offset + 1] = (*marks[i])[0];
+                key[offset + 2] = (*marks[i])[1];
             }
             patch(style.marks,key,[&](auto canvas) {
-                for (std::size_t i=0;i<N;++i) if (marks[i])
-                    if (const auto p=project(*marks[i])) mark(canvas,i,*p);
+                for (std::size_t i = 0; i < N; ++i) {
+                    if (!marks[i]) continue;
+                    if (const auto p = project(*marks[i])) mark(canvas, i, *p);
+                }
             });
         } else layers.hide(style.marks.slot);
         if (style.labels.bounds.width && style.labels.bounds.height)

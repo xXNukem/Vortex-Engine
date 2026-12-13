@@ -1,18 +1,27 @@
+#include "test_check.h"
+
 #include <vortex/effects/directed_projectiles.h>
 #include <vortex/effects/particle_visuals.h>
 #include <vortex/effects/ray_projectiles.h>
 #include <vortex/effects/sprite_burst.h>
 #include <vortex/effects/surface_query.h>
+#include <vortex/render/first_person/sprites/billboard_query.h>
+
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
-#include <stdexcept>
+#include <limits>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::effects;
-void check(bool value,const char* why) {
-    if (!value) throw std::runtime_error(why);
-}
+using vortex_test::check;
+using vortex_test::throws;
 
 void billboards() {
     sprites::Bank bank;
@@ -27,6 +36,14 @@ void billboards() {
     const auto hit=sprites::nearestBillboard(actors,bank,{0,0},{1,0},{1,0},1,3,select);
     check(hit && hit->instance==1 && hit->hit.distance==2 && queries==2,"first solid billboard wins ties");
     check(!sprites::nearestBillboard(actors,bank,{0,0},{1,0},{1,0},1,2,select),"exclusive billboard range");
+    const auto minimum = std::numeric_limits<int>::min();
+    const sprites::Image mirrored{{4,8,{}}, minimum, minimum, {}};
+    const sprites::Instance flipped{1, 0, 1, 2, 0, true, true};
+    check(!sprites::intersectBillboard(flipped, mirrored, {0,0}, {1,0}, {1,0}, 1, 3),
+          "mirroring off-image anchors stays outside the image");
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    check(!sprites::intersectBillboard(actors.front(), bank.images.front(), {0,0}, {1,0}, {1,0}, nan, 3),
+          "invalid elevation cannot produce a mask coordinate");
     const auto offset=sprites::unprojectOffset({12,4},{8,6},4,8);
     check(offset.x==2 && offset.y==-1,"unprojected anchor");
     const sprites::BillboardWindow window{{0,0,0},8,4,1,8};
@@ -51,8 +68,10 @@ struct RayChecks : RayPolicy {
 void rayFlight() {
     RayProjectiles<1> flights;
     std::vector<sprites::Instance> poses;
-    const std::vector<Segment> walls{{{5,2},{5,-2}}};
-    const std::vector<Segment> leaves=walls;
+    // Distinct static and moving sets coincide at the same depth in this fixture.
+    constexpr Segment face{{5, 2}, {5, -2}};
+    const std::vector<Segment> walls{face};
+    const std::vector<Segment> leaves{face};
     const RayScene scene{&walls,&leaves,Point{0,0},.125,8};
     RayChecks rules;
     check(!flights.launch({{0,0,0},0,-1}) && !flights.size(),"negative step rejected");
@@ -63,9 +82,7 @@ void rayFlight() {
           poses[0].image==4 && !rules.contacts,"launch pose");
     auto invalid=scene;
     invalid.leafView->x=std::numeric_limits<double>::quiet_NaN();
-    bool rejected=false;
-    try { flights.advance(invalid,poses,rules); }
-    catch (const std::invalid_argument&) { rejected=true; }
+    const bool rejected = throws([&] { flights.advance(invalid,poses,rules); });
     check(rejected && poses.size()==1 && poses[0].x==2 && flights.full(),"invalid scene preserved state");
     flights.advance(scene,poses,rules);
     check(poses[0].x==4 && poses[0].y==-.25/3 && !rules.contacts,"visual convergence");
@@ -135,7 +152,7 @@ void acquisition() {
     TargetLocks<int,2> targets(8);
     constexpr TargetWindow window{16,8,4,2,2};
     const auto sample=[](int x){return TargetColumn{x,true,x!=6,x!=9};};
-    auto update=[&](LockMode mode,bool retain,bool step,std::vector<int> input) {
+    auto update=[&](LockMode mode,bool retain,bool step,const std::vector<int>& input) {
         targets.acquire(window,mode,retain,step,input,sample);
     };
     update(LockMode::fixed,false,false,{-1,6,12,16});

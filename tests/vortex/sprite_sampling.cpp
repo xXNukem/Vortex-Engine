@@ -1,7 +1,13 @@
 #include "vortex/render/first_person/sprites/sprite_sampling.h"
 
-#include "vortex/render/first_person/sprites/indexed_billboards.h"
+#include "indexed_column.h"
 #include "vortex/render/first_person/render_workers.h"
+#include "vortex/render/first_person/sprites/indexed_billboards.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 using namespace vortex::sprites;
 
@@ -22,9 +28,7 @@ bool splitColumns() {
             appendSplitIndexedColumn64(image.data(), u, {4,8,shared}, {table.data(),{}},
                                        0, 24, 1, 31, 32, spans);
             std::array<int,48> rows;
-            rows.fill(-1);
-            for (const auto& span : spans)
-                std::fill(rows.begin()+span.begin, rows.begin()+span.end, int(span.offset));
+            if (!sprite_test::readColumn(spans, rows)) return false;
             const int column = u < 32 ? u + 4 : u - 4;
             const bool visible = u <= (shared ? 28 : 27) || u >= 36;
             for (int y = 0; y < 48; ++y) {

@@ -1,16 +1,12 @@
 #include "vortex/effects/effect_system.h"
+#include "static_wall.h"
+
 #include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 using namespace vortex::effects;
 namespace {
-std::optional<Impact> wall(void*, Vec3 a, Vec3 b) {
-    if(a.x>=120 || b.x<120) return {};
-    const double t=(120-a.x)/(b.x-a.x);
-    return Impact{{120,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t},{-1,0,0},7,Surface::Wall};
-}
 std::uint64_t imageHash(const System& system) {
     std::uint64_t value=1469598103934665603ull;
     for(const auto& d:system.decals()) if(d.stain)
@@ -35,8 +31,9 @@ int main() {
     auto b=burst();
     for(unsigned i=0;i<600;++i){
         b.origin.y=double(i)*400;b.seed=i+1;
-        assert(large.emit(b)==1);
-        large.update(.1,{wall,nullptr});
+        const auto emitted = large.emit(b);
+        assert(emitted == 1);
+        large.update(.1,{effect_test::staticWall<120, 7>, nullptr});
     }
     assert(large.decals().size()>1024);
     assert(large.particles().empty());
@@ -50,7 +47,7 @@ int main() {
     System capped({8,2,true,2});
     for(unsigned i=0;i<12;++i){
         b=burst(i+1);b.origin.y=i*400;
-        capped.emit(b);capped.update(.1,{wall,nullptr});
+        capped.emit(b);capped.update(.1,{effect_test::staticWall<120, 7>, nullptr});
     }
     assert(capped.decals().size()<=2);
 
@@ -64,12 +61,12 @@ int main() {
     System detailed({8,2,true});
     const auto compare=burst(81);
     compact.emit(compare);detailed.emit(compare);
-    compact.update(.1,{wall,nullptr});detailed.update(.1,{wall,nullptr});
+    compact.update(.1,{effect_test::staticWall<120, 7>, nullptr});detailed.update(.1,{effect_test::staticWall<120, 7>, nullptr});
     assert(!compact.decals().empty() && !detailed.decals().empty());
     assert(imageHash(compact)!=imageHash(detailed));
 
     // Independent decals preserve their old separate allocation policy.
     System legacy({8,2,false});
-    legacy.emit(compare);legacy.update(.1,{wall,nullptr});
+    legacy.emit(compare);legacy.update(.1,{effect_test::staticWall<120, 7>, nullptr});
     assert(legacy.decals().size()==1 && !legacy.decals()[0].stain);
 }

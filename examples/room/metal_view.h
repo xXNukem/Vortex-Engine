@@ -1,11 +1,15 @@
 #pragma once
-#include <SDL3/SDL_init.h>
 #include "room_view.h"
 #include <vortex/gpu/frame_readback.h>
 #include <vortex/gpu/device.h>
 #include <vortex/gpu/overlay_pass.h>
 #include <vortex/gpu/scene_materials.h>
+
+#include <SDL3/SDL_init.h>
+
+#include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 class MetalView {
 public:

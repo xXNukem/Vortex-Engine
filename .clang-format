@@ -1,0 +1,26 @@
+# Share the layout with the Objective-C++ Metal adapter.
+BasedOnStyle: LLVM
+Standard: c++17
+IndentWidth: 4
+ContinuationIndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 110
+NamespaceIndentation: None
+PointerAlignment: Left
+DerivePointerAlignment: false
+AccessModifierOffset: -4
+AlignAfterOpenBracket: Align
+BreakBeforeBraces: Attach
+IndentCaseLabels: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: Inline
+SpaceBeforeParens: ControlStatements
+MaxEmptyLinesToKeep: 1
+# Includes adjacent to macros and generated tables can be order dependent.
+SortIncludes: Never
+ReflowComments: false
+FixNamespaceComments: false

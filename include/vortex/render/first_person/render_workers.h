@@ -1,13 +1,13 @@
 #pragma once
 
-#include "vortex/render/first_person/scene_renderer.h"
-
 #include "vortex/render/first_person/raycast/grid_traversal.h"
-
+#include "vortex/render/first_person/scene_renderer.h"
 #include "vortex/render/first_person/vertical_spans.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace vortex::detail { class WorkerPool; }
 

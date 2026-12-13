@@ -1,43 +1,37 @@
-#include <vortex/gpu/copy_pass.h>
-#include "vortex/render/first_person/sprites/sprite_sampling.h"
-#include "vortex/gpu/sprites.h"
-#include "vortex/gpu/diagnostics.h"
+#include <vortex/gpu/sprites.h>
+
+#include "../render/first_person/sprites/sprite_projection.h"
+#include "shader_setup.h"
 #include "sprites_shaders.h"
-#include <algorithm>
-#include <cmath>
-#include <cstring>
-#include <array>
-#include <limits>
+#include "upload_instances.h"
+
+#include <vortex/gpu/diagnostics.h>
 #include <vortex/gpu/texture_upload.h>
 
-
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
 SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint = fragment ? "fs" : "vs";
-    info.stage = fragment ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
     info.num_samplers = fragment;
     info.num_storage_buffers = fragment;
     info.num_uniform_buffers = fragment;
-    auto bytes = [&](const auto& data) { info.code = data; info.code_size = sizeof(data)-1; };
 #ifdef __APPLE__
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    bytes(sprites_hlsl);
+    return detail::createShader(device, fragment, info, sprites_hlsl);
 #else
-    if (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format = SDL_GPU_SHADERFORMAT_DXIL;
-        if (fragment) bytes(sprites_fs_dxil); else bytes(sprites_vs_dxil);
-    } else {
-        info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-        if (fragment) bytes(sprites_fs_spv); else bytes(sprites_vs_spv);
-    }
+    return detail::createShader(device, fragment, info, sprites_vs_dxil, sprites_fs_dxil,
+                                sprites_vs_spv, sprites_fs_spv);
 #endif
-    return SDL_CreateGPUShader(device, &info);
 }
-}
-namespace {
+
 using Word = Uint32;
 constexpr int tileSize = 32;
 struct Draw {
@@ -47,9 +41,31 @@ struct Draw {
 static_assert(sizeof(Draw)==9*sizeof(Word));
 struct Projected {
     sprites::Rectangle rect;
+    sprites::projection_detail::Bounds bounds;
     const sprites::Instance* object;
 };
+
+// The initial atlas can publish its mask immediately. In-place updates
+// publish only after the device has accepted the replacement rectangle.
+void packImage(const sprites::Image& image, Uint8* rgba, Uint32 pitch, Uint8* mask) {
+    const auto& texture = image.texture;
+    const auto width = std::size_t(texture.width);
+    const auto height = std::size_t(texture.height);
+    for (std::size_t y = 0; y < height; ++y) {
+        for (std::size_t x = 0; x < width; ++x) {
+            const auto src = y * width + x;
+            const auto dst = y * pitch + x;
+            const auto color = texture.pixels[src];
+            rgba[4 * dst] = color.r;
+            rgba[4 * dst + 1] = color.g;
+            rgba[4 * dst + 2] = color.b;
+            rgba[4 * dst + 3] = image.indices[src] ? 255 : 0;
+            if (mask) mask[dst] = rgba[4 * dst + 3];
+        }
+    }
 }
+} // namespace
+
 struct Sprites::State {
     SDL_GPUDevice* gpu;
     SDL_GPUGraphicsPipeline* pipeline{};
@@ -59,7 +75,7 @@ struct Sprites::State {
     SDL_GPUBuffer* buffer{};
     Uint32 capacity{};
     const sprites::Bank* bank{};
-    int atlasWidth{};
+    Uint32 atlasWidth{};
     std::vector<int> atlasY;
     std::vector<Uint8> mask;
     std::vector<Word> words;
@@ -77,41 +93,36 @@ struct Sprites::State {
         if (pipeline) SDL_ReleaseGPUGraphicsPipeline(gpu,pipeline);
     }
     bool makeAtlas(const sprites::Bank& images) {
-        size_t h=0;
-        atlasWidth=1;
+        std::size_t height = 0;
+        atlasWidth = 1;
         for (const auto& im : images.images) {
-            atlasY.push_back(int(h));
-            if (!validTexture(im.texture) || im.indices.size()!=im.texture.pixels.size()) continue;
-            atlasWidth=std::max(atlasWidth,im.texture.width);
-            h+=im.texture.height;
-            if (h>UINT32_MAX/(4ull*atlasWidth)) return SDL_SetError("Sprite atlas too large");
+            atlasY.push_back(int(height));
+            if (!sprites::validMaskedImage(im)) continue;
+            atlasWidth = std::max(atlasWidth, Uint32(im.texture.width));
+            height += std::size_t(im.texture.height);
+            if (height > UINT32_MAX / (4ull * atlasWidth)) return SDL_SetError("Sprite atlas too large");
         }
-        h=std::max(size_t(1),h);
-        std::vector<Uint8> rgba(h*atlasWidth*4);
-        mask.resize(h*atlasWidth);
-        for (size_t i=0;i<images.images.size();++i) {
+        height = std::max(std::size_t(1), height);
+        const auto pixels = height * atlasWidth;
+        std::vector<Uint8> rgba(pixels * 4);
+        mask.resize(pixels);
+        for (std::size_t i = 0; i < images.images.size(); ++i) {
             const auto& im=images.images[i];
-            if (!validTexture(im.texture) || im.indices.size()!=im.texture.pixels.size()) continue;
-            for (int y=0;y<im.texture.height;++y) for (int x=0;x<im.texture.width;++x) {
-                size_t src=size_t(y)*im.texture.width+x, dst=size_t(y+atlasY[i])*atlasWidth+x;
-                const auto rgb=im.texture.pixels[src];
-                rgba[4*dst]=rgb.r;
-                rgba[4*dst+1]=rgb.g;
-                rgba[4*dst+2]=rgb.b;
-                rgba[4*dst+3]=mask[dst]=im.indices[src] ? 255 : 0;
-            }
+            if (!sprites::validMaskedImage(im)) continue;
+            const auto offset = std::size_t(atlasY[i]) * atlasWidth;
+            packImage(im, rgba.data() + 4 * offset, atlasWidth, mask.data() + offset);
         }
         SDL_GPUTextureCreateInfo t{};
         t.type=SDL_GPU_TEXTURETYPE_2D;
         t.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         t.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
         t.width=atlasWidth;
-        t.height=Uint32(h);
+        t.height = Uint32(height);
         t.layer_count_or_depth=t.num_levels=1;
         atlas=SDL_CreateGPUTexture(gpu,&t);
         SDL_GPUSamplerCreateInfo si{};
         sampler=SDL_CreateGPUSampler(gpu,&si);
-        return atlas && sampler && uploadRgba(gpu,atlas,rgba.data(),atlasWidth,Uint32(h));
+        return atlas && sampler && uploadRgba(gpu, atlas, rgba.data(), atlasWidth, t.height);
     }
 
     // Only marked impacts need the CPU renderer's three live anchor probes.
@@ -130,20 +141,16 @@ struct Sprites::State {
         return live;
     }
     Word impactRanges(const Projected& obj,const sprites::Image& im,const Draw& d,const sprites::Projection& p) {
-        const auto& r=obj.rect;
-        double scale=r.width/im.texture.width;
-        double ax=std::floor(r.left+im.anchorX*scale),ay=std::floor(r.top+im.anchorY*scale);
-        if (!(ax>=1 && ax<p.width-1 && ay>=0 && ay<p.height)) return 0;
-        int cx=int(ax),cy=int(ay);
-        double m=depths[probe(cx,cy)],l=depths[probe(cx-1,cy)],right=depths[probe(cx+1,cy)];
-        if (!std::isfinite(m) || !std::isfinite(l) || !std::isfinite(right) || std::min({m,l,right})<=0 ||
-            std::abs(m-r.depth)>std::max(1.,r.depth*.02) || std::max(std::abs(l-m),std::abs(right-m))>m*.4) return 0;
+        const auto plane = sprites::projection_detail::impactPlane(im, obj.rect, p, [&](int x, int y) {
+            return depths[probe(x, y)];
+        });
+        if (!plane) return 0;
         Word start=Word(words.size());
         for (int x=d.x;x<d.x+d.w;++x) {
-            double inverse=1/m+(x-cx)*((1/right-1/l)*.5);
+            const double inverse = plane->inverseAt(x);
             Word lo=0,hi=0;
             if (inverse>0) {
-                double z=1/inverse,tol=std::max(.5,z*.015);
+                const double z = 1 / inverse, tol = plane->tolerance(z);
                 auto a=std::partition_point(depths.begin(),depths.end(),[&](double v){return z-v>tol;});
                 auto b=std::partition_point(a,depths.end(),[&](double v){return std::isfinite(v) && v-z<=tol;});
                 lo=Word(a-depths.begin());
@@ -157,8 +164,8 @@ struct Sprites::State {
     Word axis(int first,int count,double origin,double extent,int size,bool flip,int atlasOffset) {
         Word start=Word(words.size());
         for (int n=first;n<first+count;++n) {
-            int k=sprites::sourceTexel(n, origin, extent, size);
-            words.push_back(atlasOffset+(flip ? size-1-k : k));
+            const int texel = sprites::projection_detail::sampleAxis(n, origin, extent, size, flip);
+            words.push_back(atlasOffset + texel);
         }
         return start;
     }
@@ -186,7 +193,7 @@ bool Sprites::initialize(SDL_GPUTextureFormat format,const sprites::Bank& bank) 
         // order. CPU planes supply color but never enter the sprite depth test.
         p.depth_stencil_state.enable_depth_test=p.depth_stencil_state.enable_depth_write=true;
         p.depth_stencil_state.compare_op=SDL_GPU_COMPAREOP_ALWAYS;
-        p.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,true};
+        p.target_info = detail::colorTarget(&color, true);
         s.pipeline=SDL_CreateGPUGraphicsPipeline(s.gpu,&p);
         SDL_ReleaseGPUShader(s.gpu,fs);
     }
@@ -202,19 +209,18 @@ bool Sprites::updateImage(std::size_t index,const sprites::Image& image) {
     if (!s.bank || index>=s.bank->images.size()) return SDL_SetError("Invalid sprite slot");
     const auto& old=s.bank->images[index];
     const auto& texture=image.texture;
-    if (!validTexture(old.texture) || old.indices.size()!=old.texture.pixels.size() ||
-        !validTexture(texture) || texture.width!=old.texture.width || texture.height!=old.texture.height ||
-        image.indices.size()!=texture.pixels.size()) return SDL_SetError("Incompatible sprite rectangle");
-    std::vector<Uint8> rgba(texture.pixels.size()*4);
-    for (std::size_t i=0;i<texture.pixels.size();++i) {
-        const auto color=texture.pixels[i];
-        rgba[4*i]=color.r; rgba[4*i+1]=color.g; rgba[4*i+2]=color.b;
-        rgba[4*i+3]=image.indices[i] ? 255 : 0;
-    }
-    if (!uploadRgba(s.gpu,s.atlas,rgba.data(),texture.width,texture.height,0,s.atlasY[index])) return false;
-    for (int y=0;y<texture.height;++y)
-        for (int x=0;x<texture.width;++x)
-            s.mask[std::size_t(s.atlasY[index]+y)*s.atlasWidth+x]=rgba[(std::size_t(y)*texture.width+x)*4+3];
+    if (!sprites::validMaskedImage(old) || !sprites::validMaskedImage(image) ||
+        texture.width != old.texture.width || texture.height != old.texture.height)
+        return SDL_SetError("Incompatible sprite rectangle");
+    std::vector<Uint8> rgba(texture.pixels.size() * 4);
+    const auto width = Uint32(texture.width);
+    const auto height = Uint32(texture.height);
+    const auto top = Uint32(s.atlasY[index]);
+    packImage(image, rgba.data(), width, nullptr);
+    if (!uploadRgba(s.gpu, s.atlas, rgba.data(), width, height, 0, top)) return false;
+    for (std::size_t y = 0; y < height; ++y)
+        for (std::size_t x = 0; x < width; ++x)
+            s.mask[(top + y) * s.atlasWidth + x] = rgba[(y * width + x) * 4 + 3];
     return true;
 }
 
@@ -228,9 +234,10 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
     for (const auto& obj:objects) {
         if (obj.image>=s.bank->images.size()) continue;
         auto rect=sprites::project(obj,s.bank->images[obj.image],camera,p);
-        if (!rect || sprites::coverageEdge(rect->left,p.width)>=sprites::coverageEdge(rect->left+rect->width,p.width) ||
-            sprites::coverageEdge(rect->top,p.height)>=sprites::coverageEdge(rect->top+rect->height,p.height)) continue;
-        s.projected.push_back({*rect,&obj});
+        if (!rect) continue;
+        const auto bounds = sprites::projection_detail::clip(*rect, p);
+        if (bounds.empty()) continue;
+        s.projected.push_back({*rect, bounds, &obj});
         s.depths.push_back(rect->depth);
     }
     if (s.projected.empty()) return true;
@@ -262,15 +269,20 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
         auto& obj=*pr.object;
         auto& im=s.bank->images[obj.image];
         Draw d{};
-        d.x=sprites::coverageEdge(r.left,p.width);
-        d.y=sprites::coverageEdge(r.top,p.height);
-        d.w=sprites::coverageEdge(r.left+r.width,p.width)-d.x;
-        d.h=sprites::coverageEdge(r.top+r.height,p.height)-d.y;
+        d.x = pr.bounds.x0;
+        d.y = pr.bounds.y0;
+        d.w = pr.bounds.x1 - d.x;
+        d.h = pr.bounds.y1 - d.y;
         d.u=s.axis(d.x,d.w,r.left,r.width,im.texture.width,obj.flipX,0);
         d.v=s.axis(d.y,d.h,r.top,r.height,im.texture.height,obj.flipY,s.atlasY[obj.image]);
         d.rank=rank(r.depth);
-        d.overlayMin=obj.overlaySpriteAtEqualDepth ? Word(std::partition_point(s.depths.begin(),s.depths.end(),
-            [&](double z){return r.depth-z>1e-8;})-s.depths.begin()) : UINT32_MAX;
+        d.overlayMin = UINT32_MAX;
+        if (obj.overlaySpriteAtEqualDepth) {
+            const auto first = std::partition_point(s.depths.begin(), s.depths.end(), [&](double z) {
+                return r.depth - z > sprites::projection_detail::coincidentDepthTolerance;
+            });
+            d.overlayMin = Word(first - s.depths.begin());
+        }
         if (obj.wallImpact) d.impact=s.impactRanges(pr,im,d,p);
         Word descriptor=Word(s.words.size());
         s.words.insert(s.words.end(),{Word(d.x),Word(d.y),Word(d.w),Word(d.h),d.u,d.v,d.rank,d.overlayMin,d.impact,
@@ -293,33 +305,13 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
 size_t Sprites::deviceBytes() const { return state_->mask.size()*4+size_t(state_->capacity)*2; }
 size_t Sprites::uploadBytes() const { return state_->words.size()*sizeof(Word); }
 bool Sprites::upload(SDL_GPUCommandBuffer* cmd) {
-    auto& s=*state_;
-    Uint32 bytes=Uint32(uploadBytes());
-    if (!bytes) return true;
-    if (s.capacity<bytes) {
-        traceOperation("grow sprite buffers",s.gpu);
-        SDL_GPUTransferBufferCreateInfo t{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes};
-        auto* transfer=SDL_CreateGPUTransferBuffer(s.gpu,&t);
-        if (!transfer) return false;
-        SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,bytes};
-        auto* buffer=SDL_CreateGPUBuffer(s.gpu,&info);
-        if (!buffer) { SDL_ReleaseGPUTransferBuffer(s.gpu,transfer); return false; }
-        if (s.transfer) SDL_ReleaseGPUTransferBuffer(s.gpu,s.transfer);
-        if (s.buffer) SDL_ReleaseGPUBuffer(s.gpu,s.buffer);
-        s.transfer=transfer;
-        s.buffer=buffer;
-        s.capacity=bytes;
-    }
-    void* ptr=SDL_MapGPUTransferBuffer(s.gpu,s.transfer,true);
-    if (!ptr) return false;
-    std::memcpy(ptr,s.words.data(),bytes);
-    SDL_UnmapGPUTransferBuffer(s.gpu,s.transfer);
-    SDL_GPUTransferBufferLocation src{s.transfer,0};
-    SDL_GPUBufferRegion dst{s.buffer,0,bytes};
-    return vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
-        SDL_UploadToGPUBuffer(pass,&src,&dst,true);
-    });
+    auto& s = *state_;
+    const auto bytes = static_cast<Uint32>(uploadBytes());
+    if (s.capacity < bytes) traceOperation("grow sprite buffers", s.gpu);
+    return detail::uploadInstances(s.gpu, cmd, s.transfer, s.buffer, s.capacity, s.words.data(), bytes,
+                                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
 }
+
 void Sprites::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) const {
     auto& s=*state_;
     if (s.draws.empty()) return;

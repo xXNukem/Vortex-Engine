@@ -1,6 +1,7 @@
 #include "vortex/effects/effect_system.h"
 #include <cassert>
-#include <cmath>
+#include <cstdint>
+#include <optional>
 using namespace vortex::effects;
 
 namespace {
@@ -23,7 +24,8 @@ int main()
     Burst burst;burst.origin={10,45,120};burst.direction={1,0,0};
     burst.count=1;burst.coneRadians=0;burst.speedMin=200;burst.speedMax=200;
     burst.gravity=0;burst.decalChance=1;burst.seed=17;
-    assert(effects.emit(burst)==1);
+    const auto emitted = effects.emit(burst);
+    assert(emitted == 1);
     assert(effects.particles()[0].point.x==10 && effects.particles()[0].age==0);
     effects.update(.1,{hit,nullptr});
     assert(effects.particles().empty() && effects.decals().size()==1);

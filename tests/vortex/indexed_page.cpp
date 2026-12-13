@@ -1,14 +1,21 @@
+#include "test_check.h"
+
 #include <vortex/core/graphics/indexed_page.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
+#include <vector>
 
 namespace {
 using namespace vortex;
-void check(bool ok,const char* why) { if (!ok) throw std::runtime_error(why); }
-template<class Action>
-void invalid(Action action) {
-    try { action(); } catch (const std::invalid_argument&) { return; }
-    throw std::runtime_error("Invalid palette or page accepted");
-}
+using vortex_test::check;
+using vortex_test::reject;
+
+constexpr char acceptedPage[] = "Invalid palette or page accepted";
+
 void palettes() {
     constexpr auto nearest=ChannelEncoding::nearestSixBits,upper=ChannelEncoding::upperSixBits;
     std::array<std::uint8_t,768> source{};
@@ -37,12 +44,12 @@ void palettes() {
     })==packed,"sequential palette");
     auto native=raw;
     const auto original=packed;
-    invalid([&]{palette::decode(source.data(),767,nearest);});
-    invalid([&]{palette::decode(nullptr,768,nearest);});
-    invalid([&]{palette::update(packed,255,2,nearest,[](auto){return palette::Color{};});});
-    invalid([&]{palette::update(packed,1,2,nearest,[](auto index){
+    reject([&]{palette::decode(source.data(),767,nearest);}, acceptedPage);
+    reject([&]{palette::decode(nullptr,768,nearest);}, acceptedPage);
+    reject([&]{palette::update(packed,255,2,nearest,[](auto){return palette::Color{};});}, acceptedPage);
+    reject([&]{palette::update(packed,1,2,nearest,[](auto index){
         return palette::Color{1,2,std::uint8_t(index==1 ? 3 : 64)};
-    },&native);});
+    },&native);}, acceptedPage);
     check(native==raw && packed==original,"partial invalid palette published");
     const auto change=[](auto) {return palette::Color{11,24,63};};
     check(palette::update(packed,16,12,upper,change,&native) &&
@@ -91,11 +98,11 @@ void pages() {
     list={1};
     check(update() && page.pixels()==Pixels{10,17,17,13,17,18},"new base and stamp");
     source.count=7;
-    invalid(update);
+    reject(update, acceptedPage);
     source.count=8;
     check(!update(),"invalid source displaced valid page");
     list.push_back(-2);
-    invalid(update);
+    reject(update, acceptedPage);
     list.pop_back();
     check(update() && page.pixels()==Pixels{10,17,17,13,17,18},"redraw after command failure");
     page.reset();

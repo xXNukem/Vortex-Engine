@@ -3,7 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
+#include <vector>
 
 namespace vortex {
 
@@ -16,27 +20,44 @@ PreparedRaySurface prepareRaySurface(Point a, Point b, Point camera,
             cross(edge, {camera.x - a.x, camera.y - a.y}) < 0,a,b};
 }
 
-std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface,
-                                               Point direction)
-{
-    // Skip the U division unless the ray reaches the segment in front of the camera.
-    const double denominator = cross(direction, surface.edge);
-    if (std::abs(denominator) < rayParallelTolerance) return std::nullopt;
-    const double t = surface.numerator / denominator;
-    if (!(t > 1e-6)) return std::nullopt;
-    const double u = cross(surface.delta, direction) / denominator;
-    if (u >= -rayEndpointTolerance && u <= 1 + rayEndpointTolerance)
-        return SegmentHit{t, std::clamp(u, 0.0, 1.0)};
-    return std::nullopt;
+namespace {
+constexpr double infinity = std::numeric_limits<double>::infinity();
+
+bool supportedGridPoint(Point point) {
+    constexpr double limit = 262144;
+    return std::abs(point.x) <= limit && std::abs(point.y) <= limit;
 }
 
-static Point surfacePoint(const PreparedRaySurface& wall,double position) {
+// The indexed scan stores accepted hits directly in its scratch array.
+// Keep std::optional outside the inner wall loop, including in Debug.
+bool intersect(const PreparedRaySurface& surface, const Point& direction, SegmentHit& hit) {
+    const double denominator = cross(direction, surface.edge);
+    if (std::abs(denominator) < rayParallelTolerance) return false;
+    constexpr double minimumDepth = 1e-6;
+    const double t = surface.numerator / denominator;
+    if (!(t > minimumDepth)) return false;
+    const double u = cross(surface.delta, direction) / denominator;
+    if (!(u >= -rayEndpointTolerance && u <= 1 + rayEndpointTolerance)) return false;
+    hit = {t, std::clamp(u, 0.0, 1.0)};
+    return true;
+}
+
+Point surfacePoint(const PreparedRaySurface& wall,double position) {
     // Use the nearest anchor. In particular, a clamped endpoint must
     // reproduce its authored value even if finish - start rounded.
     const auto anchor=position>.5 ? wall.finish : wall.start;
     const auto offset=position>.5 ? position-1 : position;
     return {std::fma(wall.edge.x,offset,anchor.x),
             std::fma(wall.edge.y,offset,anchor.y)};
+}
+
+} // namespace
+
+std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface, Point direction)
+{
+    SegmentHit hit;
+    if (!intersect(surface, direction, hit)) return std::nullopt;
+    return hit;
 }
 
 void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface& wall,
@@ -57,21 +78,22 @@ RayHit castDynamicSurfaces(const PreparedRayScene& scene, Point direction, RayHi
 {
     // A dynamic surface replaces the current hit only if strictly nearer.
     for (const auto& surface : scene.dynamicSurfaces) {
-        const auto intersection = intersectPreparedRay(surface, direction);
-        if (intersection && intersection->distance < hit.distance)
-            hit = {intersection->distance, surface.material, intersection->position,
-                   surface.textureSpan,surfacePoint(surface,intersection->position)};
+        SegmentHit intersection;
+        if (intersect(surface, direction, intersection) && intersection.distance < hit.distance)
+            hit = {intersection.distance, surface.material, intersection.position,
+                   surface.textureSpan, surfacePoint(surface, intersection.position)};
     }
     return hit;
 }
 
 RayHit castPreparedSceneRay(const PreparedRayScene& scene, Point direction)
 {
-    RayHit hit{std::numeric_limits<double>::infinity(), 0};
+    RayHit hit{infinity, 0};
     bool hitFacesCamera = false;
     for (const auto& wall : scene.walls) {
-        const auto intersection = intersectPreparedRay(wall, direction);
-        if (intersection) considerWallHit(hit, hitFacesCamera, wall, *intersection);
+        SegmentHit intersection;
+        if (intersect(wall, direction, intersection))
+            considerWallHit(hit, hitFacesCamera, wall, intersection);
     }
     return castDynamicSurfaces(scene, direction, hit);
 }
@@ -80,7 +102,7 @@ struct StaticRayGrid::SegmentBounds {
     struct Box { Point low, high; };
 
     std::vector<Box> bounds;
-    Point low{INFINITY, INFINITY}, high{-INFINITY, -INFINITY};
+    Point low{infinity, infinity}, high{-infinity, -infinity};
     double maxEdge = 0;
     bool supported = true;
 };
@@ -88,10 +110,7 @@ struct StaticRayGrid::SegmentBounds {
 void StaticRayGrid::SegmentVisitor::operator()(Point a, Point b) const
 {
     auto& [boxes, low, high, maxEdge, supported] = *bounds;
-    const auto supportedPoint = [](Point point) {
-        return std::abs(point.x) <= 262144 && std::abs(point.y) <= 262144;
-    };
-    if (!supported || !supportedPoint(a) || !supportedPoint(b)) {
+    if (!supported || !supportedGridPoint(a) || !supportedGridPoint(b)) {
         supported = false;
         return;
     }
@@ -197,7 +216,7 @@ RayHit StaticRayGrid::castWithScratch(const PreparedRayScene& scene, Point camer
 {
     const double magnitude = std::max(std::abs(direction.x), std::abs(direction.y));
     if (!valid() || wallCount_ != scene.walls.size() ||
-        !(std::abs(camera.x) <= 262144 && std::abs(camera.y) <= 262144 &&
+        !(supportedGridPoint(camera) &&
           std::isfinite(direction.x) && std::isfinite(direction.y) &&
           magnitude >= 0.25 && magnitude <= 4)) {
         if (testedWalls) *testedWalls += scene.walls.size();
@@ -209,7 +228,7 @@ RayHit StaticRayGrid::castWithScratch(const PreparedRayScene& scene, Point camer
     const auto* walls = scene.walls.data();
     const auto count = collect(camera, direction, backtrack, walls, testedWalls, scratch);
     if (visitedCells) *visitedCells += count;
-    RayHit hit{std::numeric_limits<double>::infinity(), 0};
+    RayHit hit{infinity, 0};
     bool hitFacesCamera = false;
     // Replay only accepted intersections in the original wall order.
     for (std::size_t block = 0; block < hitMasks_.size(); ++block) {
@@ -237,33 +256,27 @@ int StaticRayGrid::cell(double position, double origin)
     return static_cast<int>((position - origin) / cellSize);
 }
 
-bool StaticRayGrid::clipAxis(double start, double speed, double low, double high,
-                     double& entry, double& exit)
-{
-    return detail::clipAxis(start, speed, low, high, entry, exit);
-}
-
 unsigned StaticRayGrid::collect(Point camera, Point direction, double backtrack,
                  const PreparedRaySurface* walls, std::size_t* testedWalls, Scratch scratch) const
 {
-    double entry = -backtrack, exit = INFINITY;
-    if (!clipAxis(camera.x, direction.x, origin_.x, origin_.x + width_ * cellSize, entry, exit) ||
-        !clipAxis(camera.y, direction.y, origin_.y, origin_.y + height_ * cellSize, entry, exit))
+    double entry = -backtrack, exit = infinity;
+    if (!detail::clipAxis(camera.x, direction.x, origin_.x, origin_.x + width_ * cellSize, entry, exit) ||
+        !detail::clipAxis(camera.y, direction.y, origin_.y, origin_.y + height_ * cellSize, entry, exit))
         return 0;
 
     const Point start{camera.x + entry * direction.x, camera.y + entry * direction.y};
     int x = std::clamp(cell(start.x, origin_.x), 0, width_ - 1);
     int y = std::clamp(cell(start.y, origin_.y), 0, height_ - 1);
     const int stepX = direction.x < 0 ? -1 : 1, stepY = direction.y < 0 ? -1 : 1;
-    const double deltaX = direction.x == 0 ? INFINITY : cellSize / std::abs(direction.x);
-    const double deltaY = direction.y == 0 ? INFINITY : cellSize / std::abs(direction.y);
-    double nextX = direction.x == 0 ? INFINITY :
+    const double deltaX = direction.x == 0 ? infinity : cellSize / std::abs(direction.x);
+    const double deltaY = direction.y == 0 ? infinity : cellSize / std::abs(direction.y);
+    double nextX = direction.x == 0 ? infinity :
         (origin_.x + (x + (stepX > 0)) * cellSize - start.x) / direction.x;
-    double nextY = direction.y == 0 ? INFINITY :
+    double nextY = direction.y == 0 ? infinity :
         (origin_.y + (y + (stepY > 0)) * cellSize - start.y) / direction.y;
 
     unsigned count = 0;
-    double nearest = INFINITY, stop = INFINITY;
+    double nearest = infinity, stop = infinity;
     // DDA times are relative to entry. Allow for determinant error in t
     // (the same bound used by backtrack) and for grid crossing roundoff.
     const double margin = 2 * backtrack - entry;
@@ -280,17 +293,10 @@ unsigned StaticRayGrid::collect(Point camera, Point direction, double backtrack,
             for (; pending; pending &= pending - 1) {
                 const auto bit = firstBit(pending);
                 const auto id = mask.block * 64 + bit;
-                const auto& wall = walls[id];
                 if (testedWalls) ++*testedWalls;
-                // Preserve the in-loop checks: sharing the optional intersection
-                // path adds spills in unoptimized builds.
-                const double denominator = cross(direction, wall.edge);
-                if (std::abs(denominator) < rayParallelTolerance) continue;
-                const double t = wall.numerator / denominator;
-                if (!(t > 1e-6)) continue;
-                const double u = cross(wall.delta, direction) / denominator;
-                if (!(u >= -rayEndpointTolerance && u <= 1 + rayEndpointTolerance)) continue;
-                intersections[id] = {t, std::clamp(u, 0.0, 1.0)};
+                auto& hit = intersections[id];
+                if (!intersect(walls[id], direction, hit)) continue;
+                const double t = hit.distance;
                 accepted[mask.block] |= std::uint64_t{1} << bit;
                 if (t < nearest) {
                     nearest = t;

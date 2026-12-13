@@ -2,8 +2,10 @@
 #include "vortex/core/math/fixed_point.h"
 #include "vortex/render/first_person/raycast/raycast_geometry.h"
 #include "vortex/render/first_person/sprites/sprite_sampling.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 
 namespace vortex::first_person {
@@ -35,7 +37,9 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
     const Wide depthDelta = delta.depth, lateralDelta = delta.lateral;
     Endpoint b{a.z + depthDelta, a.lateral + lateralDelta, 0, last, 0};
     out.firstDepth = a.z;
-    const Wide center = (view.width / 2) * unit;
+    // Both projection paths use the native integer centre, including odd widths.
+    const int logicalCenter = view.width / 2;
+    const Wide center = logicalCenter * unit;
     // A clipped endpoint may cross only its outward viewport edge. If it lies
     // behind both side planes, the opposite-plane rejection takes precedence.
     const bool increasing = double(lateralDelta) * a.z > double(depthDelta) * a.lateral;
@@ -84,13 +88,13 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
         auto physicalEdge = [&](const Endpoint &p) {
             if (p.z <= 0)
                 return p.screen <= center ? 0.0 : double(view.width * view.scale);
-            return (view.width / 2 + double(view.focalPixels) * p.lateral / p.z) * view.scale;
+            return (logicalCenter + double(view.focalPixels) * p.lateral / p.z) * view.scale;
         };
         const double first = physicalEdge(a), lastEdge = physicalEdge(b);
         const int past = sprites::coverageEdge(std::max(first, lastEdge), view.width * view.scale);
         for (int x = sprites::coverageEdge(std::min(first, lastEdge), view.width * view.scale); x < past;
              ++x) {
-            const double ray = ((x + 0.5) / view.scale - view.width / 2) / view.focalPixels;
+            const double ray = ((x + 0.5) / view.scale - logicalCenter) / view.focalPixels;
             const auto hit = intersectPreparedRay(surface, {1, ray});
             if (!hit || hit->distance < 1)
                 continue;
@@ -108,10 +112,10 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
             math::fixedFloor<(1 << 26)>(fixedProduct(b.u - a.u - linear, reciprocal) * reciprocal);
         Wide phase = a.u * 1024, step = fixedProduct(linear, reciprocal) + curvature;
         const Wide depthStep = math::fixedFloor<(1 << 26)>(depthDelta * reciprocal);
+        const Wide change = std::abs(b.height - a.height);
         for (Wide i = 0; i < count; ++i) {
             const Wide x = a.screen / unit + (b.screen >= a.screen ? i : -i);
             // Nearest-error raster for a shallow slope, inverse error walk for a steep one.
-            const Wide change = std::abs(b.height - a.height);
             const Wide advance = change <= count
                                      ? (2 * i * change + count) / (2 * count)
                                      : (i ? ((2 * i - 1) * change + 2 * count - 1) / (2 * count) : 0);

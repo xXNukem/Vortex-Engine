@@ -1,15 +1,19 @@
+#include "test_check.h"
+
 #include "vortex/audio/channel_pair.h"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
-#include <stdexcept>
+#include <optional>
+#include <vector>
 
 namespace {
 using namespace vortex::audio;
 
-void check(bool value,const char* message) {
-    if (!value) throw std::runtime_error(message);
-}
+using vortex_test::check;
+using vortex_test::reject;
 
 void admission() {
     Mixer mixer({2,2});
@@ -93,9 +97,7 @@ void composition() {
     track.mix(2.,2.,[&](double){++calls;return 0.f;});
     check(calls==4 && track.finish(.75f)==std::vector<float>{.5f,.75f,.5f,.75f,-.75f} &&
           track.finish().empty(),"Track order, extent or final clipping changed");
-    try { track.mix(-.1,1,[](double){return 0.f;}); }
-    catch (const std::invalid_argument&) { return; }
-    throw std::runtime_error("Negative offset accepted");
+    reject([&] { track.mix(-.1, 1, [](double) { return 0.f; }); }, "Negative offset accepted");
 }
 }
 

@@ -2,8 +2,15 @@
 #include "vortex/core/geometry/sliding_opening.h"
 #include "vortex/core/geometry/slide.h"
 #include "vortex/core/rational_time.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <initializer_list>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 

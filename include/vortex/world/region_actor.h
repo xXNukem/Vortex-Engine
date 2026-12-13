@@ -1,7 +1,15 @@
 #pragma once
 
+#include "vortex/core/math/constants.h"
 #include "vortex/core/math/heading.h"
 #include "vortex/world/actor_motion.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex {
 
@@ -106,21 +114,7 @@ struct RegionActorMotion {
 
         auto next=pose;
         RegionActorStep result{{pose.position}};
-        const double half=turnUnits*.5;
-        bool approach=true;
-        if (order.target) {
-            const double target=std::atan2(order.target->y-next.position.y,
-                                           order.target->x-next.position.x)*half/math::pi;
-            const double arc=std::remainder(target-next.heading,turnUnits);
-            const auto response=turn(std::abs(arc));
-            if (!(response.amount>=0 && response.amount<=turnUnits))
-                throw std::invalid_argument("Invalid actor turn");
-            if (response.amount>0) {
-                const auto angle=std::llround(next.heading+std::copysign(response.amount,arc));
-                next.heading=unsigned((angle+turnUnits)%turnUnits);
-            }
-            approach=response.approach;
-        }
+        const bool approach = !order.target || steer(next, *order.target, turn);
         if (approach && order.distance) {
             attempt(static_cast<const RegionActorPose&>(next));
             result.attempted=true;
@@ -150,24 +144,46 @@ struct RegionActorMotion {
             result.displaced=next.position.x!=pose.position.x || next.position.y!=pose.position.y;
         }
 
-        if (cycle.trigger==PhaseTrigger::tick ||
-            (cycle.trigger==PhaseTrigger::attempt && result.attempted) ||
-            (cycle.trigger==PhaseTrigger::displacement && result.displaced)) {
-            result.advanced=true;
-            result.reversed=cycle.viewAngle &&
-                std::abs(std::remainder(*cycle.viewAngle*half/math::pi-next.heading,turnUnits))<half*.5;
-            const auto stride=std::int64_t(cycle.stride);
-            auto phase=std::int64_t(next.phase)+(result.reversed ? -stride : stride);
-            result.wrapped=phase<cycle.first || phase>=cycle.limit;
-            if (result.wrapped) {
-                phase+=result.reversed ? period : -period;
-                if (cycle.mirror==MirrorOnWrap::both ||
-                    (cycle.mirror==MirrorOnWrap::forward && !result.reversed)) next.mirrored=!next.mirrored;
-            }
-            next.phase=int(phase);
-        }
-        pose=next;
+        if (actor_detail::advancesPhase(cycle.trigger, result.attempted, result.displaced))
+            animate(next, cycle, period, result);
+        pose = next;
         return result;
+    }
+
+private:
+    template<class Turn>
+    bool steer(RegionActorPose& next, Point goal, Turn& turn) const {
+        const double halfTurn = turnUnits * .5;
+        const double target = std::atan2(goal.y - next.position.y, goal.x - next.position.x)
+                            * halfTurn / math::pi;
+        const double arc = std::remainder(target - next.heading, turnUnits);
+        const auto response = turn(std::abs(arc));
+        if (!(response.amount >= 0 && response.amount <= turnUnits))
+            throw std::invalid_argument("Invalid actor turn");
+        if (response.amount > 0) {
+            const auto angle = std::llround(next.heading + std::copysign(response.amount, arc));
+            next.heading = unsigned((angle + turnUnits) % turnUnits);
+        }
+        return response.approach;
+    }
+
+    void animate(RegionActorPose& next, const MovementCycle& cycle, std::int64_t period,
+                 RegionActorStep& result) const {
+        const double halfTurn = turnUnits * .5;
+        result.advanced = true;
+        result.reversed = cycle.viewAngle &&
+            std::abs(std::remainder(*cycle.viewAngle * halfTurn / math::pi - next.heading, turnUnits))
+                < halfTurn * .5;
+        const auto stride = std::int64_t(cycle.stride);
+        auto phase = std::int64_t(next.phase) + (result.reversed ? -stride : stride);
+        result.wrapped = phase < cycle.first || phase >= cycle.limit;
+        if (result.wrapped) {
+            phase += result.reversed ? period : -period;
+            if (cycle.mirror == MirrorOnWrap::both ||
+                (cycle.mirror == MirrorOnWrap::forward && !result.reversed))
+                next.mirrored = !next.mirrored;
+        }
+        next.phase = int(phase);
     }
 };
 }

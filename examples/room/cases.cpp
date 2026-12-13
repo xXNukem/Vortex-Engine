@@ -1,18 +1,30 @@
-#include "room_view.h"
-#include <vortex/render/first_person/render_workers.h>
-#include "mechanism_cases.h"
-#include "sector_scene.h"
-#include <vortex/core/graphics/vector_map.h>
-#include <vortex/core/graphics/grid_map.h>
-#include <vortex/world/navigation.h>
-#include "light_scene.h"
 #include "field_scene.h"
 #include "grid_scene.h"
 #include "light_reference.h"
+#include "light_scene.h"
+#include "mechanism_cases.h"
+#include "room_view.h"
+#include "sector_scene.h"
+
+#include <vortex/audio/channel_pair.h>
+#include <vortex/core/graphics/grid_map.h>
 #include <vortex/core/graphics/indexed_layers.h>
 #include <vortex/core/graphics/indexed_page.h>
-#include <vortex/audio/channel_pair.h>
+#include <vortex/core/graphics/vector_map.h>
+#include <vortex/render/first_person/render_workers.h>
+#include <vortex/world/navigation.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 void require(bool ok,const char* message) {
@@ -139,7 +151,7 @@ void sequenceCase() {
             RoomView observer(setup);
             for (unsigned tick=0;tick<18;++tick) {
                 room.advance(tick);
-                require(!room.impacts && !room.pcm && room.trails.empty(),"inactive optional systems");
+                require(!room.impacts && room.pcm == 0 && room.trails.empty(),"inactive optional systems");
                 const auto& pixels=observer.draw(room);
                 require(pixels.size()==128*80 && (pixels.at(4*128+4)>>24)>0,"unlit or partial scene");
             }
@@ -161,12 +173,12 @@ void navigationCase() {
         play.reset();
     }
     for (bool block:{false,true}) {
-        std::vector<int> crossed;
+        std::vector<std::size_t> crossed;
         auto hit=vortex::navigation::blockedAlongSegment(2,0,0,[](auto node,auto visit) {
             if (node==0) {visit(1,1,.2);visit(2,1,.8);}
             else visit(3,0,.5);
         },[&](auto,auto edge){crossed.push_back(edge);return block && edge==2;});
-        require(hit==block && crossed==std::vector<int>{1,3,2},"third crossing");
+        require(hit==block && crossed==std::vector<std::size_t>{1,3,2},"third crossing");
     }
 }
 void regionCase() {
@@ -232,7 +244,7 @@ void mapCase() {
     const auto labels=projection->labels<unsigned>(sites,{1,2,1,6,40},
         {{30,20,3,3}},[](auto,auto){return PixelPoint{2,2};});
     require(labels.size()==1 && labels[0].count==2,"shared portal label");
-    labels[0].draw(canvas,3u,1u,2u);
+    labels[0].draw<std::uint32_t>(canvas, 3, 1, 2);
     require(pixels[20*61+30]==3,"leader endpoint");
     constexpr GridMap grid{{5,3},{3,3},{1,1},2};
     IndexedLayers layers(4);
@@ -411,8 +423,16 @@ int main(int argc,char** argv) try {
     else if (name=="navigation") navigationCase();
     else if (name=="regions") {regionCase();room_test::sectorMovement();room_test::sectorScene();}
     else if (name=="neighborhoods") room_test::neighborhoods();
-    else if (name=="timing") room_test::timing();
-    else if (name=="effects") room_test::leavesAndMarks();
+    else if (name == "timing") {
+        room_test::stageTiming();
+        room_test::frameTiming();
+        room_test::presentationTiming();
+        room_test::synchronizedAnimation();
+    } else if (name == "effects") {
+        room_test::panelOrder();
+        room_test::flightAndBurst();
+        room_test::starsAndMarks();
+    }
     else if (name=="lighting") lightCase();
     else if (name=="grid") gridCase();
     else if (name=="map") mapCase();

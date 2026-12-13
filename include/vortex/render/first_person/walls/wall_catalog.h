@@ -2,6 +2,11 @@
 
 #include "vortex/core/graphics/texture_bank.h"
 #include "vortex/render/first_person/scene_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 
 namespace vortex::first_person {

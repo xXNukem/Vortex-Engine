@@ -1,18 +1,37 @@
-#include <vortex/core/math/random.h>
 #include "vortex/effects/impact_response.h"
+#include "emission_checks.h"
+
+#include <vortex/core/math/constants.h>
+#include <vortex/core/math/random.h>
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstdint>
 
 namespace vortex::effects {
 namespace {
-constexpr double pi=3.14159265358979323846;
+using math::pi;
 double clamp01(double x) { return std::clamp(x,0.0,1.0); }
 double lerp(double a,double b,double t) { return a+(b-a)*t; }
 using math::random01;
 using math::xorShift32;
-bool finite(Vec3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
+bool validEvent(const DamageEvent& event) {
+    return emission::finite(event.point) && emission::finite(event.direction) &&
+           std::isfinite(event.damage) && std::isfinite(event.healthBefore) &&
+           std::isfinite(event.maximumHealth) && std::isfinite(event.impulse) &&
+           std::isfinite(event.explosionRadius) && std::isfinite(event.radiality) &&
+           std::isfinite(event.intensity) && event.intensity > 0;
+}
+
+bool validPreset(const ImpactPreset& preset) {
+    return preset.minParticles <= preset.maxParticles && preset.hardCap &&
+           preset.coneMin >= 0 && preset.coneMax >= preset.coneMin && preset.coneMax <= pi &&
+           std::isfinite(preset.referenceImpulse) && preset.referenceImpulse > 0 &&
+           std::isfinite(preset.referenceExplosionRadius) && preset.referenceExplosionRadius > 0 &&
+           preset.backSprayFraction >= 0 && preset.backSprayFraction <= 1 &&
+           emission::validRanges(preset, preset.firstMaterial);
+}
+
 Vec3 normalized(Vec3 v)
 {
     const double length=std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z);
@@ -24,23 +43,7 @@ Vec3 normalized(Vec3 v)
 ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset& p)
 {
     ImpactResponse result;
-    if (!finite(e.point)||!finite(e.direction)||
-        !std::isfinite(e.damage)||!std::isfinite(e.healthBefore)||
-        !std::isfinite(e.maximumHealth)||!std::isfinite(e.impulse)||
-        !std::isfinite(e.explosionRadius)||!std::isfinite(e.radiality)||
-        !std::isfinite(e.intensity)||e.intensity<=0||
-        p.minParticles>p.maxParticles||!p.hardCap||
-        !std::isfinite(p.speedMin)||!std::isfinite(p.speedMax)||p.speedMin<0||p.speedMax<p.speedMin||
-        !std::isfinite(p.lifetime)||p.lifetime<=0||
-        !std::isfinite(p.gravity)||!std::isfinite(p.horizontalDamping)||p.horizontalDamping<0||
-        !std::isfinite(p.markSizeMin)||!std::isfinite(p.markSizeMax)||p.markSizeMin<=0||p.markSizeMax<p.markSizeMin||
-        !std::isfinite(p.decalChance)||p.decalChance<0||p.decalChance>1||
-        !std::isfinite(p.coneMin)||!std::isfinite(p.coneMax)||p.coneMin<0||p.coneMax>pi||p.coneMax<p.coneMin||
-        !std::isfinite(p.referenceImpulse)||p.referenceImpulse<=0||
-        !std::isfinite(p.referenceExplosionRadius)||p.referenceExplosionRadius<=0||
-        !p.materialVariants||p.firstMaterial>std::numeric_limits<std::uint32_t>::max()-(p.materialVariants-1)||
-        !std::isfinite(p.backSprayFraction)||p.backSprayFraction<0||p.backSprayFraction>1||
-        !std::isfinite(p.originJitter)||p.originJitter<0||p.originJitter>10000) return result;
+    if (!validEvent(e) || !validPreset(p)) return result;
 
     const double maximum=std::max(1.0,e.maximumHealth),damage=std::max(0.0,e.damage);
     const double relative=clamp01(damage/maximum);
@@ -51,8 +54,10 @@ ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset
     // Port of Outpost 33's weighted response calculation (0.40/0.20/0.15/0.15/0.10).
     result.severity=clamp01(relative*.40+overkill*.20+impulse*.15+explosion*.15+hits*.10);
     result.radiality=clamp01(std::max(e.radiality,explosion));
-    const double total=lerp(double(p.minParticles),double(p.maxParticles),result.severity)*std::clamp(e.intensity,0.0,3.0);
-    result.requested=std::min(p.hardCap,unsigned(std::clamp(std::lround(total),0l,long(p.hardCap))));
+    const double total = lerp(double(p.minParticles), double(p.maxParticles), result.severity) *
+                         std::clamp(e.intensity, 0.0, 3.0);
+    // A 32-bit long cannot represent the full unsigned particle budget.
+    result.requested = static_cast<unsigned>(std::llround(std::min(total, double(p.hardCap))));
     if (!result.requested) return result;
 
     const Vec3 forward=normalized(e.direction);

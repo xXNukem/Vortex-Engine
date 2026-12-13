@@ -2,6 +2,8 @@
 #include <vortex/gpu/copy_pass.h>
 #include "submit_commands.h"
 #include <SDL3/SDL.h>
+
+#include <cstdint>
 #include <cstring>
 
 bool vortex::gpu::uploadRgba(SDL_GPUDevice* gpu, SDL_GPUTexture* texture, const Uint8* pixels, Uint32 width, Uint32 height, Uint32 x, Uint32 y) {

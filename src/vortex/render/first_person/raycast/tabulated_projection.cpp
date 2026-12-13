@@ -1,34 +1,34 @@
-#include "vortex/core/math/fixed_point.h"
 #include <vortex/render/first_person/raycast/tabulated_projection.h>
+
+#include "../grid_arithmetic.h"
+
 #include <vortex/render/first_person/raycast/raycast_geometry.h>
 #include <vortex/render/first_person/render_workers.h>
+
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person {
 namespace {
-bool vertical(unsigned face) { return face==gridMinX || face==gridMaxX; }
-int checked(std::int64_t n) {
-    if (n < std::numeric_limits<int>::min() || n > std::numeric_limits<int>::max())
-        throw std::overflow_error("Grid projection exceeds fixed-point range");
-    return static_cast<int>(n);
-}
-int product(int a, int b) {
-    const auto p = std::int64_t(a) * b;
-    return checked(math::fixedFloor<65536>(p));
-}
+bool verticalFace(unsigned face) { return face==gridMinX || face==gridMaxX; }
+constexpr GridArithmetic gridMath{"Grid projection exceeds fixed-point range"};
+
 CrossingAxis axis(unsigned pos, unsigned along, int sign, int alongSign, int basis, int alongBasis, int slope) {
     if (slope < 0) throw std::invalid_argument("Negative slope magnitude");
-    const int step = checked(std::int64_t(sign)*basis + std::int64_t(alongSign)*product(alongBasis,slope));
+    const int alongStep = gridMath.product16(alongBasis, slope);
+    const int step = gridMath.narrow(std::int64_t(sign) * basis + std::int64_t(alongSign) * alongStep);
     if (step <= 0) throw std::invalid_argument("Nonpositive crossing depth step");
     const auto first = [&](int increment) {
-        const int part = product(pos & 65535, increment);
+        const int part = gridMath.product16(pos & 65535, increment);
         return sign > 0 ? increment - part : part;
     };
     return {int(pos >> 16), sign, first(step), step,
-            checked(int(along & 65535) + std::int64_t(alongSign)*first(slope)), alongSign*slope};
+            gridMath.narrow(int(along & 65535) + std::int64_t(alongSign)*first(slope)), alongSign*slope};
 }
 }
 
@@ -38,10 +38,10 @@ FixedDirection tableDirection(const std::int32_t* quarter, std::size_t count, in
     int angle = heading % turn;
     if (angle < 0) angle += turn;
     const auto a = static_cast<std::uint16_t>(angle);
-    const auto i = angle % count;
+    const auto i = std::size_t(angle) % count;
     const auto s = quarter[i], c = quarter[count-1-i];
     if (s < 0 || c < 0 || s > 65536 || c > 65536) throw std::invalid_argument("Invalid direction magnitude");
-    switch (angle / count) {
+    switch (std::size_t(angle) / count) {
     case 0: return {a, c, s};
     case 1: return {a, -s, c};
     case 2: return {a, -c, -s};
@@ -59,20 +59,21 @@ void tableColumns(const std::int32_t* quarter, std::size_t count,
     const int* offsets, int nativeWidth, int scale, int heading,std::vector<FixedDirection>& rays) {
     if (!offsets || nativeWidth < 4 || nativeWidth%2 || scale < 1)
         throw std::invalid_argument("Invalid projection width or scale");
-    const int width = checked(std::int64_t(nativeWidth)*scale);
-    const int centre = width/2;
+    const int width = gridMath.narrow(std::int64_t(nativeWidth)*scale);
+    const int centre = width / 2;
+    const int nativeCentre = nativeWidth / 2;
     rays.resize(width);
     for (int i=0; i<width; ++i) {
         const double source = i <= centre ? double(i)/scale :
-            nativeWidth/2 + double(i-centre)*(nativeWidth/2-1)/(centre-1);
+            nativeCentre + double(i - centre) * (nativeCentre - 1) / (centre - 1);
         const int left=int(source), right=std::min(left+1,nativeWidth-1);
         const auto offset=std::lround(offsets[left]+(source-left)*(double(offsets[right])-offsets[left]));
-        rays[i]=tableDirection(quarter,count,checked(std::int64_t(heading)+offset));
+        rays[i]=tableDirection(quarter,count,gridMath.narrow(std::int64_t(heading)+offset));
     }
 }
 
 int CrossingAxis::depth(int entered) const {
-    return checked(first_depth + (sign*(std::int64_t(entered)-cell)-1)*depth_step);
+    return gridMath.narrow(first_depth + (sign*(std::int64_t(entered)-cell)-1)*depth_step);
 }
 std::uint16_t CrossingAxis::coordinate(int entered) const {
     return std::uint16_t(first_coordinate + (sign*(std::int64_t(entered)-cell)-1)*coordinate_step);
@@ -88,13 +89,14 @@ bool GridProjection::simultaneous(int cx,int cy) const {
     return cx!=x.cell && cy!=y.cell && x.depth(cx)==y.depth(cy);
 }
 FixedCrossing GridProjection::crossing(const RayCellInterval& cell,unsigned face,bool inset) const {
-    const bool vertical=face==gridMinX || face==gridMaxX;
+    const bool vertical = verticalFace(face);
     const auto& axis=vertical ? x : y;
     const int entered=vertical ? cell.x : cell.y;
     FixedCrossing hit{axis.depth(entered),axis.coordinate(entered)};
     if (inset) {
         const int quarter=axis.depth_step/4;
-        hit.depth=checked(std::int64_t(hit.depth)+((cell.entryFaces&face) ? quarter : axis.depth_step-3*quarter));
+        const int insetStep = (cell.entryFaces & face) ? quarter : axis.depth_step - 3 * quarter;
+        hit.depth = gridMath.narrow(std::int64_t(hit.depth) + insetStep);
         const bool diagonal=(cell.entryFaces&(gridMinX|gridMaxX)) && (cell.entryFaces&(gridMinY|gridMaxY));
         hit.coordinate=diagonal ? 0 : std::uint16_t(2*(std::int64_t(hit.coordinate)+axis.coordinate_step/4-16384));
     }
@@ -129,7 +131,7 @@ std::optional<GridContact> gridCellContact(GridCellShape shape, const GridRay& r
     const unsigned yf = ray.direction.y >= 0 ? gridMinY : gridMaxY;
     if (shape == GridCellShape::full) {
         const unsigned face = c.entryFaces & yf ? yf : xf;
-        const double along = vertical(face) ? ray.origin.y + c.enter * ray.direction.y
+        const double along = verticalFace(face) ? ray.origin.y + c.enter * ray.direction.y
                                             : ray.origin.x + c.enter * ray.direction.x;
         return GridContact{c.enter, along - std::floor(along), face};
     }
@@ -141,7 +143,7 @@ std::optional<GridContact> gridCellContact(GridCellShape shape, const GridRay& r
     for (const unsigned face : {yf, xf}) {
         const double x = c.x + (face == gridMaxX ? .75 : .25);
         const double y = c.y + (face == gridMaxY ? .75 : .25);
-        const Point end = vertical(face) ? Point{x, y + .5} : Point{x + .5, y};
+        const Point end = verticalFace(face) ? Point{x, y + .5} : Point{x + .5, y};
         const auto edge = prepareRaySurface({x,y}, end, ray.origin, 0, 1);
         const auto hit = intersectPreparedRay(edge, ray.direction);
         if (hit && hit->position < 1 && hit->distance >= c.enter && hit->distance < c.leave &&

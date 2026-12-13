@@ -1,8 +1,10 @@
 #pragma once
 #include "integer_line.h"
 #include "color.h"
+
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -40,17 +42,18 @@ public:
         return result;
     }
 
+    // Brightness is uniform. A tint rejects channel indices outside RGB.
     unsigned operator()(unsigned channel,unsigned byte) const {
         if (scale_) {
+            if (channel >= gain_.size()) throw std::out_of_range("Invalid tint channel");
             const auto v=channelLevel(std::uint8_t(byte),ChannelEncoding::nearestSixBits);
             const auto mixed=((std::min(63u,v*gain_[channel])*(*scale_))>>16)+bias_[channel];
             return channelByte(mixed,ChannelEncoding::nearestSixBits)*level_/100;
         }
-        if (format_==ChannelEncoding::nearestSixBits)
-            return channelByte(channelLevel(std::uint8_t(byte),format_)*level_/100,format_);
-        if (format_==ChannelEncoding::upperSixBits) {
-            if (level_==100) return byte;
-            return channelByte(channelLevel(std::uint8_t(byte),format_)*level_/100,format_);
+        if (format_ == ChannelEncoding::upperSixBits && level_ == 100) return byte;
+        if (format_ == ChannelEncoding::nearestSixBits || format_ == ChannelEncoding::upperSixBits) {
+            const auto value = channelLevel(std::uint8_t(byte), format_);
+            return channelByte(value * level_ / 100, format_);
         }
         return byte*level_/100;
     }

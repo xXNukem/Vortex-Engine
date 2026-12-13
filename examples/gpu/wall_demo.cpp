@@ -1,21 +1,32 @@
-#include <vortex/gpu/copy_pass.h>
-#include "vortex/gpu/render_pass.h"
-#include <vortex/gpu/texture_upload.h>
-#include "vortex/gpu/postprocess.h"
-#include <SDL3/SDL.h>
 #include "wall_demo.h"
+
 #include "effect_fixture.h"
-#include "vortex/gpu/materials.h"
-#include "vortex/gpu/device.h"
-#include "vortex/gpu/walls.h"
-#include "vortex/gpu/planes.h"
-#include "vortex/gpu/sprites.h"
-#include "vortex/render/first_person/render_workers.h"
+
+#include <vortex/core/math/constants.h>
+#include <vortex/gpu/copy_pass.h>
+#include <vortex/gpu/device.h>
+#include <vortex/gpu/materials.h>
+#include <vortex/gpu/planes.h>
+#include <vortex/gpu/postprocess.h>
+#include <vortex/gpu/render_pass.h>
+#include <vortex/gpu/sprites.h>
+#include <vortex/gpu/surface_effects.h>
+#include <vortex/gpu/texture_upload.h>
+#include <vortex/gpu/walls.h>
+#include <vortex/render/first_person/render_workers.h>
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <array>
+#include <cinttypes>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <limits>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace vortex;
@@ -36,11 +47,12 @@ struct Scene {
     bool lightingDemo{};
     WallAttenuation attenuation{};
     double spriteReferenceHeight = 150;
-    double door{},reverse{};
+    double door{};
+    bool reverse{};
     static constexpr Rgb flatWall{253,129,17};
-    enum MaterialId : size_t { PatternedPlane=3, FlatPlane, FlatWall };
-    size_t wallId(const RayHit& hit) const {
-        return lightingDemo && hit.type==2 && hit.segmentPosition<0.7 ? size_t(FlatWall) : size_t(hit.type);
+    enum MaterialId : std::size_t { PatternedPlane=3, FlatPlane, FlatWall };
+    std::size_t wallId(const RayHit& hit) const {
+        return lightingDemo && hit.type==2 && hit.segmentPosition<0.7 ? std::size_t(FlatWall) : std::size_t(hit.type);
     }
     static constexpr double repeat = 48;
     Texture patterned{tileWidth,tileHeight,{}}, solid{1,1,{{190,125,241}}};
@@ -65,7 +77,7 @@ struct Scene {
     }
     fp::View view(int w,int h,double phase,bool distantOnly=false) {
         camera = {12*std::sin(phase), 24*std::sin(phase*0.7), 0.19*std::cos(phase)};
-        if(reverse) camera={270,0,3.141592653589793};
+        if (reverse) camera = {270, 0, math::pi};
         rays.walls.clear();
         for (auto s : segments) {
             if(s.material==0) {s.a.x+=door;s.b.x+=door;}
@@ -86,7 +98,34 @@ struct Scene {
     }
 };
 
-SDL_GPUTexture* image(SDL_GPUDevice* gpu, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int w,int h) {
+struct Release {
+    SDL_GPUDevice* device;
+    void operator()(SDL_GPUTexture* texture) const { SDL_ReleaseGPUTexture(device, texture); }
+    void operator()(SDL_GPUTransferBuffer* transfer) const { SDL_ReleaseGPUTransferBuffer(device, transfer); }
+};
+
+using Image = std::unique_ptr<SDL_GPUTexture, Release>;
+using Download = std::unique_ptr<SDL_GPUTransferBuffer, Release>;
+
+Download readbackBuffer(SDL_GPUDevice* gpu, int width, int height) {
+    if (width <= 0 || height <= 0) {
+        SDL_SetError("Invalid demo readback dimensions");
+        return {nullptr, Release{gpu}};
+    }
+    const auto bytes = Uint64(width) * Uint64(height) * 4;
+    if (bytes > std::numeric_limits<Uint32>::max()) {
+        SDL_SetError("Demo readback exceeds the transfer buffer limit");
+        return {nullptr, Release{gpu}};
+    }
+    const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, Uint32(bytes), 0};
+    return {SDL_CreateGPUTransferBuffer(gpu, &info), Release{gpu}};
+}
+
+Uint32 readOpaque(const Uint8* pixel, bool bgra) {
+    return packOpaqueRgb(pixel[bgra ? 2 : 0], pixel[1], pixel[bgra ? 0 : 2]);
+}
+
+Image image(SDL_GPUDevice* gpu, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int w, int h) {
     SDL_GPUTextureCreateInfo info{};
     info.type = SDL_GPU_TEXTURETYPE_2D;
     info.format = format;
@@ -94,23 +133,23 @@ SDL_GPUTexture* image(SDL_GPUDevice* gpu, SDL_GPUTextureFormat format, SDL_GPUTe
     info.width = w;
     info.height = h;
     info.layer_count_or_depth = info.num_levels = 1;
-    return SDL_CreateGPUTexture(gpu,&info);
+    return {SDL_CreateGPUTexture(gpu, &info), Release{gpu}};
 }
 
 struct Demo {
     SDL_GPUDevice* gpu;
     SDL_GPUTextureFormat format;
     gpu::Walls walls{gpu};
-    Scene scene;
+    Scene scene{};
     gpu::Planes planes{gpu};
+    sprites::Bank bank{};
     gpu::Sprites sprites{gpu};
-    sprites::Bank bank;
-    std::vector<sprites::Instance> objects;
-    std::vector<double> columnDepth;
+    std::vector<sprites::Instance> objects{};
+    std::vector<double> columnDepth{};
     bool spriteMode{},effectMode{},fishMode{};
     gpu::Postprocess post{gpu};
     gpu::SurfaceEffects paint{gpu};
-    EffectFixture fixture;
+    EffectFixture fixture{};
     double effectPrep{},effectUpload{},spritePrep{};
 
     void spriteBank() {
@@ -127,11 +166,11 @@ struct Demo {
             bank.images.push_back(std::move(im));
         }
     }
-    void populate(size_t count) {
+    void populate(std::size_t count) {
         objects={{85,22,10,31,0},{85,22,10,31,1,true},{85+4e-9,22,10,31,2,false,true,false,true},
             {125,36,13,39,1,false,true},{165,-8,69,34,0},{48,-38,0,45,2,true,true},
             {114.5,-3,30,8,2,false,false,true},{55,8,12,60,1,false,false,false,false,8}};
-        for (size_t n=objects.size();n<count;++n)
+        for (std::size_t n=objects.size();n<count;++n)
             objects.push_back({double(45+n*23%137),double(int(n*31%201)-100),double(4+n*5%34),
                 double(8+n*7%25),n%3,(n&1)!=0,(n&2)!=0});
     }
@@ -140,7 +179,7 @@ struct Demo {
         auto& d=*static_cast<const Demo*>(ctx);
         return d.materials.wall(d.scene.wallId(hit),Scene::texX(hit));
     }
-    SDL_GPUTexture* depth{};
+    Image depth{nullptr, Release{gpu}};
     int width{},height{};
     bool good = true;
     double phase{};
@@ -168,9 +207,6 @@ struct Demo {
         effectUpload=(SDL_GetTicksNS()-start)/1e6;
         return ok;
     }
-    ~Demo() {
-        if (depth) SDL_ReleaseGPUTexture(gpu,depth);
-    }
     bool init() {
         if (spriteMode) {
             spriteBank();
@@ -181,6 +217,7 @@ struct Demo {
         if (!walls.initialize(format)) return false;
         if (scene.planesEnabled && !planes.initialize(format)) return false;
         std::vector<gpu::SurfaceMaterial> sources;
+        sources.reserve(scene.tiles.size() + (scene.planesEnabled ? 2 : 0) + (scene.lightingDemo ? 1 : 0));
         for (const auto& t:scene.tiles) sources.push_back({&t,{}});
         if (scene.planesEnabled) {
             sources.push_back({&scene.patterned,{}});
@@ -191,10 +228,9 @@ struct Demo {
     }
     bool resize(int w,int h) {
         if (w == width && h == height) return true;
-        auto* next = image(gpu,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,w,h);
+        auto next = image(gpu,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,w,h);
         if (!next) return false;
-        if (depth) SDL_ReleaseGPUTexture(gpu,depth);
-        depth = next;
+        depth = std::move(next);
         width = w;
         height = h;
         return true;
@@ -206,7 +242,7 @@ struct Demo {
         target.store_op = SDL_GPU_STOREOP_STORE;
         target.clear_color.a = 1;
         SDL_GPUDepthStencilTargetInfo z{};
-        z.texture = depth;
+        z.texture = depth.get();
         z.load_op = target.load_op;
         z.store_op = SDL_GPU_STOREOP_STORE;
         return gpu::recordRenderPass(cmd,target,&z,[&](SDL_GPURenderPass* pass) {
@@ -222,14 +258,20 @@ struct Demo {
     }
     static void frame(void* data,SDL_GPUCommandBuffer* cmd,SDL_GPUTexture* color,Uint32 w,Uint32 h) noexcept {
         auto& d = *static_cast<Demo*>(data);
-        d.good = d.resize(w,h) && d.prepare()
-            && d.upload(cmd);
-        if (d.good && d.fishMode) {
-            d.good=d.post.prepare(d.format,w,h,{1.0,0.625});
-            if (d.good) {
-                d.good=d.render(cmd,d.post.sceneTarget(color)) && d.post.tryComposite(cmd,color);
+        try {
+            d.good = d.resize(w, h) && d.prepare() && d.upload(cmd);
+            if (!d.good) return;
+            if (d.fishMode) {
+                d.good = d.post.prepare(d.format, w, h, {1.0, 0.625}) &&
+                         d.render(cmd, d.post.sceneTarget(color)) && d.post.tryComposite(cmd, color);
+            } else {
+                d.good = d.render(cmd, color);
             }
-        } else if (d.good) d.good=d.render(cmd,color);
+        } catch (const std::exception& e) {
+            d.good = SDL_SetError("%s", e.what());
+        } catch (...) {
+            d.good = SDL_SetError("GPU demo frame failed");
+        }
     }
 
     bool completed(SDL_GPUCommandBuffer* cmd) {
@@ -238,6 +280,98 @@ struct Demo {
         bool ok = SDL_WaitForGPUFences(gpu,true,&fence,1);
         SDL_ReleaseGPUFence(gpu,fence);
         return ok;
+    }
+
+    // Consumes the command buffer. If recording fails, no fence is submitted.
+    bool downloadTarget(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* texture, SDL_GPUTransferBuffer* transfer) {
+        SDL_GPUTextureRegion region{};
+        region.texture = texture;
+        region.w = width;
+        region.h = height;
+        region.d = 1;
+        SDL_GPUTextureTransferInfo out{};
+        out.transfer_buffer = transfer;
+        if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
+                SDL_DownloadFromGPUTexture(copy, &region, &out);
+            })) {
+            SDL_CancelGPUCommandBuffer(cmd);
+            return false;
+        }
+        return completed(cmd);
+    }
+
+    bool checkSpriteDepth(SDL_GPUTransferBuffer* download, const fp::View& view,
+                          const fp::RenderBuffers& buffers, const std::vector<Uint32>& unpainted) {
+        // Reuse the completed color transfer for the D32 check.
+        auto* cmd = SDL_AcquireGPUCommandBuffer(gpu);
+        if (!cmd || !downloadTarget(cmd, depth.get(), download)) return false;
+        auto* z=static_cast<const float*>(SDL_MapGPUTransferBuffer(gpu,download,false));
+        if (!z) return false;
+        std::size_t badDepth=0, spritePixels=0;
+        for (int y=0;y<height;++y) {
+            auto projected=planes::projectRow(view.camera,projection,y);
+            float planeZ=projected ? float(1/(1+projected->depth)) : 0;
+            for (int x=0;x<width;++x) {
+                std::size_t pixel=std::size_t(y)*width+x;
+                Uint32 blue=(unpainted[pixel] >> 8) & 255;
+                bool sprite=blue>=210 && blue<=212;
+                spritePixels+=sprite;
+                auto cover=buffers.wallCoverage[x];
+                bool surface=sprite || (y>=cover.first && y<cover.second);
+                float expected=surface ? float(1/(1+buffers.depth[pixel])) : planeZ;
+                float tolerance=surface ? 0 : 4*std::numeric_limits<float>::epsilon()*expected;
+                badDepth+=!(std::abs(z[pixel]-expected)<=tolerance);
+            }
+        }
+        SDL_UnmapGPUTransferBuffer(gpu,download);
+        std::printf("spritePixels=%zu depthErrors=%zu ",spritePixels,badDepth);
+        if ((!spritePixels && !scene.reverse) || badDepth) return SDL_SetError("Sprite depth comparison failed");
+        return true;
+    }
+
+    bool paintReference(const fp::View& view, fp::SceneStyle base, fp::RenderBuffers& buffers,
+                        std::vector<Uint32>& clean, std::vector<Uint32>& gpuBaseOracle) {
+        base.decals = nullptr;
+        if (!fp::render(view, base, clean, buffers)) return false;
+        // Isolate paint from preexisting CPU/GPU wall/plane UV differences.
+        gpuBaseOracle.resize(clean.size());
+        {
+            auto baseImage = image(gpu, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
+            auto baseRead = readbackBuffer(gpu, width, height);
+            auto baseDepth = image(gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                                   SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height);
+            if (!baseImage || !baseRead || !baseDepth) return false;
+            auto* cb = SDL_AcquireGPUCommandBuffer(gpu);
+            if (!cb) return false;
+            if (!prepare() || !upload(cb)) {
+                SDL_CancelGPUCommandBuffer(cb);
+                return false;
+            }
+            spriteMode = effectMode = false;
+            std::swap(depth, baseDepth);
+            const bool rendered = render(cb, baseImage.get());
+            std::swap(depth, baseDepth);
+            spriteMode = effectMode = true;
+            if (!rendered) {
+                SDL_CancelGPUCommandBuffer(cb);
+                return false;
+            }
+            if (!downloadTarget(cb, baseImage.get(), baseRead.get())) return false;
+
+            const auto* data = static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(gpu, baseRead.get(), false));
+            if (!data) return false;
+            const bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+            for (std::size_t i = 0; i < clean.size(); ++i)
+                gpuBaseOracle[i] = readOpaque(data + 4 * i, bgra);
+            SDL_UnmapGPUTransferBuffer(gpu, baseRead.get());
+        }
+        first_person::RenderWorkers serial(1);
+        serial.composeDecals(view,fixture.marks,fixture.palette.data(),fixture.palette.size(),gpuBaseOracle,buffers);
+        for(std::size_t i=0;i<clean.size();++i) {
+            auto blue=(clean[i]>>8)&255;
+            if(blue>=210 && blue<=212) gpuBaseOracle[i]=clean[i];
+        }
+        return true;
     }
 
     bool check(SDL_GPUTexture* color,SDL_GPUTransferBuffer* download,std::vector<Uint32>* cpuScene) {
@@ -249,20 +383,7 @@ struct Demo {
             return false;
         }
         if(!render(cmd,color,true)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        SDL_GPUTextureRegion region{};
-        region.texture = color;
-        region.w = width;
-        region.h = height;
-        region.d = 1;
-        SDL_GPUTextureTransferInfo out{};
-        out.transfer_buffer = download;
-        if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
-            SDL_DownloadFromGPUTexture(pass,&region,&out);
-        })) {
-            SDL_CancelGPUCommandBuffer(cmd);
-            return false;
-        }
-        if (!completed(cmd)) return false;
+        if (!downloadTarget(cmd, color, download)) return false;
 
         std::vector<Uint32> cpu;
         fp::RenderBuffers buffers;
@@ -288,71 +409,17 @@ struct Demo {
             std::printf("CPU8=%.3f ms ",(SDL_GetTicksNS()-start)/8e6);
         }
         if (!fp::render(view,style,cpu,buffers)) return false;
-        std::vector<Uint32> clean;
-        if(effectMode) {
-            auto base=style;base.decals=nullptr;
-            if(!fp::render(view,base,clean,buffers)) return false;
-        }
-        std::vector<Uint32> gpuBaseOracle;
-        if(effectMode) {
-            // Isolate paint from preexisting CPU/GPU wall/plane UV differences.
-            auto* baseImage=image(gpu,format,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,width,height);
-            SDL_GPUTransferBufferCreateInfo t{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(width*height*4)};
-            auto* baseRead=SDL_CreateGPUTransferBuffer(gpu,&t);
-            auto* baseDepth=image(gpu,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,width,height);
-            bool ok=baseImage && baseRead && baseDepth;
-            if(ok) {
-                auto* cb=SDL_AcquireGPUCommandBuffer(gpu);
-                ok=cb && prepare() && upload(cb);
-                if(ok) {
-                    spriteMode=effectMode=false;
-                    std::swap(depth,baseDepth);
-                    ok=render(cb,baseImage);
-                    std::swap(depth,baseDepth);
-                    spriteMode=effectMode=true;
-                }
-                if(ok) {
-                    auto src=region;src.texture=baseImage;
-                    auto dst=out;dst.transfer_buffer=baseRead;
-                    ok=vortex::gpu::recordCopyPass(cb, [&](SDL_GPUCopyPass* cp) {
-                        SDL_DownloadFromGPUTexture(cp,&src,&dst);
-                    });
-                    if (ok) ok=completed(cb);
-                    else SDL_CancelGPUCommandBuffer(cb);
-                } else if(cb) SDL_CancelGPUCommandBuffer(cb);
-                if(ok) {
-                    auto* q=static_cast<Uint8*>(SDL_MapGPUTransferBuffer(gpu,baseRead,false));
-                    ok=q!=nullptr;
-                    if(q) {
-                        bool bgra=format==SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-                        gpuBaseOracle.resize(cpu.size());
-                        for(size_t i=0;i<cpu.size();++i)
-                            gpuBaseOracle[i]=packOpaqueRgb(q[4*i+(bgra?2:0)],q[4*i+1],q[4*i+(bgra?0:2)]);
-                        SDL_UnmapGPUTransferBuffer(gpu,baseRead);
-                    }
-                }
-            }
-            if(baseImage) SDL_ReleaseGPUTexture(gpu,baseImage);
-            if(baseDepth) SDL_ReleaseGPUTexture(gpu,baseDepth);
-            if(baseRead) SDL_ReleaseGPUTransferBuffer(gpu,baseRead);
-            if(!ok) return false;
-            first_person::RenderWorkers serial(1);
-            serial.composeDecals(view,fixture.marks,fixture.palette.data(),fixture.palette.size(),gpuBaseOracle,buffers);
-            for(size_t i=0;i<cpu.size();++i) {
-                auto blue=(clean[i]>>8)&255;
-                if(blue>=210 && blue<=212) gpuBaseOracle[i]=clean[i];
-            }
-
-        }
-        auto* bytes = static_cast<Uint8*>(SDL_MapGPUTransferBuffer(gpu,download,false));
+        std::vector<Uint32> clean, gpuBaseOracle;
+        if (effectMode && !paintReference(view, style, buffers, clean, gpuBaseOracle)) return false;
+        if (cpuScene) *cpuScene = cpu;
+        const auto* bytes = static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(gpu, download, false));
         if (!bytes) return false;
-        if(cpuScene) *cpuScene=cpu;
-        size_t planeUV = 0, seams = 0, roundoff=0,paintBad=0,oracleErrors=0,paintPixels=0;
+        std::size_t planeUV = 0, seams = 0, roundoff=0,paintBad=0,oracleErrors=0,paintPixels=0;
         double maxBoundaryDistance = 0;
-        size_t differences = 0, coverage = 0, uv = 0, shade = 0;
+        std::size_t differences = 0, coverage = 0, uv = 0, shade = 0;
         int worst = 0;
         bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-        for (size_t i=0;i<cpu.size();++i) {
+        for (std::size_t i=0;i<cpu.size();++i) {
             int r = bytes[4*i+(bgra?2:0)], g = bytes[4*i+1], b = bytes[4*i+(bgra?0:2)];
             Uint32 c = cpu[i];
             int error = std::max({std::abs(r-int(c>>24)),std::abs(g-int((c>>16)&255)),std::abs(b-int((c>>8)&255)),std::abs(int(bytes[4*i+3])-255)});
@@ -366,7 +433,10 @@ struct Demo {
                     auto expected=gpuBaseOracle[i];
                     int paintError=std::max({std::abs(r-int(expected>>24)),std::abs(g-int((expected>>16)&255)),std::abs(b-int((expected>>8)&255))});
                     if(paintError<=1) ++roundoff;
-                    else if(paintBad++<6) std::printf(" paint(%zu,%zu cpu=%08x gpu=%d,%d,%d err=%d oracle=%08x)",i%width,i/width,c,r,g,b,error,expected);
+                    else if (paintBad++ < 6) {
+                        std::printf(" paint(%zu,%zu cpu=%08" PRIx32 " gpu=%d,%d,%d err=%d oracle=%08"
+                                    PRIx32 ")", i % width, i / width, c, r, g, b, error, expected);
+                    }
                 }
                 continue;
             }
@@ -423,14 +493,14 @@ struct Demo {
         }
         if (scene.lightingDemo && !effectMode) {
             std::array<bool,256> redLevels{};
-            size_t flatPixels=0, flatErrors=0;
+            std::size_t flatPixels=0, flatErrors=0;
             for (int x=0;x<width;++x) {
                 const auto hit=castPreparedSceneRay(scene.rays,fp::columnRay(view.projection,x));
                 if (!std::isfinite(hit.distance) || scene.wallId(hit)!=Scene::FlatWall) continue;
                 const Uint32 expected=rgbaPixel(Scene::flatWall,distanceShade(std::max(.01,hit.distance),view.wallAttenuation));
                 const auto span=buffers.wallCoverage[x];
                 for (int y=span.first;y<span.second;++y) {
-                    const size_t i=size_t(y)*width+x;
+                    const std::size_t i=std::size_t(y)*width+x;
                     if (cpu[i]!=expected) continue; // An ordered sprite covers this wall sample.
                     ++flatPixels;
                     redLevels[expected>>24]=true;
@@ -446,40 +516,7 @@ struct Demo {
             }
         }
         SDL_UnmapGPUTransferBuffer(gpu,download);
-        if (spriteMode) {
-            // Read D32 only in verification, reusing the completed color transfer.
-            cmd=SDL_AcquireGPUCommandBuffer(gpu);
-            if (!cmd) return false;
-            region.texture=depth;
-            if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
-                SDL_DownloadFromGPUTexture(copy,&region,&out);
-            })) {
-                SDL_CancelGPUCommandBuffer(cmd);
-                return false;
-            }
-            if (!completed(cmd)) return false;
-            auto* z=static_cast<const float*>(SDL_MapGPUTransferBuffer(gpu,download,false));
-            if (!z) return false;
-            size_t badDepth=0, spritePixels=0;
-            for (int y=0;y<height;++y) {
-                auto projected=planes::projectRow(view.camera,projection,y);
-                float planeZ=projected ? float(1/(1+projected->depth)) : 0;
-                for (int x=0;x<width;++x) {
-                    size_t pixel=size_t(y)*width+x;
-                    Uint32 blue=((effectMode?clean[pixel]:cpu[pixel])>>8)&255;
-                    bool sprite=blue>=210 && blue<=212;
-                    spritePixels+=sprite;
-                    auto cover=buffers.wallCoverage[x];
-                    bool surface=sprite || (y>=cover.first && y<cover.second);
-                    float expected=surface ? float(1/(1+buffers.depth[pixel])) : planeZ;
-                    float tolerance=surface ? 0 : 4*std::numeric_limits<float>::epsilon()*expected;
-                    badDepth+=!(std::abs(z[pixel]-expected)<=tolerance);
-                }
-            }
-            SDL_UnmapGPUTransferBuffer(gpu,download);
-            std::printf("spritePixels=%zu depthErrors=%zu ",spritePixels,badDepth);
-            if ((!spritePixels && !scene.reverse) || badDepth) return SDL_SetError("Sprite depth comparison failed");
-        }
+        if (spriteMode && !checkSpriteDepth(download, view, buffers, effectMode ? clean : cpu)) return false;
         std::printf("diff=%zu/%zu coverage=%zu maxRGB=%d UV=%zu shade=%zu planeUV=%zu wraps=%zu maxBoundary=%.7f\n",differences,cpu.size(),coverage,worst,uv,shade,planeUV,seams,maxBoundaryDistance);
         if(effectMode) {
             std::printf("painted=%zu oracleErrors=%zu inheritedOrRounding=%zu paintBad=%zu\n",paintPixels,oracleErrors,roundoff,paintBad);
@@ -519,7 +556,7 @@ struct Demo {
     }
 
     bool benchmark(gpu::Device& device,bool profile,bool heavy) {
-        auto* color=image(gpu,format,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,width,height);
+        auto color = image(gpu, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
         if(!color) return false;
         bool ok=true;
         for(int count:{0,50,150,500,1000}) for(int mode=0;mode<5 && ok;++mode) {
@@ -528,7 +565,7 @@ struct Demo {
             fixture.burstCount=mode==3?64:mode==4?128:16;
             paint.clear();fixture.reset(count,mode==0);
             std::vector<double> sim,prep,up,draw,overall,dirty;
-            size_t peakBytes=0,peakSpriteBytes=0,stableTransfers=0,activeParticles=0,visible=0;
+            std::size_t peakBytes=0,peakSpriteBytes=0,stableTransfers=0,activeParticles=0,visible=0;
             std::vector<double> paintUpload,presented,bakes,effectPreparation;
             for(int i=profile?-1:-8;i<(profile?8:128) && ok;++i) {
                 Uint64 a=SDL_GetTicksNS();
@@ -556,7 +593,7 @@ struct Demo {
                     std::printf("TRACE %d %d %d %d %zu\n",width,count,mode,i,st.tileBytes+st.paletteBytes+st.frameBytes);
                 } else if(!upload(cmd)) {SDL_CancelGPUCommandBuffer(cmd);ok=false;break;}
                 Uint64 v=SDL_GetTicksNS();
-                if(!render(cmd,color)) { SDL_CancelGPUCommandBuffer(cmd); ok=false; break; }
+                if(!render(cmd,color.get())) { SDL_CancelGPUCommandBuffer(cmd); ok=false; break; }
                 if(!completed(cmd)) {ok=false;break;}
                 Uint64 end=SDL_GetTicksNS();
                 if(i>=0) {
@@ -576,7 +613,7 @@ struct Demo {
             if(!ok) break;
             auto quant=[](std::vector<double>& values,double p) {
                 std::sort(values.begin(),values.end());
-                return values[size_t(std::ceil(p*values.size()))-1];
+                return values[std::size_t(std::ceil(p*values.size()))-1];
             };
             if(profile) continue;
             fp::SceneStyle style{};
@@ -612,30 +649,17 @@ struct Demo {
                 quant(presented,.5),quant(presented,.95),quant(presented,.99),peakSpriteBytes,quant(effectPreparation,.5),quant(bakes,.99),quant(sim,.99));
             if(stableTransfers) ok=SDL_SetError("Stable paint uploaded texels");
         }
-        SDL_ReleaseGPUTexture(gpu,color);
         return ok;
     }
 
     bool capture(SDL_GPUTexture* texture,SDL_GPUTransferBuffer* download,std::vector<Uint32>& pixels) {
         auto* cmd=SDL_AcquireGPUCommandBuffer(gpu);
         if (!cmd) return false;
-        SDL_GPUTextureRegion region{};
-        region.texture=texture;
-        region.w=width;
-        region.h=height;
-        region.d=1;
-        SDL_GPUTextureTransferInfo out{};
-        out.transfer_buffer=download;
-        if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
-            SDL_DownloadFromGPUTexture(copy,&region,&out);
-        })) {
-            SDL_CancelGPUCommandBuffer(cmd);
-            return false;
-        }
-        if (!completed(cmd)) return false;
-        auto* data=static_cast<Uint32*>(SDL_MapGPUTransferBuffer(gpu,download,false));
+        if (!downloadTarget(cmd, texture, download)) return false;
+        pixels.resize(std::size_t(width) * height);
+        const auto* data = static_cast<const Uint32*>(SDL_MapGPUTransferBuffer(gpu, download, false));
         if (!data) return false;
-        pixels.assign(data,data+size_t(width)*height);
+        std::copy_n(data, pixels.size(), pixels.data());
         SDL_UnmapGPUTransferBuffer(gpu,download);
         return true;
     }
@@ -683,15 +707,15 @@ struct Demo {
             auto expected=base;
             FisheyeEffect reference(settings);
             if (!reference.apply(expected,width,height)) return false;
-            size_t errors=0;
-            for(size_t i=0;i<actual.size();++i) errors+=actual[i]!=expected[i];
+            std::size_t errors=0;
+            for(std::size_t i=0;i<actual.size();++i) errors+=actual[i]!=expected[i];
             auto fullCpu=cpuScene;
             if (!reference.apply(fullCpu,width,height)) return false;
-            size_t fullDifferences=0;
+            std::size_t fullDifferences=0;
             const bool bgra=format==SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-            for(size_t i=0;i<actual.size();++i) {
+            for(std::size_t i=0;i<actual.size();++i) {
                 const auto* rgba=reinterpret_cast<const Uint8*>(&actual[i]);
-                fullDifferences+=packOpaqueRgb(rgba[bgra?2:0],rgba[1],rgba[bgra?0:2])!=fullCpu[i];
+                fullDifferences += readOpaque(rgba, bgra) != fullCpu[i];
             }
             std::printf("FISH_SCENE %dx%d strength=%g full_diff=%zu configure_ms=%.4f\n",
                         width,height,settings.strength,fullDifferences,configureMs);
@@ -719,8 +743,8 @@ struct Demo {
 
     bool checkFishCoordinates(SDL_GPUTexture* output,SDL_GPUTransferBuffer* download,FisheyeEffect::Settings settings) {
         if (!post.prepare(format,width,height,settings)) return false;
-        std::vector<Uint32> expected(size_t(width)*height);
-        for(size_t i=0;i<expected.size();++i) expected[i]=Uint32(i)|0xff000000u;
+        std::vector<Uint32> expected(std::size_t(width)*height);
+        for(std::size_t i=0;i<expected.size();++i) expected[i]=Uint32(i)|0xff000000u;
         if (!vortex::gpu::uploadRgba(gpu,post.sceneTarget(output),reinterpret_cast<const Uint8*>(expected.data()),width,height)) return false;
         auto* cmd=SDL_AcquireGPUCommandBuffer(gpu);
         if (!cmd) return false;
@@ -730,15 +754,17 @@ struct Demo {
         FisheyeEffect reference(settings);
         if (!reference.apply(expected,width,height) || !capture(output,download,actual)) return false;
         auto mismatch=std::mismatch(expected.begin(),expected.end(),actual.begin());
-        if (mismatch.first!=expected.end()) return SDL_SetError("Fisheye coordinate mismatch at %zu: %u vs %u",size_t(mismatch.first-expected.begin()),*mismatch.first,*mismatch.second);
+        if (mismatch.first != expected.end())
+            return SDL_SetError("Fisheye coordinate mismatch at %zu: %" PRIu32 " vs %" PRIu32,
+                                std::size_t(mismatch.first - expected.begin()), *mismatch.first, *mismatch.second);
         return true;
     }
     bool verify() {
-        auto* color = image(gpu,format,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,width,height);
+        auto color = image(gpu, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
         if (!color) return false;
-        SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(width*height*4)};
-        auto* download = SDL_CreateGPUTransferBuffer(gpu,&info);
-        bool ok = download != nullptr;
+        auto download = readbackBuffer(gpu, width, height);
+        if (!download) return false;
+        bool ok = true;
         std::array<double,3> elapsed{};
         for (int i=0;ok && i<=8;++i) {
             auto start = SDL_GetTicksNS();
@@ -752,7 +778,7 @@ struct Demo {
             if (!ok) break;
             auto* draw = SDL_AcquireGPUCommandBuffer(gpu);
             if (!draw) { ok=false; break; }
-            if(!render(draw,color)) { SDL_CancelGPUCommandBuffer(draw); ok=false; break; }
+            if(!render(draw,color.get())) { SDL_CancelGPUCommandBuffer(draw); ok=false; break; }
             ok = completed(draw);
             auto ended = SDL_GetTicksNS();
             if (i) {
@@ -766,31 +792,33 @@ struct Demo {
             std::printf("%dx%d bytes=%zu prep/upload/draw ms %.4f %.4f %.4f ",width,height,walls.uploadBytes(),
                 elapsed[0]/8e6,elapsed[1]/8e6,elapsed[2]/8e6);
             std::vector<Uint32> cpuScene;
-            ok = check(color,download,fishMode?&cpuScene:nullptr);
-            if(ok && fishMode) ok=verifyFish(color,download,cpuScene);
+            ok = check(color.get(), download.get(), fishMode ? &cpuScene : nullptr);
+            if(ok && fishMode) ok=verifyFish(color.get(), download.get(), cpuScene);
         }
-        if (download) SDL_ReleaseGPUTransferBuffer(gpu,download);
-        SDL_ReleaseGPUTexture(gpu,color);
         return ok;
     }
 };
 }
 
-bool runWalls(SDL_Window* window,const char* driver,bool verify,bool planeMode,bool spriteMode,bool materialMode,bool effectMode,bool bench,bool profile,bool heavy,bool fisheye) {
+bool runWalls(SDL_Window* window, const char* driver, DemoMode mode) {
+    const bool verify = mode.verify();
+    const bool bench = mode.benchmark();
+    const bool profile = mode.action == DemoAction::profile;
+    const bool heavy = mode.action == DemoAction::heavy;
+    const bool planeMode = mode.scene >= DemoScene::planes;
+    const bool spriteMode = mode.scene >= DemoScene::sprites;
+    const bool effectMode = mode.scene >= DemoScene::effects;
+    const bool fisheye = mode.scene == DemoScene::fisheye;
+
     vortex::gpu::Device device;
-#ifdef __APPLE__
-    constexpr auto formats = SDL_GPU_SHADERFORMAT_MSL;
-#else
-    constexpr auto formats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV;
-#endif
-    if (!device.open(window,formats,driver)) return false;
+    if (!device.open(window, demoShaderFormats, driver)) return false;
     if(bench && !profile) {
         bool immediate=SDL_WindowSupportsGPUPresentMode(device.handle(),window,SDL_GPU_PRESENTMODE_IMMEDIATE);
         if(immediate && !SDL_SetGPUSwapchainParameters(device.handle(),window,SDL_GPU_SWAPCHAINCOMPOSITION_SDR,SDL_GPU_PRESENTMODE_IMMEDIATE)) return false;
         std::printf("Presentation %s\n",immediate?"immediate":"vsync");
     }
     Demo demo{device.handle(), SDL_GetGPUSwapchainTextureFormat(device.handle(),window)};
-    demo.scene.lightingDemo=materialMode;
+    demo.scene.lightingDemo = mode.scene >= DemoScene::materials;
     demo.effectMode=effectMode;
     demo.fishMode=fisheye;
     demo.spriteMode=spriteMode;
@@ -817,7 +845,7 @@ bool runWalls(SDL_Window* window,const char* driver,bool verify,bool planeMode,b
         Uint32 w{},h{};
         if (!device.present(Demo::frame,&demo,w,h) || !demo.good) return false;
         if (!verify) continue;
-        if (w == sizes[index][0] && h == sizes[index][1]) {
+        if (w == Uint32(sizes[index][0]) && h == Uint32(sizes[index][1])) {
             if(bench) {
                 if(!demo.benchmark(device,profile,heavy)) return false;
                 if(index==2) return true;
@@ -840,15 +868,11 @@ bool runWalls(SDL_Window* window,const char* driver,bool verify,bool planeMode,b
                 for (auto extent : {std::array<int,2>{5,3},{181,397},{511,113}}) {
                     const auto [width,height]=extent;
                     if (!demo.resize(width,height)) return false;
-                    auto* out=image(demo.gpu,demo.format,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,width,height);
-                    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(width*height*4)};
-                    auto* download=SDL_CreateGPUTransferBuffer(demo.gpu,&info);
-                    bool ok=out && download;
-                    for(double strength : {0.625-1e-12,0.625,0.625+1e-12,1.0})
-                        if (ok) ok=demo.checkFishCoordinates(out,download,{1,strength});
-                    if(download) SDL_ReleaseGPUTransferBuffer(demo.gpu,download);
-                    if(out) SDL_ReleaseGPUTexture(demo.gpu,out);
-                    if (!ok) return false;
+                    auto out = image(demo.gpu, demo.format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
+                    auto download = readbackBuffer(demo.gpu, width, height);
+                    if (!out || !download) return false;
+                    for (double strength : {0.625-1e-12, 0.625, 0.625+1e-12, 1.0})
+                        if (!demo.checkFishCoordinates(out.get(), download.get(), {1, strength})) return false;
                 }
                 return true;
             }

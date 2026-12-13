@@ -10,6 +10,7 @@ bool armed=false;
 unsigned skipCalls=0;
 bool samplerCreated=false;
 SDL_GPUCommandBuffer* awaitingCancel=nullptr;
+SDL_Window* rejectedWindow=nullptr;
 unsigned cancellations=0;
 
 template<class Function>
@@ -34,6 +35,7 @@ void overlay_faults::arm(Boundary boundary,unsigned skip) {
     armed=true;
     samplerCreated=false;
     awaitingCancel=nullptr;
+    rejectedWindow=nullptr;
     cancellations=0;
 }
 
@@ -41,7 +43,22 @@ bool overlay_faults::consumed() {
     // Mapping happens before command acquisition. Submission consumes the
     // command buffer even on failure. Only failed pass begins must cancel.
     const bool mustCancel=selected==Boundary::copy || selected==Boundary::render;
-    return !armed && !awaitingCancel && cancellations==unsigned(mustCancel);
+    return !armed && !awaitingCancel && !rejectedWindow && cancellations==unsigned(mustCancel);
+}
+
+extern "C" bool SDLCALL SDL_ShowWindow(SDL_Window* window) {
+    if (reject(Boundary::showWindow)) {
+        rejectedWindow = window;
+        return false;
+    }
+    static auto real = fromSDL<decltype(&SDL_ShowWindow)>("SDL_ShowWindow");
+    return real(window);
+}
+
+extern "C" void SDLCALL SDL_DestroyWindow(SDL_Window* window) {
+    if (window && window == rejectedWindow && !SDL_GetRenderer(window)) rejectedWindow = nullptr;
+    static auto real = fromSDL<decltype(&SDL_DestroyWindow)>("SDL_DestroyWindow");
+    real(window);
 }
 
 extern "C" SDL_GPUSampler* SDLCALL SDL_CreateGPUSampler(SDL_GPUDevice* device,const SDL_GPUSamplerCreateInfo* info) {

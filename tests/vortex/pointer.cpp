@@ -1,14 +1,20 @@
+#include "test_check.h"
+
 #include "vortex/input/pointer.h"
+
+#include <array>
+#include <cstddef>
+#include <exception>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::input;
-void check(bool valid,const char* why) {
-    if (!valid) throw std::runtime_error(why);
-}
+using vortex_test::check;
+using vortex_test::throws;
 void states() {
     ButtonLatch chord;
     check(chord.update(true) && !chord.update(true),"Duplicate chord press");
@@ -48,8 +54,7 @@ void states() {
     check(axis.take()==-1 && axis.take()==0,"Fractional axis carry");
     axis.add(std::numeric_limits<double>::infinity());
     check(axis.take()==0,"Non-finite motion");
-    bool invalid=false;
-    try { RelativeAxis bad(0); } catch (const std::invalid_argument&) { invalid=true; }
+    const bool invalid = throws([&] { RelativeAxis bad(0); });
     check(invalid,"Empty period accepted");
 }
 void areas() {
@@ -83,8 +88,7 @@ void areas() {
           pointer.move(.5f,.5f)==std::array<int,2>{9,7},"Fractional motion");
     check(!firstRegion(pointer.move(50,-50),regions),"Miss");
     check(pointer.position()==std::array<int,2>{20,0},"Normal bounds");
-    bool invalid=false;
-    try { Pointer bad{5,5,{0,0,4,4}}; } catch (const std::invalid_argument&) { invalid=true; }
+    const bool invalid = throws([&] { Pointer bad{5,5,{0,0,4,4}}; });
     check(invalid,"Invalid start accepted");
 
     const auto row=[](std::size_t i) {return BoxBounds{{0,i*10.},{20,(i+1)*10.}};};

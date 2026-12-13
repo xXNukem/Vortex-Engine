@@ -1,10 +1,8 @@
 #pragma once
-#include "vortex/core/graphics/cell_light.h"
-#include <cmath>
-#include <map>
 
-#include "vortex/render/first_person/camera_pose.h"
+#include "vortex/core/graphics/cell_light.h"
 #include "vortex/effects/decal.h"
+#include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/decals/decal_material.h"
 #include "vortex/render/first_person/planes/plane_material.h"
 #include "vortex/render/first_person/postprocess/fisheye_effect.h"
@@ -12,6 +10,14 @@
 #include "vortex/render/first_person/sprites/sprite_types.h"
 #include "vortex/render/first_person/walls/wall_raster.h"
 
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace vortex::first_person {
 
@@ -45,6 +51,8 @@ constexpr Point columnRay(const ColumnProjection& projection, int column)
 }
 
 enum class Stage { Rays, Walls, Planes, Sprites };
+// If supplied, both callbacks must remain valid through render and must
+// not throw. Samples are reported at scope exit, including during unwinding.
 struct Timing {
     void* context = nullptr;
     std::uint64_t (*now)() = nullptr;
@@ -155,8 +163,8 @@ struct PreparedStain {
 };
 using StainCache=std::map<std::weak_ptr<const effects::StainLayer>,std::map<const effects::StainLayer*,PreparedStain>,std::owner_less<>>;
 struct RenderBuffers {
-    // Depth is populated when sprite layers are supplied. Coverage is populated
-    // when planes are supplied. Both use world framebuffer coordinates.
+    // Sprite layers populate depth. Planes or active decals populate coverage.
+    // Decals or sprite layers populate column depths. All use framebuffer coordinates.
     std::vector<double> depth;
     std::vector<std::pair<int, int>> wallCoverage;
     std::vector<double> wallDepthColumns;

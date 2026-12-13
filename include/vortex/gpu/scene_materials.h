@@ -1,8 +1,15 @@
 #pragma once
 #include "vortex/gpu/scene_renderer.h"
 #include "vortex/render/first_person/walls/wall_catalog.h"
+
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <memory>
+#include <optional>
 #include <unordered_map>
+#include <vector>
 
 namespace vortex::gpu {
 // Bind a standard CPU SceneStyle to the resident device renderer. Declare

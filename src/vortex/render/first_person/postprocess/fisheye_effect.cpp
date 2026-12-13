@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace vortex {
 FisheyeEffect::FisheyeEffect(Settings settings) noexcept
@@ -40,10 +43,9 @@ bool detail::FisheyePass::apply(FisheyeEffect& effect, std::vector<std::uint32_t
                     const double dy = y - cy;
                     for (int x = 0; x < width; ++x) {
                         const double dx = x - cx;
-                        const double radius2 = (dx * dx * pixelAspect * pixelAspect + dy * dy) / extent2;
                         // Radial barrel warp. At all corners scale=1; no black borders,
                         // repeated edge columns or out-of-bounds sampling.
-                        const double scale = 1.0 - strength * (1.0 - std::min(radius2, 1.0));
+                        const double scale = radialScale(dx, dy, pixelAspect, strength, extent2);
                         const int sampleX = std::clamp(int(std::lround(cx + dx * scale)), 0, width - 1);
                         const int sampleY = std::clamp(int(std::lround(cy + dy * scale)), 0, height - 1);
                         lookup[std::size_t(y) * width + x] = std::size_t(sampleY) * width + sampleX;

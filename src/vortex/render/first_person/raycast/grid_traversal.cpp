@@ -3,7 +3,9 @@
 #include "../../worker_pool.h"
 #include "grid_clip.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 namespace vortex {

@@ -1,8 +1,13 @@
 #pragma once
 #include "vortex/core/graphics/frame_operations.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <vector>
-
 
 namespace vortex {
 struct OverlayInset {
@@ -84,7 +89,10 @@ inline bool captureOverlay(const OverlayLayout& layout,const std::vector<std::ui
     if (zoom && (!layout.fractionalCenter || layout.height<=layout.viewRows)) {
         const int step=layout.height<=layout.viewRows ? 1 : zoom;
         scale=step;
-        inset=(layout.width/step-layout.logicalWidth)/2;
+        // Integer zoom truncates both the source width and the signed offset.
+        const int sourceWidth = layout.width / step;
+        const int centeredOffset = (sourceWidth - layout.logicalWidth) / 2;
+        inset = centeredOffset;
     }
     blitNearest(world.data(),layout.width,layout.height,layout.width,logical.data(),layout.logicalWidth,
                 layout.logicalWidth,layout.viewRows,inset,0,scale,scale);

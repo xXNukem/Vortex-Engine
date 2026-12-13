@@ -1,9 +1,12 @@
-#include "vortex/gpu/render_pass.h"
+#include "span_test.h"
+
 #include "vortex/gpu/materials.h"
 #include "vortex/render/first_person/render_workers.h"
 #include <SDL3/SDL.h>
+
 #include <array>
-#include "span_test.h"
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace vortex;
@@ -34,17 +37,10 @@ bool compare(SDL_GPUDevice* device, SDL_GPUTexture* target, SDL_GPUTransferBuffe
                                       atlas.data(),atlas.size()) ||
             !walls.prepareVerticalSpans(width,height,columns.data(),spans.data(),spans.size(),materials))
             return false;
-        auto* cmd=SDL_AcquireGPUCommandBuffer(device);
-        if (!cmd) return false;
-        if (!walls.upload(cmd)) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        SDL_GPUColorTargetInfo color{};
-        color.texture=target;
-        color.load_op=SDL_GPU_LOADOP_CLEAR;
-        color.store_op=SDL_GPU_STOREOP_STORE;
-        if(!vortex::gpu::recordRenderPass(cmd,color,nullptr,[&](SDL_GPURenderPass* pass) {
-            walls.draw(cmd,pass,materials.binding());
-        })) { SDL_CancelGPUCommandBuffer(cmd); return false; }
-        if (!span_test::check(device,cmd,target,download,expected,frame)) return false;
+        if (!span_test::check(device, target, download, expected, frame, walls,
+                              [&](SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) {
+                                  walls.draw(cmd, pass, materials.binding());
+                              })) return false;
     }
     return true;
 }

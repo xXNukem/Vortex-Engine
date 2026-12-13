@@ -1,36 +1,35 @@
-#include <limits>
-#include "vortex/gpu/walls.h"
-#include "walls_shaders.h"
-#include "upload_instances.h"
+#include <vortex/gpu/walls.h>
+
 #include "prepared_shaders.h"
-#include "vortex/gpu/materials.h"
+#include "shader_setup.h"
+#include "upload_instances.h"
+#include "walls_shaders.h"
+
+#include <vortex/gpu/materials.h>
+
 #include <algorithm>
 #include <cmath>
-#include <cstring>
-
+#include <cstdint>
+#include <limits>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
 SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool prepared) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint = fragment ? "fs" : "vs";
-    info.stage = fragment ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
     info.num_samplers = fragment;
     info.num_uniform_buffers = !fragment;
-    auto bytes = [&](const auto& data) { info.code = data; info.code_size = sizeof(data)-1; };
 #ifdef __APPLE__
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    (prepared ? bytes(prepared_metal) : bytes(walls_metal));
+    if (prepared) return detail::createShader(device, fragment, info, prepared_metal);
+    return detail::createShader(device, fragment, info, walls_metal);
 #else
-    if (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format = SDL_GPU_SHADERFORMAT_DXIL;
-        if (fragment) (prepared ? bytes(prepared_fs_dxil) : bytes(walls_fs_dxil)); else (prepared ? bytes(prepared_vs_dxil) : bytes(walls_vs_dxil));
-    } else {
-        info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-        if (fragment) (prepared ? bytes(prepared_fs_spv) : bytes(walls_fs_spv)); else (prepared ? bytes(prepared_vs_spv) : bytes(walls_vs_spv));
+    if (prepared) {
+        return detail::createShader(device, fragment, info, prepared_vs_dxil, prepared_fs_dxil,
+                                    prepared_vs_spv, prepared_fs_spv);
     }
+    return detail::createShader(device, fragment, info, walls_vs_dxil, walls_fs_dxil,
+                                walls_vs_spv, walls_fs_spv);
 #endif
-    return SDL_CreateGPUShader(device, &info);
 }
 }
 Walls::~Walls() {
@@ -69,13 +68,12 @@ bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared) {
             p.vertex_input_state={&buffer,1,spanAttrs,2};
         }
         p.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-        p.depth_stencil_state.enable_depth_test = p.depth_stencil_state.enable_depth_write = true;
-        p.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
-        p.target_info = {&color,1,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,true};
-        if (prepared) {
-            p.depth_stencil_state={};
-            p.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_INVALID,false};
+        if (!prepared) {
+            p.depth_stencil_state.enable_depth_test = true;
+            p.depth_stencil_state.enable_depth_write = true;
+            p.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
         }
+        p.target_info = detail::colorTarget(&color, !prepared);
         pipeline_ = SDL_CreateGPUGraphicsPipeline(device_,&p);
         SDL_ReleaseGPUShader(device_,fs);
     }
@@ -156,8 +154,8 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
     return first_person::visitWallColumns(view, [](void* data,int x,const RayHit& hit,const ProjectedColumn& p) {
         auto& s = *static_cast<State*>(data);
         if (s.depths) (*s.depths)[x] = hit.distance;
-        auto boundary = [&](double y) { return float(std::ceil(std::clamp(y,0.,double(s.height))-0.5)); };
-        float first = boundary(p.unclippedTop), end = boundary(p.unclippedBottom);
+        const auto first = float(wall_detail::coverageEdge(p.unclippedTop, s.height));
+        const auto end = float(wall_detail::coverageEdge(p.unclippedBottom, s.height));
         if (first >= end) return true;
         auto t = s.resolve(s.context,hit);
         if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
@@ -187,13 +185,10 @@ bool Walls::prepareVerticalSpans(int width, int height, const first_person::Colu
             int begin=std::max(0,s.begin);
             const int end=std::min(height,s.end);
             if (begin>=end) continue;
-            auto numerator=[&](int y) { return s.phase+(Sint64(y)-s.origin)*s.step; };
-            const auto first=numerator(begin), last=numerator(end-1);
-            if (std::min(first,last)<0 || s.offset>=atlas.sampleCount() ||
-                Uint64(std::max(first,last)/s.divisor)>=atlas.sampleCount()-s.offset) return invalid();
+            if (!first_person::span_detail::samplesFit(s, begin, end, atlas.sampleCount())) return invalid();
             const Uint32 step=Uint32(s.step<0 ? -Sint64(s.step) : s.step);
             while (begin<end) {
-                const auto n=numerator(begin);
+                const auto n = first_person::spanNumerator(s, begin);
                 Uint32 phase=Uint32(n%s.divisor);
                 if (s.step<0) phase=Uint32(s.divisor)-1-phase;
                 // Rebase before the 32-bit fragment numerator would wrap.
@@ -214,20 +209,14 @@ size_t Walls::uploadBytes() const {
 }
 
 bool Walls::upload(SDL_GPUCommandBuffer* cmd) {
-    if (uploadBytes()>UINT32_MAX) return SDL_SetError("Wall instance buffer exceeds device range");
-    auto bytes = Uint32(uploadBytes());
+    const auto bytes = uploadBytes();
+    if (bytes > UINT32_MAX) return SDL_SetError("Wall instance buffer exceeds device range");
     const void* data=prepared_ ? static_cast<const void*>(spans_.data()) : columns_.data();
-    return detail::uploadInstances(device_,cmd,transfer_,instances_,capacity_,data,bytes);
+    return detail::uploadInstances(device_, cmd, transfer_, instances_, capacity_, data, Uint32(bytes));
 }
 
 void Walls::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, SDL_GPUTextureSamplerBinding atlas) const {
     const auto count=prepared_ ? spans_.size() : columns_.size();
-    if (!count) return;
-    SDL_GPUBufferBinding binding{instances_,0};
-    SDL_PushGPUVertexUniformData(cmd,0,viewport_,sizeof(viewport_));
-    SDL_BindGPUGraphicsPipeline(pass,pipeline_);
-    SDL_BindGPUVertexBuffers(pass,0,&binding,1);
-    SDL_BindGPUFragmentSamplers(pass,0,&atlas,1);
-    SDL_DrawGPUPrimitives(pass,4,Uint32(count),0,0);
+    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, count);
 }
 }

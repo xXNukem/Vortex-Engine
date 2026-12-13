@@ -1,9 +1,11 @@
 #pragma once
-#include "vortex/core/graphics/cell_light.h"
 
+#include "vortex/core/graphics/cell_light.h"
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/planes/plane_material.h"
 
+#include <cmath>
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <vector>

@@ -4,6 +4,12 @@
 #include "vortex/gpu/postprocess.h"
 #include "vortex/gpu/surface_effects.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
 namespace vortex::gpu {
 // Optional ordered world pass. Device outlives this render-thread owner.
 // Inputs are borrowed during render. colorTarget remains owned here until

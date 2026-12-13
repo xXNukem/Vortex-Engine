@@ -43,7 +43,7 @@ int main() {
         return vortex::gpu::detail::uploadInstances(device,commands,staging,instances,
                                                     capacity,words,sizeof(words));
     };
-    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,sizeof(words)};
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(words), 0};
     auto* download=SDL_CreateGPUTransferBuffer(device,&info);
     auto run=[&] {
         reject=true;

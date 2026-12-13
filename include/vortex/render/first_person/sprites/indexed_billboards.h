@@ -6,8 +6,12 @@
 #include "vortex/render/first_person/vertical_spans.h"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person { class RenderWorkers; }
 

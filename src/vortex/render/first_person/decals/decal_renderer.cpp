@@ -1,37 +1,43 @@
 #include "decal_pass.h"
-#include "../../../effects/stamp_masks.h"
-#include <vortex/render/first_person/decals/decal_projection.h>
 #include "decal_raster_audit.h"
 
+#include "../../../effects/stamp_masks.h"
 #include "../../worker_pool.h"
+#include "vortex/core/graphics/color.h"
+#include "vortex/render/first_person/decals/decal_projection.h"
 #include "vortex/render/first_person/planes/plane_renderer.h"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+
+#ifdef VORTEX_DECAL_RASTER_AUDIT
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ratio>
+#endif
 
 namespace vortex::decals {
 namespace {
-using namespace vortex::decals::mask_detail;
-using namespace projection;
+using mask_detail::maskSize;
+using mask_detail::masks;
+using mask_detail::Pixel;
+using projection::finite;
+
 struct Projected {
     const effects::Decal* decal = nullptr;
     const Material* material = nullptr;
-    const Material* palette = nullptr;
-    std::size_t paletteSize = 0;
-    const Rgb* mixedInk = nullptr; // Precomputed once per render call (legacy stamps).
-    const Mask* mask = nullptr;
-    Axes basis{};
-    Box box{};
+    const mask_detail::Mask* mask = nullptr;
+    projection::Axes basis{};
+    projection::Box box{};
     // Wall sampling is prepared once per visible column, never once per pixel.
     struct Column { double depth = 0, uXY = 0, vXY = 0; };
     std::vector<Column> columns;
@@ -44,8 +50,6 @@ std::vector<Projected> prepare(const first_person::View& view,
                                const std::vector<double>& depth, detail::WorkerPool* pool)
 {
     const auto& p=view.projection;
-    std::vector<Projected> output;
-    output.reserve(std::min(decals.size(),std::size_t(512)));
     // Projection only reads the immutable camera, wall depths, decals and palette.
     // Each worker builds one independent slot; compaction restores original order,
     // which is essential for overlapping marks and identical blending.
@@ -55,26 +59,22 @@ std::vector<Projected> prepare(const first_person::View& view,
         const auto& basis=surface->basis;
         const auto& box=surface->box;
         target.decal=&d;target.material=&materials[d.material];
-        target.palette=materials;target.paletteSize=count;
-        const unsigned shape = static_cast<unsigned>(d.shape);
-        target.mask=&masks()[(d.variation%maskVariations)*maskShapes +
-                             std::min(shape,maskShapes-1)];
+        const auto maskIndex = mask_detail::maskIndex(d.variation, static_cast<unsigned>(d.shape));
+        target.mask = &masks()[maskIndex];
         target.basis=basis;target.box=box;
         if (d.surface==effects::Surface::Wall) {
             target.columns.resize(box.x1-box.x0);
             const double wallPlane=(d.point.x-view.camera.x)*d.normal.x+
                                    (d.point.y-view.camera.y)*d.normal.y;
             for (int x=box.x0;x<box.x1;++x) {
-                const double offset=(2*(x+0.5)/p.width-1)*p.plane;
-                const double rx=p.forwardX+p.forwardY*offset;
-                const double ry=p.forwardY-p.forwardX*offset;
-                const double divisor=rx*d.normal.x+ry*d.normal.y;
+                const auto ray = first_person::columnRay(p, x);
+                const double divisor = ray.x * d.normal.x + ray.y * d.normal.y;
                 if (std::abs(divisor)<1e-10) continue;
                 const double z=wallPlane/divisor;
-                if (!(z>nearClip) || !finite(depth[x]) ||
+                if (!(z>projection::nearClip) || !finite(depth[x]) ||
                     std::abs(depth[x]-z)>std::max(0.75,z*0.012)) continue;
-                const double dx=view.camera.x+rx*z-d.point.x;
-                const double dy=view.camera.y+ry*z-d.point.y;
+                const double dx=view.camera.x + ray.x * z - d.point.x;
+                const double dy=view.camera.y + ray.y * z - d.point.y;
                 target.columns[x-box.x0]={z,dx*basis.u.x+dy*basis.u.y,
                                                dx*basis.v.x+dy*basis.v.y};
             }
@@ -87,14 +87,14 @@ std::vector<Projected> prepare(const first_person::View& view,
                           [&](std::size_t first, std::size_t last) {
             for (auto i=first;i<last;++i) projectOne(decals[i],slots[i]);
         });
-        std::size_t valid=0;
-        for (std::size_t i=0;i<slots.size();++i) if (slots[i].decal) {
-            if (valid!=i) slots[valid]=std::move(slots[i]);
-            ++valid;
-        }
-        slots.resize(valid);
+        const auto firstUnused = std::remove_if(slots.begin(), slots.end(), [](const Projected& slot) {
+            return !slot.decal;
+        });
+        slots.erase(firstUnused, slots.end());
         return slots;
     }
+    std::vector<Projected> output;
+    output.reserve(std::min(decals.size(),std::size_t(512)));
     for (const auto& d:decals) {
         Projected target;
         if (projectOne(d,target)) output.push_back(std::move(target));
@@ -114,7 +114,7 @@ std::uint32_t blend(std::uint32_t background, Pixel pixel, const Material& mater
     const unsigned red=component(material.primary.r,material.secondary.r,(background>>24)&255);
     const unsigned green=component(material.primary.g,material.secondary.g,(background>>16)&255);
     const unsigned blue=component(material.primary.b,material.secondary.b,(background>>8)&255);
-    return (red<<24)|(green<<16)|(blue<<8)|255;
+    return packOpaqueRgb(red, green, blue);
 }
 
 inline std::uint32_t applyInk(std::uint32_t pixel, std::uint32_t ink)
@@ -212,6 +212,130 @@ InkInterval planeInkInterval(const first_person::PreparedStain& layer, double u,
             int(std::min(n,std::ceil(latest)+3))};
 }
 
+// Estimate the screen edge for each source row, then correct it using the
+// exact sample expression. Changing to repeated additions moves seam pixels.
+auto wallInkEdges(double baseV, double dv, int top, int bottom) {
+    constexpr int size = effects::StainLayer::resolution;
+    std::array<int, size + 1> edges{};
+    for (int i = 0; i <= size; ++i) {
+        const double threshold = double(i) / size;
+        const double raw = (threshold - baseV) / dv;
+        const double guess = dv > 0 ? std::ceil(raw) : std::floor(raw) + 1;
+        int y = int(std::clamp(guess, double(top), double(bottom)));
+        if (dv > 0) {
+            while (y > top && baseV + dv * (y - 1) >= threshold) --y;
+            while (y < bottom && baseV + dv * y < threshold) ++y;
+        } else {
+            while (y > top && baseV + dv * (y - 1) < threshold) --y;
+            while (y < bottom && baseV + dv * y >= threshold) ++y;
+        }
+        edges[i] = y;
+    }
+    return edges;
+}
+
+constexpr unsigned shadesPerMaterial = 8;
+
+std::vector<Rgb> mixStainInks(const Material* materials, std::size_t count) {
+    std::vector<Rgb> inks(count * shadesPerMaterial);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& m = materials[i];
+        for (unsigned shade = 0; shade < shadesPerMaterial; ++shade) {
+            const unsigned mix = 48 + shade * 23;
+            const auto channel = [mix](unsigned a, unsigned b) {
+                return std::uint8_t((a * mix + b * (255 - mix) + 127) / 255);
+            };
+            inks[i * shadesPerMaterial + shade] = {channel(m.primary.r, m.secondary.r),
+                                                   channel(m.primary.g, m.secondary.g),
+                                                   channel(m.primary.b, m.secondary.b)};
+        }
+    }
+    return inks;
+}
+
+// Hash the palette bytes in order, including opacity. A host may edit a
+// material in place without touching the revision of any stain.
+std::uint64_t paletteSignature(const Material* materials, std::size_t count) {
+    std::uint64_t signature = 1469598103934665603ull;
+    const auto hash = [&](unsigned value) {
+        signature ^= value;
+        signature *= 1099511628211ull;
+    };
+    hash(static_cast<unsigned>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& m = materials[i];
+        hash(m.primary.r);
+        hash(m.primary.g);
+        hash(m.primary.b);
+        hash(m.secondary.r);
+        hash(m.secondary.g);
+        hash(m.secondary.b);
+        hash(m.opacity);
+    }
+    return signature;
+}
+
+void bakeStain(const effects::StainLayer& source, first_person::PreparedStain& layer,
+               const Material* materials, std::size_t materialCount, const std::vector<Rgb>& inks,
+               std::uint64_t signature) {
+    for (std::size_t i = 0; i < source.texels.size(); ++i) {
+        const auto& texel = source.texels[i];
+        if (!texel.coverage || texel.material >= materialCount) {
+            layer.packed[i] = 0;
+            continue;
+        }
+        const unsigned shade = std::min(unsigned(texel.shade), shadesPerMaterial - 1);
+        const auto ink = inks[std::size_t(texel.material) * shadesPerMaterial + shade];
+        const unsigned alpha = (unsigned(texel.coverage) * materials[texel.material].opacity + 127) / 255;
+        const auto premultiply = [alpha](unsigned v) { return (v * alpha + 127) / 255; };
+        layer.packed[i] = (premultiply(ink.r) << 24) | (premultiply(ink.g) << 16) |
+                          (premultiply(ink.b) << 8) | alpha;
+    }
+
+    // Rebuild row bounds only on a dirty tile, using the final alpha.
+    constexpr int size = effects::StainLayer::resolution;
+    for (int row = 0; row < size; ++row) {
+        int first = size, end = 0;
+        for (int x = 0; x < size; ++x) {
+            if (!(layer.packed[std::size_t(row) * size + x] & 255u)) continue;
+            first = std::min(first, x);
+            end = x + 1;
+        }
+        layer.inkFirst[row] = std::uint8_t(first);
+        layer.inkLast[row] = std::uint8_t(end);
+    }
+    layer.inkBoundsReady = true;
+    layer.paletteSignature = signature;
+    layer.revision = source.revision;
+}
+
+
+struct Bake {
+    const effects::StainLayer* source;
+    first_person::PreparedStain* result;
+};
+
+std::vector<Bake> collectDirtyStains(std::vector<Projected>& prepared, first_person::StainCache& entries,
+                                     std::uint64_t signature) {
+    // A tile can be referenced by multiple decals. Deduplicate before dispatch,
+    // otherwise workers could race while baking the same StainLayer.
+    for (auto it=entries.begin();it!=entries.end();) {
+        if (it->first.expired()) it=entries.erase(it);
+        else ++it;
+    }
+    std::vector<Bake> dirty;
+    std::unordered_set<const first_person::PreparedStain*> seen;
+    for (auto& d:prepared) {
+        const auto& source=d.decal->stain;
+        if (!source) continue;
+        auto& baked=entries[source][source.get()];
+        d.baked=&baked;
+        if (baked.inkBoundsReady && baked.revision==source->revision && baked.paletteSignature==signature)
+            continue;
+        if (seen.insert(&baked).second) dirty.push_back({source.get(),&baked});
+    }
+    return dirty;
+}
 } // namespace
 
 void warmupMasks() { (void)masks(); }
@@ -222,11 +346,12 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                 std::vector<std::uint32_t>& pixels,
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
-                detail::WorkerPool* pool, audit::Capture* capture, std::array<double,3>* elapsed, first_person::StainCache* cache=nullptr)
+                detail::WorkerPool* pool, audit::Capture* capture,
+                [[maybe_unused]] std::array<double, 3>* elapsed, first_person::StainCache* cache = nullptr)
 {
     const auto& p=view.projection;
-    using PerfClock=std::chrono::steady_clock;
 #ifdef VORTEX_DECAL_RASTER_AUDIT
+    using PerfClock = std::chrono::steady_clock;
     const auto p0=PerfClock::now();
 #endif
     auto prepared=prepare(view,decals,materials,materialCount,wallDepth,pool);
@@ -234,81 +359,16 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
 #ifdef VORTEX_DECAL_RASTER_AUDIT
     const auto p1=PerfClock::now();
 #endif
-    // Prepare eight green shades per material once per render call. The stain
-    // atlas carries one tiny shade index per painted texel, not RGB interpolation
-    // or procedural noise in the pixel hot path.
-    std::vector<Rgb> inks(materialCount*8);
-    for (std::size_t i=0;i<materialCount;++i) {
-        const auto& m=materials[i];
-        for (unsigned shade=0;shade<8;++shade) {
-            const unsigned mix=48+shade*23; // 48..209: visibly dark to light.
-            const auto c=[&](unsigned a,unsigned b) { return std::uint8_t((a*mix+b*(255-mix)+127)/255); };
-            inks[i*8+shade]={c(m.primary.r,m.secondary.r),c(m.primary.g,m.secondary.g),
-                              c(m.primary.b,m.secondary.b)};
-        }
-    }
-    // Include all actual palette bytes so a game can dynamically replace its
-    // blood/soot palette and still invalidate the baked colors correctly.
-    std::uint64_t paletteSignature=1469598103934665603ull;
-    const auto hash=[&](unsigned value) {paletteSignature^=value;paletteSignature*=1099511628211ull;};
-    hash(unsigned(materialCount));
-    for (std::size_t i=0;i<materialCount;++i) {
-        const auto& m=materials[i];
-        hash(m.primary.r);hash(m.primary.g);hash(m.primary.b);
-        hash(m.secondary.r);hash(m.secondary.g);hash(m.secondary.b);hash(m.opacity);
-    }
-    // A tile can be referenced by multiple decals. Deduplicate before dispatch,
-    // otherwise workers could race while baking the same StainLayer.
+    const auto inks = mixStainInks(materials, materialCount);
+    const auto signature = paletteSignature(materials, materialCount);
     first_person::StainCache temporary;
-    auto& entries=cache ? *cache : temporary;
-    for (auto it=entries.begin();it!=entries.end();) {
-        if (it->first.expired()) it=entries.erase(it);
-        else ++it;
-    }
-    struct Bake { const effects::StainLayer* source; first_person::PreparedStain* result; };
-    std::vector<Bake> dirty;
-    std::unordered_set<const first_person::PreparedStain*> seen;
-    for (auto& d:prepared) {
-        d.mixedInk=inks.data();
-        const auto& source=d.decal->stain;
-        if (!source) continue;
-        auto& baked=entries[source][source.get()];
-        d.baked=&baked;
-        if (baked.inkBoundsReady && baked.revision==source->revision && baked.paletteSignature==paletteSignature)
-            continue;
-        if (seen.insert(&baked).second) dirty.push_back({source.get(),&baked});
-    }
+    const auto dirty = collectDirtyStains(prepared, cache ? *cache : temporary, signature);
 #ifdef VORTEX_DECAL_RASTER_AUDIT
     const auto p2=PerfClock::now();
 #endif
     const auto bake=[&](std::size_t first,std::size_t last) {
         for (auto n=first;n<last;++n) {
-            auto& layer=*dirty[n].result;
-            const auto& source=*dirty[n].source;
-            for (std::size_t i=0;i<source.texels.size();++i) {
-                const auto& t=source.texels[i];
-                if (!t.coverage || t.material>=materialCount) {layer.packed[i]=0;continue;}
-                const auto& m=materials[t.material];
-                const auto ink=inks[std::size_t(t.material)*8+std::min(unsigned(t.shade),7u)];
-                const unsigned alpha=(unsigned(t.coverage)*m.opacity+127)/255;
-                const auto premul=[&](unsigned v) {return (v*alpha+127)/255;};
-                layer.packed[i]=(premul(ink.r)<<24)|(premul(ink.g)<<16)|
-                                 (premul(ink.b)<<8)|alpha;
-            }
-            // Run once per dirty baked tile; no per-frame alpha scanning.
-            constexpr int N=effects::StainLayer::resolution;
-            for (int row=0;row<N;++row) {
-                int first=N,last=0;
-                for (int x=0;x<N;++x) {
-                    if (!(layer.packed[std::size_t(row)*N+x]&255u)) continue;
-                    first=std::min(first,x);last=x+1;
-                }
-                layer.inkFirst[row]=std::uint8_t(first);
-                layer.inkLast[row]=std::uint8_t(last);
-            }
-            layer.inkBoundsReady=true;
-            layer.paletteSignature=paletteSignature;
-            layer.revision=source.revision;
+            bakeStain(*dirty[n].source, *dirty[n].result, materials, materialCount, inks, signature);
         }
     };
     // Small impact bursts stay serial. No new threads and no nested dispatch:
@@ -323,8 +383,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
         estimate+=std::size_t(item.box.x1-item.box.x0)*(item.box.y1-item.box.y0);
     const auto projection=planes::Projection{p.width,p.height,view.planeAndSpriteFocal,
                                               p.eyeHeight,view.wallHeight};
-    // All floor/ceiling tiles in this frame share the same camera rays. Cache
-    // their row projection ONCE, rather than recalculating it per tile per row.
+    // Floor and ceiling tiles share one row projection for each camera ray.
     std::vector<std::optional<planes::Row>> planeRows;
     if (std::any_of(prepared.begin(),prepared.end(),[](const Projected& d) {
         return d.decal->surface!=effects::Surface::Wall;
@@ -394,27 +453,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                         const auto* packed=item.baked->packed.data()+texelX;
                         const auto stride=std::size_t(p.width);
                         if (bottom-top>128 && dv!=0 && std::isfinite(baseV) && std::isfinite(dv)) {
-                            // One 32-texel vertical column can cover hundreds
-                            // of screen pixels. Find its exact runs using the
-                            // same floating-point UV expression as the legacy
-                            // sampler, then skip fully transparent source rows.
-                            // Rounding at texel seams is resolved by testing
-                            // the original expression, keeping identical pixels.
-                            std::array<int,N+1> edges{};
-                            for (int i=0;i<=N;++i) {
-                                const double threshold=double(i)/N;
-                                const double raw=(threshold-baseV)/dv;
-                                const double guess=dv>0 ? std::ceil(raw):std::floor(raw)+1;
-                                int y=int(std::clamp(guess,double(top),double(bottom)));
-                                if (dv>0) {
-                                    while (y>top && baseV+dv*(y-1)>=threshold) --y;
-                                    while (y<bottom && baseV+dv*y<threshold) ++y;
-                                } else {
-                                    while (y>top && baseV+dv*(y-1)<threshold) --y;
-                                    while (y<bottom && baseV+dv*y>=threshold) ++y;
-                                }
-                                edges[i]=y;
-                            }
+                            const auto edges = wallInkEdges(baseV, dv, top, bottom);
                             for (int texelY=0;texelY<N;++texelY) {
                                 const auto ink=packed[std::size_t(texelY)*N];
                                 const int begin=dv>0?edges[texelY]:edges[texelY+1];

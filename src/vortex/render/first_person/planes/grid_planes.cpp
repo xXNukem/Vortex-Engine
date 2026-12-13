@@ -1,21 +1,17 @@
-#include "vortex/core/math/fixed_point.h"
 #include <vortex/render/first_person/planes/grid_planes.h>
+
+#include "../grid_arithmetic.h"
+
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 namespace vortex::first_person {
 namespace {
-int checked(std::int64_t n) {
-    if (n<std::numeric_limits<int>::min() || n>std::numeric_limits<int>::max())
-        throw std::overflow_error("Grid plane dimensions exceed range");
-    return static_cast<int>(n);
-}
-int product(int a,int b) {
-    const auto p=std::int64_t(a)*b;
-    return checked(math::fixedFloor<65536>(p));
-}
+constexpr GridArithmetic gridMath{"Grid plane dimensions exceed range"};
+
 struct Batch {
     const GridPlaneView& view;
     const GridPlanePolicy& policy;
@@ -56,9 +52,10 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
     const int begin=int(std::ceil(cell.enter/stride))*stride;
     const int end=int(std::ceil(std::min(cell.leave,double(b.width))/stride))*stride;
     if (begin>=end) return;
-    auto m=b.policy.resolve(b.policy.context,cell.x,cell.y,row/view.scale);
+    const int nativeRow = row / view.scale;
+    auto m = b.policy.resolve(b.policy.context, cell.x, cell.y, nativeRow);
     if (b.policy.lighting.spatial() && (m.floorSlot>=0 || m.ceilingSlot>=0)) {
-        const auto shade=b.policy.lighting.at(cell.x,cell.y,row/view.scale);
+        const auto shade=b.policy.lighting.at(cell.x, cell.y, unsigned(nativeRow));
         m.shadeTable=shade.table;
         m.floor.translation=m.ceiling.translation=shade.translation;
     }
@@ -76,10 +73,10 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
         const GridPlaneInterval span{row,x,past,
             {std::uint16_t(line.x+std::int64_t(sample)*line.dx)*view.texelsPerCell,
              std::uint16_t(line.y+std::int64_t(sample)*line.dy)*view.texelsPerCell,
-             paired ? 0 : checked(std::int64_t(line.dx)*view.texelsPerCell),
-             paired ? 0 : checked(std::int64_t(line.dy)*view.texelsPerCell)},
-            {checked((std::int64_t(view.panoramaOrigin)+x/b.group)*65536),
-             checked(std::int64_t(top/view.scale)*65536),0,0},
+             paired ? 0 : gridMath.narrow(std::int64_t(line.dx)*view.texelsPerCell),
+             paired ? 0 : gridMath.narrow(std::int64_t(line.dy)*view.texelsPerCell)},
+            {gridMath.narrow((std::int64_t(view.panoramaOrigin)+x/b.group)*65536),
+             gridMath.narrow(std::int64_t(top/view.scale)*65536),0,0},
             m.floorSlot,m.ceilingSlot,m.shadeTable};
         if (b.visitor) b.visitor(b.visitorContext,span);
         else compose(b,span,m);
@@ -107,19 +104,24 @@ void renderGridPlanes(const GridPlaneView& v,const GridPlanePolicy& policy,GridP
         bool(target)==bool(visitor) || (target && (!target->pixels || !target->panorama.indices ||
         !target->panorama.palette || target->panorama.width<=0 || target->panorama.height<=0)))
         throw std::invalid_argument("Invalid grid plane inputs");
-    Batch batch{v,policy,scratch,target,visitor,context,checked(std::int64_t(v.nativeWidth)*v.scale),
-                checked(std::int64_t(v.nativeHalfHeight)*v.scale),checked(std::int64_t(v.panoramaGroup)*v.scale)};
-    checked(std::int64_t(batch.horizon)*2);
-    const int focal=checked(std::int64_t(v.focalLength)*v.scale);
+    Batch batch{v, policy, scratch, target, visitor, context,
+                gridMath.narrow(std::int64_t(v.nativeWidth) * v.scale),
+                gridMath.narrow(std::int64_t(v.nativeHalfHeight) * v.scale),
+                gridMath.narrow(std::int64_t(v.panoramaGroup) * v.scale)};
+    gridMath.narrow(std::int64_t(batch.horizon) * 2);
+    const int focal = gridMath.narrow(std::int64_t(v.focalLength) * v.scale);
     scratch.lines.resize(batch.horizon);
     scratch.rays.resize(batch.horizon);
     for (int r=0;r<batch.horizon;++r) {
         const int depth=(r+1)%v.scale==0 ? v.distances[(r+1)/v.scale-1] :
-            checked((std::int64_t(v.distances[0])*v.scale+(r+1)/2)/(r+1));
+            gridMath.narrow((std::int64_t(v.distances[0])*v.scale+(r+1)/2)/(r+1));
         if (depth<=0) throw std::invalid_argument("Nonpositive row depth");
-        const int dx=product(depth/focal,v.forwardY), dy=checked(-std::int64_t(product(depth/focal,v.forwardX)));
-        const auto x=std::int64_t(v.x)+product(depth,v.forwardX)-std::int64_t(batch.width/2)*dx;
-        const auto y=std::int64_t(v.y)+product(depth,v.forwardY)-std::int64_t(batch.width/2)*dy;
+        // Divide before the fixed-point products to preserve the native step.
+        const int step = depth / focal;
+        const int dx = gridMath.product16(step, v.forwardY);
+        const int dy = gridMath.narrow(-std::int64_t(gridMath.product16(step, v.forwardX)));
+        const auto x=std::int64_t(v.x)+gridMath.product16(depth,v.forwardX)-std::int64_t(batch.width/2)*dx;
+        const auto y=std::int64_t(v.y)+gridMath.product16(depth,v.forwardY)-std::int64_t(batch.width/2)*dy;
         scratch.lines[r]={x,y,dx,dy};
         // Half a fixed unit selects the positive cell on exact sample boundaries.
         scratch.rays[r]={{(x+.5)/65536,(y+.5)/65536},{dx/65536.,dy/65536.}};

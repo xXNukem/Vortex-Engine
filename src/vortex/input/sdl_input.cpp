@@ -8,6 +8,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #endif
 #include <algorithm>
+#include <initializer_list>
 
 namespace vortex::input {
 
@@ -135,8 +136,7 @@ bool ReleaseGate::handle(const SDL_Event& event,SDL_WindowID window)
 
 bool ReleaseGate::held(const ModalKeyboard& keys) const
 {
-    if (!blocked_) for (auto key:keys_) if (keys[key]) return true;
-    return false;
+    return !blocked_ && std::any_of(keys_.begin(), keys_.end(), [&](auto key) { return keys[key]; });
 }
 
 SDLInput::SDLInput(SDL_Window* window, std::initializer_list<SDL_Scancode> keys, Uint8 button)

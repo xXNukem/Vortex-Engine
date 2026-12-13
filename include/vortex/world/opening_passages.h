@@ -5,7 +5,15 @@
 #include "vortex/core/math/tabulated_angle.h"
 #include "vortex/world/actor_motion.h"
 #include "vortex/world/navigation.h"
+
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex {
 
@@ -111,6 +119,23 @@ public:
                             Facing facing,Bound bound={}) const {
         const auto& region=regions.at(from);
         const auto& links=neighbors(region);
+        const auto blockedAhead = [&](std::size_t destination, double after, Point motion) {
+            return navigation::blockedAlongSegment(regions.size(), destination, after,
+                [&](auto node) { return neighbors(regions[node]).size(); },
+                [&](auto node, auto index) -> std::optional<navigation::Crossing> {
+                    const auto next = decode(regions[node], index);
+                    if (!next) return {};
+                    const auto fraction = next->crossing(start, motion);
+                    if (!fraction) return {};
+                    return navigation::Crossing{neighbors(regions[node])[index], *fraction};
+                },
+                [&](auto node, auto index) {
+                    const auto next = decode(regions[node], index);
+                    return next && next->stateIndex && !phases_.passable(states.at(*next->stateIndex)) &&
+                           bound(*next->stateIndex);
+                });
+        };
+
         bool denied=false;
         std::optional<Position> previous;
         Position candidate{};
@@ -132,47 +157,17 @@ public:
 
             const Point motion{point.x-start.x,point.y-start.y};
             const bool passable=!state || phases_.passable(*state);
-            if (const auto hit=face->crossing(start,motion)) {
-                if (!passable || navigation::blockedAlongSegment(regions.size(),links[i],*hit,
-                    [&](auto node){return neighbors(regions[node]).size();},
-                    [&](auto node,auto index)->std::optional<navigation::Crossing> {
-                        const auto next=decode(regions[node],index);
-                        if (next)
-                            if (const auto t=next->crossing(start,motion))
-                                return navigation::Crossing{neighbors(regions[node])[index],*t};
-                        return {};
-                    },[&](auto node,auto index) {
-                        const auto next=decode(regions[node],index);
-                        return next && next->stateIndex && !phases_.passable(states.at(*next->stateIndex)) &&
-                               bound(*next->stateIndex);
-                    })) return PassageChoice::reject;
+            if (const auto hit = face->crossing(start, motion)) {
+                if (!passable || blockedAhead(links[i], *hit, motion)) return PassageChoice::reject;
             }
             if (!nearby) return PassageChoice::proceed;
-            if (!state)
-                return p.old.normal>=0 && p.next.normal<0 && p.next.tangent>=0 && p.next.tangent<=p.extent
-                    ? PassageChoice::cross : PassageChoice::proceed;
+            if (!state) {
+                const bool crossed = p.old.normal >= 0 && p.next.normal < 0 &&
+                                     p.next.tangent >= 0 && p.next.tangent <= p.extent;
+                return crossed ? PassageChoice::cross : PassageChoice::proceed;
+            }
             if (!p.near) return PassageChoice::proceed;
-
-            bool preserve=false;
-            if (passable) {
-                if (p.next.normal>=-c_.distance) phases_.hold(*state);
-                if (p.next.tangent<c_.inset) p.next.tangent=c_.inset+c_.skin;
-                else if (p.next.tangent>c_.width-c_.inset) p.next.tangent=c_.width-c_.inset-c_.skin;
-                else preserve=true;
-            } else if (p.next.normal>=0 && phases_.active(*state)) {
-                p.next.tangent+=std::clamp(c_.width/2-p.next.tangent,-c_.centeringStep,c_.centeringStep);
-                p.next.normal=c_.distance;
-            } else if (p.next.normal>=0 && p.hits(c_.distance)) {
-                p.next.normal=c_.distance+c_.skin;
-            } else return PassageChoice::proceed;
-
-            const auto prior=candidate;
-            candidate=unproject(*face,p.rotation,p.next);
-            if (preserve) {
-                point.x+=word(candidate.x-prior.x);
-                point.y+=word(candidate.y-prior.y);
-            } else point={face->origin.x+candidate.x,face->origin.y+candidate.y};
-            return p.next.normal<0 ? PassageChoice::cross : PassageChoice::proceed;
+            return adjustPassage(*face, p, *state, passable, candidate, point);
         });
         return {movement,denied};
     }
@@ -188,12 +183,43 @@ private:
                                     clearance,-margin,extent+margin);
         }
     };
+    PassageChoice adjustPassage(const OpeningPortal& face, Projection p, std::uint16_t& state,
+                               bool passable, Position& candidate, Point& point) const {
+        bool preserveFraction = false;
+        if (passable) {
+            if (p.next.normal >= -c_.distance) phases_.hold(state);
+            if (p.next.tangent < c_.inset) p.next.tangent = c_.inset + c_.skin;
+            else if (p.next.tangent > c_.width - c_.inset) p.next.tangent = c_.width - c_.inset - c_.skin;
+            else preserveFraction = true;
+        } else if (p.next.normal >= 0 && phases_.active(state)) {
+            p.next.tangent += std::clamp(c_.width / 2 - p.next.tangent, -c_.centeringStep, c_.centeringStep);
+            p.next.normal = c_.distance;
+        } else if (p.next.normal >= 0 && p.hits(c_.distance)) {
+            p.next.normal = c_.distance + c_.skin;
+        } else {
+            return PassageChoice::proceed;
+        }
+
+        const auto prior = candidate;
+        candidate = unproject(face, p.rotation, p.next);
+        if (preserveFraction) {
+            point.x += word(candidate.x - prior.x);
+            point.y += word(candidate.y - prior.y);
+        } else {
+            point = {face.origin.x + candidate.x, face.origin.y + candidate.y};
+        }
+        return p.next.normal < 0 ? PassageChoice::cross : PassageChoice::proceed;
+    }
+
     static int word(std::int64_t n) {
         const auto bits=std::uint16_t(n);
         return bits<0x8000 ? int(bits) : int(bits)-65536;
     }
     Local rotate(int x,int y,int angle) const {
-        const auto p=math::rotateFixed<Scale>(x,y,cosine_[angle],cosine_[(angle+3*Turn/4)%Turn]);
+        // The constructor validates every coefficient against the signed-word scale.
+        const auto cosine = static_cast<std::int16_t>(cosine_[angle]);
+        const auto sine = static_cast<std::int16_t>(cosine_[(angle + 3 * Turn / 4) % Turn]);
+        const auto p = math::rotateFixed<Scale>(x, y, cosine, sine);
         return {word(p[0]),word(p[1])};
     }
     Position unproject(const OpeningPortal& f,int rotation,Local p) const {

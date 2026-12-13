@@ -5,7 +5,15 @@
 #include "metal_view.h"
 #include "room_view.h"
 #include <vortex/gpu/indexed_grid_scene.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 void require(bool ok,const char* message) {
@@ -107,6 +115,7 @@ int main() try {
             simulation.advance(tick);
             const auto& cpu=view.draw(simulation);
             const auto& gpu=metal.frame(view,simulation);
+            require(cpu.size() == gpu.size(), "backend frame dimensions");
             if (cpu!=gpu) {
                 const auto i=std::mismatch(cpu.begin(),cpu.end(),gpu.begin()).first-cpu.begin();
                 std::cerr<<"backend mismatch, vertical="<<vertical<<" art="<<int(art)<<" tick="<<tick

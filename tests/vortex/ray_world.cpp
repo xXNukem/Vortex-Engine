@@ -1,11 +1,20 @@
+#include "test_check.h"
+
 #include <vortex/render/first_person/ray_world.h>
 #include <vortex/render/first_person/walls/wall_catalog.h>
+
+#include <cmath>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::first_person;
-void check(bool value,const char* why) { if (!value) throw std::runtime_error(why); }
+using vortex_test::check;
+using vortex_test::reject;
+
 RayHit center(const View& view) {
     const auto ray=columnRay(view.projection,view.projection.width/2);
     const Point origin{view.camera.x,view.camera.y};
@@ -34,10 +43,9 @@ void scene() {
         auto moved=world.prepare({1,0,0},viewport);
         check(center(moved).distance==4,"stale camera origin");
     }
-    try {
+    reject([&] {
         world.replace([](auto emit){emit({NAN,0},{1,1},2);});
-        check(false,"accepted bad source");
-    } catch (const std::invalid_argument&) {}
+    }, "accepted bad source");
     check(center(world.prepare(camera,viewport)).type==11,"bad replacement lost scene");
     world.replace([](auto emit){emit({4,6},{4,-6},1);});
     const auto fresh=world.prepare(camera,viewport);

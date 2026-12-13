@@ -2,7 +2,14 @@
 
 #include "vortex/core/frame_sequence.h"
 #include "vortex/render/first_person/sprites/image_edits.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 namespace vortex::sprites {
 // A cycle can start late and rest on frame zero outside its active window.

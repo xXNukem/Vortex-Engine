@@ -2,8 +2,13 @@
 #include <vortex/gpu/prepared_span_scene.h>
 #include <vortex/render/first_person/indexed_grid.h>
 #include <vortex/core/graphics/color.h>
+#include <vortex/core/graphics/indexed_lighting.h>
+
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace vortex::gpu {
@@ -79,12 +84,12 @@ public:
     // slot * variants + variant, with an offset into that source's texels.
     static void planeInterval(void* context,const first_person::GridPlaneInterval& s) {
         auto& self=*static_cast<IndexedGridScene*>(context);
-        const std::size_t variant=s.shadeTable ? std::size_t(*s.shadeTable)+1 : 0;
+        const auto variant = indexed_detail::residentVariant(s.shadeTable, self.variants_);
         const auto surface=[&](int slot,int role) {
             if (slot<0) return self.extras_+1;
-            if (variant>=self.variants_ || std::size_t(slot)>=self.extras_/3/self.variants_)
+            if (!variant || std::size_t(slot) >= self.extras_ / 3 / self.variants_)
                 throw std::out_of_range("Unknown grid plane material");
-            return (std::size_t(slot)*self.variants_+variant)*3+role;
+            return (std::size_t(slot) * self.variants_ + *variant) * 3 + role;
         };
         self.spans_.appendGridPlane(self.horizon_,s,surface(s.floorSlot,1),surface(s.ceilingSlot,2),self.extras_);
     }

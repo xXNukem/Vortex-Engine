@@ -2,6 +2,11 @@
 
 #include "vortex/render/first_person/scene_renderer.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 namespace vortex::detail { class WorkerPool; }
 
 namespace vortex::decals {

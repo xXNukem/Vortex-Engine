@@ -1,17 +1,22 @@
-#include <vortex/core/math/random.h>
 #include "vortex/effects/effect_system.h"
+
+#include <vortex/core/math/constants.h>
+#include <vortex/core/math/random.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <functional>
+#include <limits>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace vortex::effects {
 namespace {
 constexpr double tileWorld = 96.0;
-constexpr double pi = 3.14159265358979323846;
+using math::pi;
 constexpr int resolution=StainLayer::resolution;
 
 using math::random01;
@@ -90,16 +95,18 @@ void System::stamp(const Decal& mark)
     const double radius=std::max(mark.width,mark.height)*.68;
     if(!std::isfinite(hit.u)||!std::isfinite(hit.v)||!std::isfinite(radius)||
        !(radius>0)||radius>10000)return;
-    const auto index=[](double n)->std::int64_t{
-        if(!std::isfinite(n)||std::abs(n)>double(std::numeric_limits<std::int32_t>::max()))
-            return std::numeric_limits<std::int64_t>::min();
-        return std::int64_t(std::floor(n));
+    // Check both ends of each footprint before converting to tile coordinates.
+    const auto tileRange = [radius](double position, std::int64_t& first, std::int64_t& last) {
+        constexpr double limit = std::numeric_limits<std::int32_t>::max();
+        const double low = (position - 2.2 * radius) / tileWorld;
+        const double high = (position + 2.2 * radius) / tileWorld;
+        if (low < -limit || high > limit) return false;
+        first = std::int64_t(std::floor(low));
+        last = std::int64_t(std::floor(high));
+        return last - first <= 16;
     };
-    // The full brush and satellite reach extends out to 2.2 radii.
-    const auto u0=index((hit.u-2.2*radius)/tileWorld),u1=index((hit.u+2.2*radius)/tileWorld);
-    const auto v0=index((hit.v-2.2*radius)/tileWorld),v1=index((hit.v+2.2*radius)/tileWorld);
-    if(u0==std::numeric_limits<std::int64_t>::min() ||
-       v0==std::numeric_limits<std::int64_t>::min() ||u1-u0>16||v1-v0>16)return;
+    std::int64_t u0, u1, v0, v1;
+    if (!tileRange(hit.u, u0, u1) || !tileRange(hit.v, v0, v1)) return;
 
     // One deterministic pattern per impact across ALL touched tiles. This
     // avoids visible seams and reproduces Outpost 33's shared seed behavior.
@@ -122,24 +129,23 @@ void System::stamp(const Decal& mark)
     // Smaller center / stronger asymmetry prevents a dominant oval silhouette.
     const double core=std::clamp(profile.centerRadius,.05,1.0);
     place(0,0,0,radius*core,radius*core*.78,235);
-    for(unsigned i=1;i<=lobeCount;++i){
-        const double theta=2*pi*random01(rng);
-        const double distance=radius*(std::max(0.0,profile.lobeDistanceMin)+
-            std::max(0.0,profile.lobeDistanceMax-profile.lobeDistanceMin)*random01(rng));
-        const double lr=radius*(std::max(.01,profile.lobeRadiusMin)+
-            std::max(0.0,profile.lobeRadiusMax-profile.lobeRadiusMin)*random01(rng));
-        place(i,std::cos(theta)*distance,std::sin(theta)*distance,lr,
-              lr*(.45+.70*random01(rng)),150+unsigned(random01(rng)*105));
-    }
-    for(unsigned i=1+lobeCount;i<strokes.size();++i){
-        const double theta=2*pi*random01(rng);
-        const double distance=radius*(std::max(0.0,profile.dropletDistanceMin)+
-            std::max(0.0,profile.dropletDistanceMax-profile.dropletDistanceMin)*random01(rng));
-        const double sr=radius*(std::max(.01,profile.dropletRadiusMin)+
-            std::max(0.0,profile.dropletRadiusMax-profile.dropletRadiusMin)*random01(rng));
-        place(i,std::cos(theta)*distance,std::sin(theta)*distance,sr,
-              sr*(.60+.70*random01(rng)),165+unsigned(random01(rng)*90));
-    }
+    // Both groups sample angle, distance and radius in the same order. Keep
+    // the two final draws in their original argument positions in place().
+    const auto scatter = [&](unsigned first, unsigned count, double minDistance, double maxDistance,
+                             double small, double large, double aspect, unsigned baseStrength) {
+        for (unsigned i = first; i < first + count; ++i) {
+            const double theta = 2 * pi * random01(rng);
+            const double distance = radius * (std::max(0.0, minDistance) +
+                                              std::max(0.0, maxDistance - minDistance) * random01(rng));
+            const double size = radius * (std::max(.01, small) + std::max(0.0, large - small) * random01(rng));
+            place(i, std::cos(theta) * distance, std::sin(theta) * distance, size,
+                  size * (aspect + .70 * random01(rng)), baseStrength + unsigned(random01(rng) * (255 - baseStrength)));
+        }
+    };
+    scatter(1, lobeCount, profile.lobeDistanceMin, profile.lobeDistanceMax,
+            profile.lobeRadiusMin, profile.lobeRadiusMax, .45, 150);
+    scatter(1 + lobeCount, dropletCount, profile.dropletDistanceMin, profile.dropletDistanceMax,
+            profile.dropletRadiusMin, profile.dropletRadiusMax, .60, 165);
     for(std::int64_t v=v0;v<=v1;++v)for(std::int64_t u=u0;u<=u1;++u){
         // Skip empty tiles: only allocate if some stroke intersects this tile.
         bool intersects=false;

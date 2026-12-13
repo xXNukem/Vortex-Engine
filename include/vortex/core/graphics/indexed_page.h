@@ -3,7 +3,13 @@
 #include <vortex/core/graphics/indexed_palette.h>
 #include <vortex/core/graphics/pixel_canvas.h>
 #include <vortex/core/graphics/texture.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex {
 // An indexed page with cumulative annotations and an animated stamp. Unlike

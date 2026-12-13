@@ -1,11 +1,13 @@
-#include "vortex/effects/effect_system.h"
+#include "vortex/effects/decal.h"
 #include "vortex/render/first_person/render_workers.h"
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace vortex;
@@ -32,12 +34,14 @@ struct Fixture {
     }
     std::vector<std::uint32_t> draw(const std::vector<Decal>& marks, bool threaded=false)
     {
-        style.decals=&marks;
+        auto frameStyle = style;
+        frameStyle.decals = &marks;
         if (threaded) {
             RenderWorkers workers(4);
-            assert(workers.render(view,style,pixels,buffers));
-        } else {
-            assert(render(view,style,pixels,buffers));
+            if (!workers.render(view, frameStyle, pixels, buffers))
+                throw std::runtime_error("Worker decal render failed");
+        } else if (!render(view, frameStyle, pixels, buffers)) {
+            throw std::runtime_error("Serial decal render failed");
         }
         return pixels;
     }
@@ -74,7 +78,8 @@ int main()
         const auto marked=f.draw({mark(effects::Surface::Wall,{120,0,128},{-1,0,0},125,110)});
         assert(changed(plain,marked)>100);
         // Turning decals off must have no residual effect even with reused buffers.
-        assert(plain==f.draw(empty));
+        const auto cleared = f.draw(empty);
+        assert(plain == cleared);
         const auto invalid=f.draw({mark(effects::Surface::Wall,{120,0,128},{-1,0,0},-10,110)});
         assert(invalid==plain);
     }
@@ -119,24 +124,14 @@ int main()
         a.shape=effects::MarkShape::Streak;
         const auto streak=f.draw({a});
         assert(changed(first,streak)>25);
-        assert(streak==f.draw({a},true));
+        const auto parallel = f.draw({a}, true);
+        assert(streak == parallel);
     }
     // Wall decals are one-sided: a hit on one face never paints the reverse.
     // Exercise accumulated and legacy decals, including parallel projection.
-    // Do not put render calls inside assert: Release may define NDEBUG.
     {
         Fixture f(120);
-        const auto drawChecked=[&](const std::vector<Decal>& marks, bool threaded) {
-            f.style.decals=&marks;
-            if (threaded) {
-                RenderWorkers workers(4);
-                if (!workers.render(f.view,f.style,f.pixels,f.buffers))
-                    return std::vector<std::uint32_t>{};
-            } else if (!render(f.view,f.style,f.pixels,f.buffers))
-                return std::vector<std::uint32_t>{};
-            return f.pixels;
-        };
-        const auto plain=drawChecked({},false);
+        const auto plain=f.draw({},false);
         if (plain.empty()) return 1;
         for (bool accumulated:{false,true}) {
             auto front=mark(effects::Surface::Wall,{120,0,128},{-1,0,0},96,96);
@@ -158,16 +153,26 @@ int main()
                 for (auto& texel:back.stain->texels) texel.material=1;
                 ++back.stain->revision;
             }
-            const auto painted=drawChecked({front},false);
-            if (painted.empty() || painted==plain || drawChecked({back},false)!=plain ||
-                drawChecked({back,front},false)!=painted) return 1;
+            const auto painted=f.draw({front},false);
+            if (accumulated) {
+                // Conservative bounds that cover the full layer must produce
+                // the same pixels when expanded for sampling at the edges.
+                auto wide = front;
+                wide.stain = std::make_shared<effects::StainLayer>(*front.stain);
+                wide.stain->left = wide.stain->top = std::numeric_limits<int>::min();
+                wide.stain->right = wide.stain->bottom = std::numeric_limits<int>::max();
+                const auto expanded = f.draw({wide});
+                assert(expanded == painted);
+            }
+            if (painted.empty() || painted==plain || f.draw({back},false)!=plain ||
+                f.draw({back,front},false)!=painted) return 1;
             std::vector<Decal> mixed(130,back);
             mixed.insert(mixed.begin()+65,front);
-            if (drawChecked(mixed,true)!=painted || drawChecked(mixed,false)!=painted ||
-                drawChecked(std::vector<Decal>(130,back),true)!=plain) return 1;
+            if (f.draw(mixed,true)!=painted || f.draw(mixed,false)!=painted ||
+                f.draw(std::vector<Decal>(130,back),true)!=plain) return 1;
             // Attached door leaves have the same normal contract.
             front.attached=back.attached=true;
-            if (drawChecked({front,back},true)!=painted || drawChecked({back},true)!=plain) return 1;
+            if (f.draw({front,back},true)!=painted || f.draw({back},true)!=plain) return 1;
         }
     }
     return 0;

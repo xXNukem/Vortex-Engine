@@ -1,7 +1,12 @@
 #include "vortex/core/graphics/display_layout.h"
+
 #include <climits>
+#include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 void require(bool ok,int line) {

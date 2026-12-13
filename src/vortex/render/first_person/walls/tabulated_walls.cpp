@@ -1,13 +1,21 @@
 #include "vortex/render/first_person/walls/tabulated_walls.h"
+
+#include "../grid_arithmetic.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person {
 namespace {
-int checked(std::int64_t value) {
-    if (value>std::numeric_limits<int>::max() || value<std::numeric_limits<int>::min())
-        throw std::overflow_error("Grid projection outside span range");
-    return int(value);
-}
+constexpr GridArithmetic gridMath{"Grid projection outside span range"};
+
 int columnOf(const GridWallProfile& p,unsigned face,std::uint16_t fraction) {
     const int u=int((std::int64_t(fraction)*p.texels)>>16);
     return face&p.mirrorFaces ? p.texels-1-u : u;
@@ -41,14 +49,36 @@ namespace {
 std::array<VerticalSpan,2> primarySpans(const GridWallProfile& p,int projected) {
     if (projected<0) throw std::invalid_argument("Negative wall scale");
     const int scale=p.scale,middle=p.horizon*scale,half=p.texels/2;
-    const int size=checked(std::int64_t(projected)+scale);
+    const int size=gridMath.narrow(std::int64_t(projected)+scale);
     const int extent=std::min(size,middle);
     const bool reduced=size<half*scale;
-    const int divisor=checked(std::int64_t(size)+(reduced?scale:0));
+    const int divisor=gridMath.narrow(std::int64_t(size)+(reduced?scale:0));
     const int phase=reduced ? half : half-1;
-    const int upper=checked(std::int64_t(half)*divisor-1-phase);
+    const int upper=gridMath.narrow(std::int64_t(half)*divisor-1-phase);
     return {{{middle-extent,middle,middle-1,upper,half,divisor,0},
              {middle,middle+extent,middle,phase,half,divisor,unsigned(half)}}};
+}
+
+std::optional<VerticalSpan> bandSpan(const GridWallProfile& p, int projected, int boundary, unsigned offset) {
+    const int scale = p.scale;
+    if (!p.bandRows || projected < 2 * scale || projected / scale > p.horizon) return {};
+    const int half = p.texels / 2;
+    const int bandHeight = projected - scale;
+    const bool reduced = bandHeight < half * scale;
+    const int divisor = bandHeight + (reduced ? scale : 0);
+    const int origin = p.horizon * scale - 1 - bandHeight;
+    const int phase = gridMath.narrow(std::int64_t(p.bandRows) * divisor - 1 - half + (!reduced));
+    if (phase < 0) return {};
+
+    const auto denominator = 1 + std::min<std::int64_t>(p.horizon - 1,
+        std::int64_t(p.clipNumerator) * (projected / scale) / p.clipDivisor);
+    const auto threshold = (p.numerator + denominator / 2) / denominator;
+    const int clip = boundary > 0 && boundary >= threshold
+        ? int(std::max<std::int64_t>(0, p.horizon * scale - std::int64_t(scale) * p.numerator / boundary))
+        : 0;
+    const int begin = std::max(origin - phase / half, clip - 1);
+    if (begin > origin) return {};
+    return VerticalSpan{begin, origin + 1, origin, phase, half, divisor, offset};
 }
 }
 
@@ -56,23 +86,10 @@ std::array<VerticalSpan,2> GridWallProfile::primary(int projected) const {
     validate();
     return primarySpans(*this,projected);
 }
+
 std::optional<VerticalSpan> GridWallProfile::band(int projected,int boundary,unsigned offset) const {
     validate();
-    if (!bandRows || projected<2*scale || projected/scale>horizon) return {};
-    const int half=texels/2,height=projected-scale;
-    const bool reduced=height<half*scale;
-    const int divisor=height+(reduced?scale:0);
-    const int origin=horizon*scale-1-height;
-    const int phase=checked(std::int64_t(bandRows)*divisor-1-half+(!reduced));
-    if (phase<0) return {};
-    const auto denominator=1+std::min<std::int64_t>(horizon-1,
-        std::int64_t(clipNumerator)*(projected/scale)/clipDivisor);
-    const auto threshold=(numerator+denominator/2)/denominator;
-    const int clip=boundary>0 && boundary>=threshold ?
-        int(std::max<std::int64_t>(0,horizon*scale-std::int64_t(scale)*numerator/boundary)) : 0;
-    const int begin=std::max(origin-phase/half,clip-1);
-    if (begin>origin) return {};
-    return VerticalSpan{begin,origin+1,origin,phase,half,divisor,offset};
+    return bandSpan(*this, projected, boundary, offset);
 }
 
 namespace {
@@ -114,8 +131,10 @@ std::optional<GridBandProjection> projectGridBand(const GridWallProfile& p,const
                                                  const GridBandHit& hit,const GridWallHit& primary) {
     if (hit.depth<=0) return {};
     p.validate();
-    const int scale=hit.depth==primary.depth ? primary.scale : checked(std::int64_t(p.scale)*p.numerator/hit.depth);
-    auto span=p.band(scale,hit.boundary);
+    const int scale = hit.depth == primary.depth
+        ? primary.scale
+        : gridMath.narrow(std::int64_t(p.scale) * p.numerator / hit.depth);
+    auto span = bandSpan(p, scale, hit.boundary, 0);
     if (!span) return {};
     if (!m.bandMaterial || hit.column<0 || hit.column>=p.texels)
         throw std::invalid_argument("Unbound grid band material");
@@ -172,7 +191,7 @@ FixedDirection TabulatedWalls::trace(RenderWorkers& workers,const GridTrace& inp
                 lightY+=(face==gridMaxY)-(face==gridMinY);
             }
             const int depth=contact->sample.depth;
-            const int scale=checked(std::int64_t(p.scale)*p.numerator/std::max(depth,p.nearDepth));
+            const int scale=gridMath.narrow(std::int64_t(p.scale)*p.numerator/std::max(depth,p.nearDepth));
             b.hits[column]={c.x,c.y,value.kind,slot,columnOf(p,face,contact->sample.coordinate),
                             depth,scale,face,map.lighting.selector(lightX,lightY)};
             return false;

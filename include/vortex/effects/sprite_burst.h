@@ -5,6 +5,12 @@
 #include <vortex/effects/contact.h>
 #include <vortex/render/first_person/sprites/sprite_types.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <vector>
+
 namespace vortex::effects {
 
 // A one-shot layer may place the same sequence at several initial phases.

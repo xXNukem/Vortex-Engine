@@ -1,5 +1,7 @@
 #include "vortex/platform/sdl_flat_view.h"
 #include <SDL3/SDL.h>
+
+#include <cstdint>
 #include <cstring>
 #include <memory>
 
@@ -23,7 +25,8 @@ bool compare(int width,int height,float scale,bool clip,bool wall) {
         if(surface==actual.get()) {
             if(!presentation::drawFlatView(r,view,0x141720ff,0x2d2722ff,[](const RayHit&){ return Rgb{200,80,40}; })) return false;
         } else {
-            const float split=float((height+1)/2);
+            const int upperRows = (height + 1) / 2;
+            const float split = float(upperRows);
             SDL_FRect upper{0,0,float(width),split},lower{0,split,float(width),height-split};
             if(!SDL_SetRenderDrawColor(r,20,23,32,255) || !SDL_RenderFillRect(r,&upper) ||
                !SDL_SetRenderDrawColor(r,45,39,34,255) || !SDL_RenderFillRect(r,&lower)) return false;

@@ -2,9 +2,10 @@
 
 #include "vortex/core/geometry/opening_geometry.h"
 
+#include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace vortex {
@@ -70,9 +71,8 @@ template<class Groups,class Coverage>
 void prepareOpeningSurfaces(PreparedRayScene& scene,Point camera,const Groups& groups,Coverage coverage) {
     for (const auto& group:groups)
         visitOpeningLeaves(group,coverage(group),[&](const auto& face,Segment line,double span) {
-            const Point edge{line.b.x-line.a.x,line.b.y-line.a.y};
-            if (cross(edge,{camera.x-line.a.x,camera.y-line.a.y})<0)
-                scene.dynamicSurfaces.push_back(prepareRaySurface(line.a,line.b,camera,face.material,span));
+            const auto surface = prepareRaySurface(line.a, line.b, camera, face.material, span);
+            if (surface.facesCamera) scene.dynamicSurfaces.push_back(surface);
         });
 }
 

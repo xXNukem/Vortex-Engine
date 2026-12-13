@@ -4,7 +4,9 @@
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
 
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace vortex::sprites {
 

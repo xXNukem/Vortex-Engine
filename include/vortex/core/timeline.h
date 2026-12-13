@@ -1,6 +1,16 @@
 #pragma once
 #include "frame_sequence.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace vortex {
 // Independent tick and display clocks. Elapsed time is in seconds. Long
@@ -30,7 +40,7 @@ public:
             throw std::invalid_argument("Invalid elapsed seconds");
         const auto period=std::uint64_t(limit_)+1;
         const double elapsed=counter_==CounterMode::wrap ? std::fmod(seconds,double(period)/rate_) : seconds;
-        const double frames=(cap_ ? std::min(cap_,seconds) : seconds)*frequency_;
+        const double frames = (cap_ != 0 ? std::min(cap_, seconds) : seconds) * frequency_;
         auto ticks=ticks_;
         std::uint64_t count=counter_==CounterMode::clamp ? ticks.takeBounded(elapsed*rate_,limit_)
                                                         : ticks.take(elapsed*rate_,1);
@@ -151,11 +161,12 @@ public:
     void start(std::vector<Clip> clips,Stage terminal,bool held=false) {
         if (clips.empty()) throw std::invalid_argument("Missing stages");
         for (const auto& clip:clips) {
+            const bool waitsForInput = clip.gate == StageGate::confirm || clip.gate == StageGate::releaseFirst;
+            const bool timed = clip.gate == StageGate::interval || clip.gate == StageGate::intervalOnPulse;
             if (!clip.frames || !valid(clip.interval) || !valid(clip.minimum) ||
-                (clip.minimum && clip.gate!=StageGate::confirm && clip.gate!=StageGate::releaseFirst) ||
-                ((clip.gate==StageGate::interval || clip.gate==StageGate::intervalOnPulse) &&
-                  !clip.interval))
+                (clip.minimum != 0 && !waitsForInput) || (timed && clip.interval == 0)) {
                 throw std::invalid_argument("Invalid stage duration");
+            }
         }
         clips_=std::move(clips);
         terminal_=terminal;
@@ -217,7 +228,7 @@ public:
             [[fallthrough]];
         case StageGate::confirm:
             confirmed=pressed && time_>=clip.minimum;
-            if (!confirmed && (!clip.interval || time_<clip.interval)) return {};
+            if (!confirmed && (clip.interval == 0 || time_ < clip.interval)) return {};
             break;
         }
         armed_=!held;

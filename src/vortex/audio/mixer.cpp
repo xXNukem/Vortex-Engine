@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace vortex::audio {
 
@@ -86,10 +90,21 @@ bool Mixer::play(std::size_t id, PlayOptions options)
     if (!options.useSampleLoop) loop = nullptr;
 
     Voice* target = nullptr;
-    if (options.restartExisting)
-        for (auto& voice : voices_) if (voice.pcm && voice.id == id) { target = &voice; break; }
-    if (!target)
-        for (auto& voice : voices_) if (!voice.pcm) { target = &voice; break; }
+    if (options.restartExisting) {
+        for (auto& voice : voices_) {
+            if (voice.pcm && voice.id == id) {
+                target = &voice;
+                break;
+            }
+        }
+    }
+    if (!target) {
+        for (auto& voice : voices_) {
+            if (voice.pcm) continue;
+            target = &voice;
+            break;
+        }
+    }
     if (!target) return false;
 
     if (target->pcm) ++target->stats->stopped;

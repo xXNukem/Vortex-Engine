@@ -1,13 +1,20 @@
 #pragma once
 
 #include "vortex/audio/channel_pair.h"
-#include <cmath>
-#include <string>
 #include <SDL3/SDL_audio.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace vortex::audio {
 // Owns a mono float SDL output device. Serialize lifecycle calls. The producer
-// fills exactly frames samples on the audio thread, with the stream locked.
+// fills exactly frames samples on the audio thread with the stream locked
+// and must not throw across the SDL callback.
 // Its context must remain valid until close returns. Use lock/unlock for
 // atomic control updates shared with the producer, never across close().
 class OutputStream {

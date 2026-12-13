@@ -2,6 +2,11 @@
 #include <vortex/render/first_person/indexed_grid.h>
 #include <vortex/core/graphics/color.h>
 
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
 // A second projection profile for indexed scenes. Four parallel east or
 // west rays see a narrow lintel, a solid wall and a keyed panoramic sky.
 // The same image slots and atlas serve both directions.

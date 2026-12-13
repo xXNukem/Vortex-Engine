@@ -2,7 +2,15 @@
 #include "vortex/render/first_person/raycast/projected_segment.h"
 #include "vortex/render/first_person/sprites/indexed_billboards.h"
 #include "vortex/render/first_person/sprites/sprite_sampling.h"
+
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace vortex::sprites {
 struct IndexedPanel {
@@ -68,6 +76,7 @@ struct MixedSurface {
 // billboards in placement order. before(new, existing) selects precedence,
 // including depth/height ties. Observers may emit spans or record game hits.
 // Scratch belongs to one render context. Projections are borrowed during emit.
+// A projected height sum outside MixedSurface's int range throws overflow_error.
 class IndexedPanels {
 public:
     template<class Select,class Late,class Before,class Panel,class Sprite>
@@ -93,7 +102,10 @@ public:
             projection.id=i;
             projection.split=panel->split;
             const auto& segment=projection.segment;
-            insert({true,used++,segment.firstDepth,segment.firstHeight+segment.lastHeight});
+            if (segment.firstHeight > std::numeric_limits<int>::max() - segment.lastHeight)
+                throw std::overflow_error("Panel height exceeds ordering range");
+            const int height = segment.firstHeight + segment.lastHeight;
+            insert({true, used++, segment.firstDepth, height});
         }
         std::sort(late_.begin(),late_.end(),[&](auto a,auto b){return sprites[a].placement<sprites[b].placement;});
         for (auto i:late_) insert({false,i,sprites[i].depth,0});
@@ -119,7 +131,7 @@ public:
         if (scene.projection.width!=view.logicalWidth || scene.projection.scale!=scale ||
             scale<1 || scale>16 || view.logicalWidth<2 || view.logicalWidth>4096 ||
             view.logicalHeight<2 || view.logicalHeight>INT32_MAX/scale ||
-            scene.primaryDepth.size()!=std::size_t(view.logicalWidth*scale))
+            scene.primaryDepth.size() != std::size_t(view.logicalWidth) * std::size_t(scale))
             throw std::invalid_argument("Incompatible panel projection");
         const int horizon=(view.logicalHeight/2)*scale;
         output.columns.resize(scene.primaryDepth.size());

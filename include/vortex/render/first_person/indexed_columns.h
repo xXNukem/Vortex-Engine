@@ -1,8 +1,15 @@
 #pragma once
 #include "vortex/render/first_person/render_workers.h"
 #include "vortex/core/graphics/indexed_lighting.h"
-#include <optional>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person {
 // A view of one translated sample range in a linear indexed material.
@@ -51,10 +58,8 @@ public:
     void prepare(int width,int height,Count count,Secondary secondary,Primary primary,const Sprites& sprites) {
         if (width<=0 || height<=0 || (!sprites.empty() && sprites.size()!=std::size_t(width)))
             throw std::invalid_argument("Invalid indexed column dimensions");
-        height_=height;
-        batch_.reset();
-        sources_.clear();
-        bindings_.clear();
+        clear();
+        height_ = height;
         for (int x=0;x<width;++x) {
             const std::size_t n=count(x);
             for (std::size_t i=0;i<n;++i) append(secondary(x,i));
@@ -104,11 +109,7 @@ private:
         if (span.divisor<=0 || span.end<span.begin) throw std::invalid_argument("Invalid indexed span");
         const int begin=std::max(0,span.begin),end=std::min(height_,span.end);
         if (begin>=end) return false;
-        const auto a=spanNumerator(span,begin),b=spanNumerator(span,end-1);
-        // The divisor is positive. Compare the numerator directly, even
-        // for constant sprite runs and offsets at the end of the palette.
-        const auto limit=(std::int64_t(count)-span.offset)*span.divisor;
-        if (std::min(a,b)<0 || std::max(a,b)>=limit)
+        if (!span_detail::samplesFit(span, begin, end, std::size_t(count)))
             throw std::out_of_range("Column sample outside source");
         return true;
     }

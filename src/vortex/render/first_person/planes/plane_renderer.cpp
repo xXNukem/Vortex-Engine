@@ -4,8 +4,15 @@
 
 #include "plane_sampling.h"
 
+#include <vortex/core/graphics/color.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace vortex::planes {
 namespace {
@@ -49,8 +56,7 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
         }
         auto rgb = source[uv.y * std::size_t(texture.width) + uv.x];
         if (gain!=255) rgb=scaleLight(rgb,gain);
-        pixels[x] = (std::uint32_t(rgb.r) << 24) | (std::uint32_t(rgb.g) << 16) |
-                    (std::uint32_t(rgb.b) << 8) | 255;
+        pixels[x] = packOpaqueRgb(rgb.r, rgb.g, rgb.b);
     }
 }
 
@@ -64,7 +70,8 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
     const bool fixedPoint = texture.width == 128 && texture.height == 128 && width <= 8192 &&
         std::abs(row.x) + width * std::abs(row.stepX) < sampling.fastPathLimit &&
         std::abs(row.y) + width * std::abs(row.stepY) < sampling.fastPathLimit;
-    const double scale = sampling.texelsPerUnit * 4294967296.0;
+    constexpr double fixedUnit = 0x1p32; // 32 fractional bits per texel
+    const double scale = sampling.texelsPerUnit * fixedUnit;
     const auto fixed = [scale](double v) { return std::uint64_t(std::int64_t(v * scale)); };
     std::uint64_t u = 0, v = 0, du = 0, dv = 0;
     if (fixedPoint) {

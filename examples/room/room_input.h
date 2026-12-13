@@ -2,6 +2,8 @@
 #include "room.h"
 #include <vortex/input/sdl_input.h>
 
+#include <stdexcept>
+
 // Accept a space tap from the real SDL queue, or synthesize the same command
 // locally for a headless run without a window.
 struct RoomInput {

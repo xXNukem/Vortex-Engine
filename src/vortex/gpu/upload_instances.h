@@ -1,38 +1,58 @@
 #pragma once
+
 #include <vortex/gpu/copy_pass.h>
 #include <SDL3/SDL_gpu.h>
+#include <cstddef>
 #include <cstring>
 
 namespace vortex::gpu::detail {
-inline bool uploadInstances(SDL_GPUDevice* device_, SDL_GPUCommandBuffer* cmd,
-                            SDL_GPUTransferBuffer*& transfer_, SDL_GPUBuffer*& instances_,
-                            Uint32& capacity_, const void* data, Uint32 bytes) {
-    if (!bytes) return true;
-    if (bytes > capacity_) {
-        Uint32 capacity = bytes;
-        SDL_GPUTransferBufferCreateInfo t{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,capacity};
-        auto* transfer = SDL_CreateGPUTransferBuffer(device_,&t);
-        if (!transfer) return false;
-        SDL_GPUBufferCreateInfo b{SDL_GPU_BUFFERUSAGE_VERTEX,capacity};
-        auto* buffer = SDL_CreateGPUBuffer(device_,&b);
+
+// Each batch keeps one usage for the lifetime of the buffer pair. On growth
+// replace the old pair only after both allocations have succeeded.
+inline bool uploadInstances(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands,
+                            SDL_GPUTransferBuffer*& transfer, SDL_GPUBuffer*& instances,
+                            Uint32& capacity, const void* data, Uint32 bytes,
+                            SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_VERTEX) {
+    if (bytes == 0) return true;
+    if (bytes > capacity) {
+        SDL_GPUTransferBufferCreateInfo stagingInfo{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0};
+        auto* staging = SDL_CreateGPUTransferBuffer(device, &stagingInfo);
+        if (!staging) return false;
+
+        SDL_GPUBufferCreateInfo bufferInfo{usage, bytes, 0};
+        auto* buffer = SDL_CreateGPUBuffer(device, &bufferInfo);
         if (!buffer) {
-            SDL_ReleaseGPUTransferBuffer(device_,transfer);
+            SDL_ReleaseGPUTransferBuffer(device, staging);
             return false;
         }
-        if (transfer_) SDL_ReleaseGPUTransferBuffer(device_,transfer_);
-        if (instances_) SDL_ReleaseGPUBuffer(device_,instances_);
-        transfer_ = transfer;
-        instances_ = buffer;
-        capacity_ = capacity;
+        if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
+        if (instances) SDL_ReleaseGPUBuffer(device, instances);
+        transfer = staging;
+        instances = buffer;
+        capacity = bytes;
     }
-    auto* ptr = SDL_MapGPUTransferBuffer(device_,transfer_,true);
-    if (!ptr) return false;
-    std::memcpy(ptr,data,bytes);
-    SDL_UnmapGPUTransferBuffer(device_,transfer_);
-    SDL_GPUTransferBufferLocation source{transfer_,0};
-    SDL_GPUBufferRegion dest{instances_,0,bytes};
-    return vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
-        SDL_UploadToGPUBuffer(pass,&source,&dest,true);
+
+    auto* mapped = SDL_MapGPUTransferBuffer(device, transfer, true);
+    if (!mapped) return false;
+    std::memcpy(mapped, data, bytes);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+    SDL_GPUTransferBufferLocation source{transfer, 0};
+    SDL_GPUBufferRegion destination{instances, 0, bytes};
+    return recordCopyPass(commands, [&](SDL_GPUCopyPass* pass) {
+        SDL_UploadToGPUBuffer(pass, &source, &destination, true);
     });
+}
+
+// Each uploaded wall column or prepared span is one four-vertex triangle strip.
+inline void drawInstances(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
+                          SDL_GPUGraphicsPipeline* pipeline, SDL_GPUBuffer* instances,
+                          const float (&viewport)[4], SDL_GPUTextureSamplerBinding atlas, std::size_t count) {
+    if (count == 0) return;
+    SDL_GPUBufferBinding binding{instances, 0};
+    SDL_PushGPUVertexUniformData(commands, 0, viewport, sizeof(viewport));
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+    SDL_BindGPUFragmentSamplers(pass, 0, &atlas, 1);
+    SDL_DrawGPUPrimitives(pass, 4, static_cast<Uint32>(count), 0, 0);
 }
 }

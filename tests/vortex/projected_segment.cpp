@@ -1,13 +1,23 @@
+#include "test_check.h"
+
+#include <vortex/core/math/fixed_point.h>
 #include <vortex/render/first_person/raycast/projected_segment.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
-#include <vortex/core/math/fixed_point.h>
+
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
-using namespace vortex::first_person;
+#include <vector>
+
+namespace {
 void require(bool v) {
     if (!v)
         throw std::runtime_error("Projected segment fixture");
 }
+}
+
 int main() {
+    using namespace vortex::first_person;
     constexpr int one = 65536;
     using vortex::math::projectFixed16;
     constexpr auto arrow = vortex::math::scaleDirection16(20, 46341, -46341);
@@ -25,15 +35,9 @@ int main() {
     constexpr auto far = std::int64_t(INT32_MIN) - UINT32_MAX;
     static_assert(projectFixed16(far, 0, -one, 0).depth == -far);
     for (auto value : {INT64_MIN, INT64_MAX}) {
-        try {
-            projectFixed16(value, 0, -one, 0);
-            require(false);
-        } catch (const std::invalid_argument&) {}
+        vortex_test::reject([&] { projectFixed16(value, 0, -one, 0); }, "Projected segment fixture");
     }
-    try {
-        projectFixed16(0, 0, 0, one + 1);
-        require(false);
-    } catch (const std::invalid_argument&) {}
+    vortex_test::reject([&] { projectFixed16(0, 0, 0, one + 1); }, "Projected segment fixture");
     SegmentView view{0, 0, one, 0, 256, 1, 176, 91 * one, -0xba2f, 0xb8ba, 0xba2f};
     ProjectedSegment p;
     // Horizontal depth, traversed right to left; endpoints included at native scale.
@@ -54,6 +58,14 @@ int main() {
     vortex::sprites::appendIndexedColumn64(texture, {lut, {}}, 0, 3, 1, 30, 31, spans);
     require(spans.size() == 1 && spans.front().begin == 3 && spans.front().end == 4 &&
             spans.front().offset == 0);
+    // At extreme magnification only the two centre texels reach the viewport.
+    spans.clear();
+    texture[31] = 5;
+    texture[32] = 6;
+    const int maximum = std::numeric_limits<int>::max();
+    vortex::sprites::appendIndexedColumn64(texture, {}, 0, 3, 1, maximum, double(maximum) + 1, spans);
+    require(spans.size() == 2 && spans[0].begin == 0 && spans[0].end == 3 && spans[0].offset == 5 &&
+            spans[1].begin == 3 && spans[1].end == 6 && spans[1].offset == 6);
     spans.clear();
     appendStippledColumn(spans, 2, 11, 3, 1, 7);
     require(spans.size() == 2 && spans[0].begin == 3 && spans[0].end == 6 && spans[1].begin == 9 &&

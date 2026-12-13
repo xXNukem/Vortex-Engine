@@ -2,6 +2,9 @@
 #include "vortex/render/first_person/raycast/raycast_geometry.h"
 
 #include <array>
+#include <atomic>
+#include <cstddef>
+#include <initializer_list>
 #include <stdexcept>
 #include <vector>
 
@@ -62,6 +65,19 @@ int main() {
         }
     };
     first_person::RenderWorkers one(1), four(4);
+    // Even when every range fails, the caller's exception takes precedence.
+    // All workers must finish before the next batch can reuse the pool.
+    std::atomic<unsigned> failures{0};
+    try {
+        four.visitGridRays(grid, rays.data(), rays.size(), [](void* data, std::size_t i, GridRayTraversal&) {
+            ++*static_cast<std::atomic<unsigned>*>(data);
+            if (i == 0) throw std::logic_error("caller");
+            throw std::runtime_error("worker");
+        }, &failures);
+        require(false);
+    } catch (const std::logic_error&) {
+        require(failures == four.threadCount());
+    }
     one.visitGridRays(grid, rays.data(), rays.size(), collect, &serial);
     four.visitGridRays(grid, rays.data(), rays.size(), collect, &parallel);
     for (std::size_t i=0; i<rays.size(); ++i) {

@@ -1,11 +1,26 @@
 #pragma once
 #include "vortex/core/graphics/indexed_light_grid.h"
 #include "vortex/core/graphics/indexed_material.h"
+
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
+#include <stdexcept>
 
 namespace vortex {
 using IndexTranslation=std::array<std::uint8_t,256>;
+
+namespace indexed_detail {
+// Variant zero is the identity. Check the index before adding its offset,
+// including on platforms where size_t is only 32 bits.
+inline std::optional<unsigned> residentVariant(std::optional<unsigned> table, unsigned variants) {
+    if (!variants || (table && *table >= variants - 1)) return std::nullopt;
+    return table ? *table + 1 : 0;
+}
+}
 
 // One result for CPU translation and the matching GPU catalog entry. The
 // identity variant precedes all resident tables. Additional tables can be
@@ -16,10 +31,10 @@ struct IndexedShade {
     unsigned variants{1};
 
     std::size_t handle(std::size_t slot) const {
-        const auto variant=table ? *table+1 : 0;
-        if (variant>=variants || slot>(std::numeric_limits<std::size_t>::max()-variant)/variants)
+        const auto variant = indexed_detail::residentVariant(table, variants);
+        if (!variant || slot > (std::numeric_limits<std::size_t>::max() - *variant) / variants)
             throw std::out_of_range("Unbound indexed shade");
-        return slot*variants+variant;
+        return slot * variants + *variant;
     }
 };
 

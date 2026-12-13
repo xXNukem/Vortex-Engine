@@ -1,6 +1,8 @@
 #pragma once
 #include <vortex/render/first_person/walls/wall_catalog.h>
 
+#include <vector>
+
 // Every wall uses one material, both actors share an image. The same view
 // and style are consumed by the standard CPU and device renderers.
 struct LightScene {

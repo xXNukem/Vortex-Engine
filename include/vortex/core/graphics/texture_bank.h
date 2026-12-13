@@ -1,11 +1,16 @@
 #pragma once
 #include "vortex/core/graphics/texture.h"
+
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace vortex {
 // Synchronous reads. Publish only after all edits complete. Slot loading and
@@ -100,10 +105,8 @@ struct TextureBank {
         if (!patches && count) return false;
         for (std::size_t i=0;i<count;++i) {
             const auto& p=patches[i];
-            if (p.destination>=textures.size() || !p.source || !validTexture(*p.source)) return false;
-            const auto& dst=textures[p.destination];
-            if (!validTexture(dst) || p.x<0 || p.y<0 || p.x>dst.width-p.source->width ||
-                p.y>dst.height-p.source->height) return false;
+            if (p.destination >= textures.size() || !p.source) return false;
+            if (!detail::textureRegionFits(textures[p.destination], p.x, p.y, *p.source)) return false;
             for (const auto& t:textures) if (&t==p.source) return false;
         }
         textureRevisions.resize(textures.size());

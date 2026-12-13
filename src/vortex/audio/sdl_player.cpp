@@ -1,9 +1,15 @@
 #include "vortex/audio/sdl_player.h"
 #include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <limits>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace vortex::audio {
 Player::Player(MixerConfig config) : mixer_(config) {}
@@ -103,10 +109,10 @@ bool OutputStream::startQueue(const float* pcm, std::size_t frames, std::string&
 
 bool OutputStream::replace(const float* pcm, std::size_t frames)
 {
-    if (!stream_ || produce_ || !validPCM(pcm, frames) || !lock()) return false;
-    const bool ok = clearQueue() && enqueue(pcm, frames);
-    unlock();
-    return ok;
+    if (!stream_ || produce_ || !validPCM(pcm, frames)) return false;
+    bool replaced = false;
+    withLock([&] { replaced = clearQueue() && enqueue(pcm, frames); });
+    return replaced;
 }
 
 std::optional<std::size_t> OutputStream::queuedFrames() const
@@ -164,10 +170,9 @@ bool OutputStream::lock() { return stream_ && SDL_LockAudioStream(stream_); }
 void OutputStream::unlock() { SDL_UnlockAudioStream(stream_); }
 bool Player::play(std::size_t id, PlayOptions options)
 {
-    if (!output_.lock()) return false;
-    const bool result = mixer_.play(id,options);
-    output_.unlock();
-    return result;
+    bool started = false;
+    output_.withLock([&] { started = mixer_.play(id, options); });
+    return started;
 }
 bool Player::trigger(std::size_t id, Trigger mode, bool active, PlayOptions options)
 {
@@ -177,16 +182,12 @@ bool Player::trigger(std::size_t id, Trigger mode, bool active, PlayOptions opti
 }
 void Player::stop(std::size_t id)
 {
-    if (!output_.lock()) return;
-    mixer_.stop(id);
-    output_.unlock();
+    output_.withLock([&] { mixer_.stop(id); });
 }
 void Player::stopAll() { output_.withLock([&] { mixer_.stopAll(); }); }
 void Player::setVolume(float volume)
 {
-    if (!output_.lock()) return;
-    mixer_.setVolume(volume);
-    output_.unlock();
+    output_.withLock([&] { mixer_.setVolume(volume); });
 }
 void Player::pause(bool paused) { output_.pause(paused); }
 void OutputStream::pause(bool paused)
@@ -199,24 +200,21 @@ void OutputStream::pause(bool paused)
 std::size_t Player::sampleCount() const { return mixer_.sampleCount(); }
 std::size_t Player::activeVoices()
 {
-    if (!output_.lock()) return 0;
-    const auto count = mixer_.active();
-    output_.unlock();
+    std::size_t count = 0;
+    output_.withLock([&] { count = mixer_.active(); });
     return count;
 }
 std::optional<PlaybackStats> Player::statistics(std::size_t id)
 {
-    if (!output_.lock()) return std::nullopt;
-    const auto stats = mixer_.statistics(id);
-    output_.unlock();
+    std::optional<PlaybackStats> stats;
+    output_.withLock([&] { stats = mixer_.statistics(id); });
     return stats;
 }
 
 bool Player::playing(std::size_t id)
 {
-    if (!output_.lock()) return false;
-    const bool active = mixer_.playing(id);
-    output_.unlock();
+    bool active = false;
+    output_.withLock([&] { active = mixer_.playing(id); });
     return active;
 }
 } // namespace vortex::audio

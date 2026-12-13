@@ -1,21 +1,29 @@
-#include <vortex/gpu/copy_pass.h>
-#include "vortex/gpu/surface_effects.h"
-#include "paint_shaders.h"
-#include "vortex/gpu/diagnostics.h"
+#include <vortex/gpu/surface_effects.h>
+
 #include "../effects/stamp_masks.h"
+#include "paint_shaders.h"
+#include "shader_setup.h"
+
 #include <SDL3/SDL_timer.h>
+#include <vortex/gpu/copy_pass.h>
+#include <vortex/gpu/diagnostics.h>
 #include <vortex/render/first_person/decals/decal_projection.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
-#include <limits>
+#include <memory>
+#include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 namespace vortex::gpu {
 namespace {
-using namespace vortex::decals::mask_detail;
-using namespace vortex::decals::projection;
+using decals::mask_detail::maskSize;
+using decals::mask_detail::masks;
 
 struct Instance {
     float box[4],origin[4],u[4],v[4],normal[4];
@@ -27,32 +35,39 @@ struct Frame {float screen[4],camera[4],projection[4],vertical[4];};
 struct Chunk {Uint32 start,count;};
 struct Range {Uint32 first,count;bool legacy;};
 
-SDL_GPUShader* makeShader(SDL_GPUDevice* gpu,bool fragment) {
+// Byte identity matters here, including the exact float representations
+// that the shaders receive. A changed array is uploaded as a whole.
+template<class T>
+std::size_t changedBytes(const std::vector<T>& current, const std::vector<T>& previous) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto size = current.size() * sizeof(T);
+    if (!size || current.size() != previous.size()) return size;
+    return std::memcmp(current.data(), previous.data(), size) == 0 ? 0 : size;
+}
+
+std::size_t patchBytes(const std::vector<Chunk>& patches) {
+    std::size_t bytes = 0;
+    for (auto patch : patches) bytes += sizeof(Pair) * patch.count;
+    return bytes;
+}
+
+SDL_GPUShader* makeShader(SDL_GPUDevice* device, bool fragment) {
     SDL_GPUShaderCreateInfo info{};
-    info.entrypoint=fragment?"fs":"vs";
-    info.stage=fragment?SDL_GPU_SHADERSTAGE_FRAGMENT:SDL_GPU_SHADERSTAGE_VERTEX;
-    info.num_storage_buffers=fragment?4:0;
-    info.num_uniform_buffers=1;
-    auto bytes=[&](const auto& blob){info.code=blob;info.code_size=sizeof(blob)-1;};
+    info.num_storage_buffers = fragment ? 4 : 0;
+    info.num_uniform_buffers = 1;
 #ifdef __APPLE__
-    info.format=SDL_GPU_SHADERFORMAT_MSL;
-    bytes(paint_hlsl);
+    return detail::createShader(device, fragment, info, paint_hlsl);
 #else
-    if(SDL_GetGPUShaderFormats(gpu)&SDL_GPU_SHADERFORMAT_DXIL) {
-        info.format=SDL_GPU_SHADERFORMAT_DXIL;
-        if(fragment) bytes(paint_fs_dxil); else bytes(paint_vs_dxil);
-    } else {
-        info.format=SDL_GPU_SHADERFORMAT_SPIRV;
-        if(fragment) bytes(paint_fs_spv); else bytes(paint_vs_spv);
-    }
+    return detail::createShader(device, fragment, info, paint_vs_dxil, paint_fs_dxil,
+                                paint_vs_spv, paint_fs_spv);
 #endif
-    return SDL_CreateGPUShader(gpu,&info);
 }
 
 // U, V and W are affine functions of integer screen x,y. The exact-side
 // test uses 64-bit fixed coefficients only near a texel boundary.
 struct TexelMap {Pair coefficients[9];};
-TexelMap texelMap(const effects::Decal& d,Axes axes,const first_person::View& view,unsigned n) {
+TexelMap texelMap(const effects::Decal& d, decals::projection::Axes axes, const first_person::View& view,
+                  unsigned n) {
     auto& p=view.projection;
     bool wall=d.surface==effects::Surface::Wall;
     double fx=wall?p.forwardX:std::cos(view.camera.angle);
@@ -99,11 +114,11 @@ struct Buffer {
         // Leave room for adjacent newly stamped tiles on the first deposition
         // after a level load, without copying the entire resident bank.
         if(preserve && size<=(1u<<30)) {
-            Uint32 needed=size+std::min(size/16,256u*1024);
+            const Uint32 needed = size + std::min<Uint32>(size / 16, 256u * 1024);
             next=8192;
             while(next<needed) next*=2;
         }
-        SDL_GPUBufferCreateInfo info{usage,next};
+        SDL_GPUBufferCreateInfo info{usage, next, 0};
         auto* b=SDL_CreateGPUBuffer(gpu,&info);
         if(!b) return false;
         if(handle) {
@@ -172,8 +187,7 @@ struct SurfaceEffects::State {
     }
     Uint32 source(const effects::Decal& mark) {
         if(!mark.stain) {
-            unsigned key=(mark.variation%maskVariations)*maskShapes+
-                std::min(unsigned(mark.shape),maskShapes-1);
+            const auto key = decals::mask_detail::maskIndex(mark.variation, static_cast<unsigned>(mark.shape));
             auto it=individual.find(key);
             if(it!=individual.end()) return it->second;
             Uint64 start=SDL_GetTicksNS();
@@ -201,20 +215,37 @@ struct SurfaceEffects::State {
         t.revision=mark.stain->revision;
         return t.base;
     }
+    void releaseBuffers() {
+        for (auto* buffer : {&ink, &palette, &vertices, &columns, &maps}) buffer->release(gpu);
+        if (transfer) SDL_ReleaseGPUTransferBuffer(gpu, transfer);
+        transfer = nullptr;
+        transferSize = 0;
+    }
+
     ~State() {
-        for(auto* p:pipeline) if(p) SDL_ReleaseGPUGraphicsPipeline(gpu,p);
-        for(Buffer* b:{&ink,&palette,&vertices,&columns,&maps}) b->release(gpu);
-        if(transfer) SDL_ReleaseGPUTransferBuffer(gpu,transfer);
+        for (auto* p : pipeline)
+            if (p) SDL_ReleaseGPUGraphicsPipeline(gpu, p);
+        releaseBuffers();
     }
 };
 SurfaceEffects::SurfaceEffects(SDL_GPUDevice* gpu):state_(std::make_unique<State>()) {state_->gpu=gpu;}
 SurfaceEffects::~SurfaceEffects()=default;
 void SurfaceEffects::clear() {
     auto& s=*state_;
-    s.cached=false;s.colors.clear();s.paletteChanges.clear();s.slots.clear();s.individual.clear();std::vector<Pair>().swap(s.samples);s.changes.clear();
-    s.lastInstances.clear();s.lastDepths.clear();s.lastMaps.clear();s.instances.clear();s.batches.clear();for(Buffer* b:{&s.ink,&s.palette,&s.vertices,&s.columns,&s.maps}) b->release(s.gpu);
-    if(s.transfer) SDL_ReleaseGPUTransferBuffer(s.gpu,s.transfer);
-    s.transfer=nullptr;s.transferSize=0;s.statistics={};
+    s.cached = false;
+    s.colors.clear();
+    s.paletteChanges.clear();
+    s.slots.clear();
+    s.individual.clear();
+    std::vector<Pair>().swap(s.samples);
+    s.changes.clear();
+    s.lastInstances.clear();
+    s.lastDepths.clear();
+    s.lastMaps.clear();
+    s.instances.clear();
+    s.batches.clear();
+    s.releaseBuffers();
+    s.statistics = {};
 }
 bool SurfaceEffects::initialize(SDL_GPUTextureFormat format) {
     auto& s=*state_;
@@ -238,7 +269,7 @@ bool SurfaceEffects::initialize(SDL_GPUTextureFormat format) {
         p.vertex_shader=vs;p.fragment_shader=fs;
         p.vertex_input_state={&buf,1,attrs,6};
         p.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-        p.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_D32_FLOAT,true};
+        p.target_info = detail::colorTarget(&color, true);
         for(int i=0;i<2;++i) {
             blend.src_color_blendfactor=i?SDL_GPU_BLENDFACTOR_SRC_ALPHA:SDL_GPU_BLENDFACTOR_ONE;
             s.pipeline[i]=SDL_CreateGPUGraphicsPipeline(s.gpu,&p);
@@ -277,7 +308,9 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
         if(s.depthCache==depth) return true;
     } else {
         s.instances.clear();s.mapData.clear();s.batches.clear();s.visibleIndices.clear();
-        s.geometryCache.resize(marks.size());s.cached=true;s.viewKey=key;
+        s.cached = false;
+        s.geometryCache.resize(marks.size());
+        s.viewKey = key;
         for(size_t index=0;index<marks.size();++index) {
             const auto& d=marks[index];
             s.geometryCache[index]=State::geometry(d);
@@ -285,21 +318,24 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
             if (!surface) continue;
             const auto& a=surface->basis;
             const auto& box=surface->box;
-            if(s.samples.size()>UINT32_MAX/sizeof(Pair)-4096) return SDL_SetError("Paint storage exhausted");
+            if (s.samples.size() > UINT32_MAX / sizeof(Pair) - maskSize * maskSize)
+                return SDL_SetError("Paint storage exhausted");
             Uint32 base=s.source(d);
+            const unsigned resolution = d.stain ? effects::StainLayer::resolution : maskSize;
             double plane=(d.point.x-view.camera.x)*d.normal.x+(d.point.y-view.camera.y)*d.normal.y;
             Instance inst{{float(box.x0),float(box.y0),float(box.x1),float(box.y1)},
                 {float(d.point.x-view.camera.x),float(d.point.y-view.camera.y),float(d.point.z),float(s.instances.size())},
                 {float(a.u.x/d.width),float(a.u.y/d.width),float(a.u.z/d.width),0},
                 {float(a.v.x/d.height),float(a.v.y/d.height),float(a.v.z/d.height),0},
                 {float(d.normal.x),float(d.normal.y),0,float(plane)},
-                {base,Uint32(d.surface),d.stain?32u:64u,d.material}};
+                {base,Uint32(d.surface),resolution,d.material}};
             if(s.batches.empty() || s.batches.back().legacy!=!d.stain)
                 s.batches.push_back({Uint32(s.instances.size()),0,!d.stain});
-            s.mapData.push_back(texelMap(d,a,view,d.stain?32:64));
+            s.mapData.push_back(texelMap(d, a, view, resolution));
             s.visibleIndices.push_back(Uint32(index));
             ++s.batches.back().count;s.instances.push_back(inst);
         }
+        s.cached = true;
     }
     s.depthCache=depth;
     if(s.instances.empty()) return true;
@@ -309,10 +345,13 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
         {float(p.eyeHeight),float(view.wallHeight),float(std::cos(view.camera.angle)),float(std::sin(view.camera.angle))}};
     s.depths.resize(p.width);
     for(int x=0;x<p.width;++x) {
-        if(!finite(depth[x])) {s.depths[x]={INFINITY,0,0,0};continue;}
+        if (!std::isfinite(depth[x])) {
+            s.depths[x] = {INFINITY, 0, 0, 0};
+            continue;
+        }
         auto rect=projectWall(p.height,p.focal,p.eyeHeight,view.wallHeight,depth[x]);
-        auto edge=[&](double v){return float(std::ceil(std::clamp(v,0.,double(p.height))-.5));};
-        s.depths[x]={float(depth[x]),edge(rect.unclippedTop),edge(rect.unclippedBottom),0};
+        s.depths[x] = {float(depth[x]), float(wall_detail::coverageEdge(rect.unclippedTop, p.height)),
+                       float(wall_detail::coverageEdge(rect.unclippedBottom, p.height)), 0};
     }
     s.statistics.visible=s.instances.size();
     return true;
@@ -321,23 +360,22 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
 bool SurfaceEffects::upload(SDL_GPUCommandBuffer* cmd) {
     auto& s=*state_;
     if(s.instances.empty()) return true;
-    size_t dirty=0;
-    for(auto c:s.changes) dirty+=sizeof(Pair)*c.count;
-    size_t pal=0;
-    for(auto c:s.paletteChanges) pal+=sizeof(Pair)*c.count;
-    size_t verts=s.instances.size()*sizeof(Instance),cols=s.depths.size()*sizeof(Column);
-    if(s.instances.size()==s.lastInstances.size() && !std::memcmp(s.instances.data(),s.lastInstances.data(),verts)) verts=0;
-    if(s.depths.size()==s.lastDepths.size() && !std::memcmp(s.depths.data(),s.lastDepths.data(),cols)) cols=0;
-    size_t maps=s.mapData.size()*sizeof(TexelMap);
-    if(s.mapData.size()==s.lastMaps.size() && !std::memcmp(s.mapData.data(),s.lastMaps.data(),maps)) maps=0;
-    size_t total=dirty+pal+verts+cols+maps;
-    auto memory=[&]{return size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+s.columns.capacity+s.maps.capacity+s.transferSize;};
-    s.statistics={s.instances.size(),dirty,pal,verts+cols+maps,memory(),s.statistics.paintUpdateNS};
+    const auto dirty = patchBytes(s.changes);
+    const auto pal = patchBytes(s.paletteChanges);
+    const auto verts = changedBytes(s.instances, s.lastInstances);
+    const auto cols = changedBytes(s.depths, s.lastDepths);
+    const auto maps = changedBytes(s.mapData, s.lastMaps);
+    const auto frameBytes = verts + cols + maps;
+    const auto total = dirty + pal + frameBytes;
+    // stats() reports the live device capacities, including any growth below.
+    s.statistics.tileBytes = dirty;
+    s.statistics.paletteBytes = pal;
+    s.statistics.frameBytes = frameBytes;
     if(!total) return true;
     traceOperation("upload paint buffers",s.gpu);
     if(total>UINT32_MAX) return SDL_SetError("Effect upload too large");
     if(total>s.transferSize) {
-        SDL_GPUTransferBufferCreateInfo ci{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,Uint32(total)};
+        SDL_GPUTransferBufferCreateInfo ci{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, Uint32(total), 0};
         auto* next=SDL_CreateGPUTransferBuffer(s.gpu,&ci);
         if(!next) return false;
         if(s.transfer) SDL_ReleaseGPUTransferBuffer(s.gpu,s.transfer);
@@ -373,8 +411,6 @@ bool SurfaceEffects::upload(SDL_GPUCommandBuffer* cmd) {
             if(cols) {send(s.columns,0,Uint32(cols),true);s.lastDepths=s.depths;}
             if(maps) {send(s.maps,0,Uint32(maps),true);s.lastMaps=s.mapData;}
             s.paletteChanges.clear();s.changes.clear();
-            s.statistics={s.instances.size(),dirty,pal,verts+cols+maps,
-                size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+s.columns.capacity+s.maps.capacity+s.transferSize,s.statistics.paintUpdateNS};
         }
     })) return false;
     return ok;

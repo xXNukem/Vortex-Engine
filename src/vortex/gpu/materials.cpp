@@ -1,7 +1,13 @@
 #include "vortex/gpu/materials.h"
 #include <vortex/gpu/texture_upload.h>
+
 #include <algorithm>
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace vortex::gpu {
 Materials::~Materials() {
@@ -46,6 +52,7 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
         }
     }
     std::vector<std::optional<TextureRevision>> revisions;
+    revisions.reserve(sources.size());
     for (const auto& material:sources) revisions.push_back(material.revision);
     if (!uploadAtlas(width,height,rgba.data())) return false;
     revisions_=std::move(revisions);

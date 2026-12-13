@@ -2,12 +2,15 @@
 
 #include "vortex/core/math/constants.h"
 #include "vortex/world/actor_motion.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace vortex {
 

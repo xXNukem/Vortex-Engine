@@ -52,8 +52,10 @@ SDL_Window* createSoftwarePresentationWindow(SDL_Window* old, SDL_Renderer** sof
     const SDL_DisplayID display=SDL_GetDisplayForWindow(old);
     if (fullscreen && !SDL_SetWindowFullscreen(old,false)) return nullptr;
     std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> fresh(nullptr,SDL_DestroyWindow);
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(nullptr, SDL_DestroyRenderer);
     auto fail=[&]() -> SDL_Window* {
         const std::string error=SDL_GetError();
+        renderer.reset();
         fresh.reset();
         if (maximized) SDL_MaximizeWindow(old);
         if (fullscreen) SDL_SetWindowFullscreen(old,true);
@@ -77,12 +79,12 @@ SDL_Window* createSoftwarePresentationWindow(SDL_Window* old, SDL_Renderer** sof
         if (!SDL_SetWindowFullscreenMode(fresh.get(),mode ? &savedMode : nullptr) ||
             !SDL_SetWindowFullscreen(fresh.get(),true)) return fail();
     }
-    auto* renderer=SDL_CreateRenderer(fresh.get(),SDL_SOFTWARE_RENDERER);
+    renderer.reset(SDL_CreateRenderer(fresh.get(), SDL_SOFTWARE_RENDERER));
     if (!renderer || (!(flags & SDL_WINDOW_HIDDEN) && !SDL_ShowWindow(fresh.get())) ||
         (mouseGrab && !SDL_SetWindowMouseGrab(fresh.get(),true)) ||
         (keyboardGrab && !SDL_SetWindowKeyboardGrab(fresh.get(),true)) ||
         (relative && !SDL_SetWindowRelativeMouseMode(fresh.get(),true))) return fail();
-    *software=renderer;
+    *software=renderer.release();
     return fresh.release();
 }
 

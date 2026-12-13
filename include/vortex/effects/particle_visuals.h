@@ -3,6 +3,7 @@
 #include "vortex/effects/effect_system.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
 
+#include <cstddef>
 #include <vector>
 
 namespace vortex::effects {

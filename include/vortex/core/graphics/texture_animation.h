@@ -3,6 +3,10 @@
 #include "vortex/core/frame_sequence.h"
 #include "vortex/core/graphics/texture_bank.h"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
 namespace vortex {
 // A complete source image copied to (x,y) in destination texels. Slots
 // are zero-based. Later placements overwrite previous ones in array order.

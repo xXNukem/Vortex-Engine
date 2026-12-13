@@ -1,14 +1,38 @@
-#include <vortex/render/first_person/scene_renderer.h>
+#include "test_check.h"
+
+#include <vortex/core/graphics/indexed_lighting.h>
 #include <vortex/render/first_person/planes/plane_renderer.h>
+#include <vortex/render/first_person/scene_renderer.h>
+
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::first_person;
-void check(bool ok,const char* message) {
-    if (!ok) throw std::runtime_error(message);
+using vortex_test::check;
+using vortex_test::reject;
+using vortex_test::throws;
+
+void shadeHandles() {
+    check(IndexedShade{{}, nullptr, 3}.handle(4) == 12, "identity shade");
+    check(IndexedShade{1, nullptr, 3}.handle(4) == 14, "last resident shade");
+    const auto rejected = [](IndexedShade shade, std::size_t slot) {
+        return throws<std::out_of_range>([&] { shade.handle(slot); });
+    };
+    check(rejected({{}, nullptr, 0}, 0), "empty catalog");
+    check(rejected({2, nullptr, 3}, 0), "nonresident shade");
+    check(rejected({std::numeric_limits<unsigned>::max(), nullptr, 3}, 0), "shade wrapped to identity");
+    check(rejected({0, nullptr, 2}, std::numeric_limits<std::size_t>::max()), "slot overflow");
 }
 
 void fields() {
@@ -41,10 +65,9 @@ void fields() {
     check(field.refresh(3,grid,base.data(),lamps),"switch off");
     row({10,10,90,210,90,10,10,10,10});
     lamps[0].radius=-1;
-    try {
+    reject([&] {
         field.refresh(4,grid,base.data(),lamps);
-        check(false,"negative radius accepted");
-    } catch (const std::invalid_argument&) {}
+    }, "negative radius accepted");
     check(field.current(3),"failure preserves revision");
     row({10,10,90,210,90,10,10,10,10});
     lamps[0]={-1,1,1,210,90};
@@ -67,6 +90,45 @@ void fields() {
     publish(); row({10,9,1,9,10,10,10,10,10});
 }
 
+void checkDiagonalEndpoint(double x, unsigned expected, const CellLight& lamp) {
+    // A long diagonal ending at x loses the last bit when recorded
+    // as a displacement from the far vertex. Test both anchors.
+    for (bool reverse:{false,true}) for (bool transpose:{false,true}) {
+        const Point nearVertex=transpose ? Point{1.5,x} : Point{x,1.5};
+        const Point farVertex=transpose ? Point{.5,-20.} : Point{-20.,.5};
+        const auto a=reverse ? nearVertex : farVertex;
+        const auto b=reverse ? farVertex : nearVertex;
+        PreparedRayScene scene;
+        scene.walls.push_back(prepareRaySurface(a,b,{},1,1.));
+        const auto hit=castPreparedSceneRay(scene,nearVertex);
+        const auto axis=transpose ? hit.world.y : hit.world.x;
+        check(axis==x && lamp.sample(axis,1.5)==expected,"diagonal endpoint classification");
+    }
+}
+
+void checkWallEdge(double x, unsigned expected, const CellLight& lamp, const IndexedLightField& field) {
+    // Camera not at the grid origin. Surface order and winning pass
+    // are varied independently of the light's location.
+    for (bool reverse:{false,true}) for (bool dynamic:{false,true}) {
+        const Point origin{.2,1.5};
+        const Point a{x,reverse?2.:1.},b{x,reverse?1.:2.};
+        PreparedRayScene scene;
+        auto& segments=dynamic ? scene.dynamicSurfaces : scene.walls;
+        segments.push_back(prepareRaySurface(a,b,origin,0,1.));
+        StaticRayGrid grid([&](auto visit){if (!dynamic) visit(a,b);},true);
+        View view{{origin.x,origin.y,0},{1,1,1,0,1,8,.5},1,8,scene,&grid,{1,1},150,&lamp};
+        const auto hit=castPreparedSceneRay(scene,{1,0});
+        check(wallLightGain(view,0,hit)==expected/255.,"selected surface edge");
+        check(wallLightGain(view,0,hit.distance)==expected/255.,"depth-only query");
+        SceneStyle style;
+        style.wallMaterial=[](const void*,const RayHit&){ return WallSample{nullptr,0,{255,255,255}}; };
+        RenderBuffers buffers;
+        std::vector<std::uint32_t> pixels;
+        view.lightField=&field;
+        check(render(view,style,pixels,buffers) && (pixels.at(0)>>24)==expected,"grid wall");
+    }
+}
+
 void limits() {
     const CellLight lamp{3.5,1.5,1,1,10,210,90};
     IndexedLightField field;
@@ -80,39 +142,8 @@ void limits() {
             const unsigned expected=x<edge ? left[i] : right[i];
             check(lamp.sample(x,1.5)==expected,"single edge");
             check(field.sampleWorld(x,1.5)==expected,"grid edge");
-            // A long diagonal ending at x loses the last bit when recorded
-            // as a displacement from the far vertex. Test both anchors.
-            for (bool reverse:{false,true}) for (bool transpose:{false,true}) {
-                const Point nearVertex=transpose ? Point{1.5,x} : Point{x,1.5};
-                const Point farVertex=transpose ? Point{.5,-20.} : Point{-20.,.5};
-                const auto a=reverse ? nearVertex : farVertex;
-                const auto b=reverse ? farVertex : nearVertex;
-                PreparedRayScene scene;
-                scene.walls.push_back(prepareRaySurface(a,b,{},1,1.));
-                const auto hit=castPreparedSceneRay(scene,nearVertex);
-                const auto axis=transpose ? hit.world.y : hit.world.x;
-                check(axis==x && lamp.sample(axis,1.5)==expected,"diagonal endpoint classification");
-            }
-            // Camera not at the grid origin. Surface order and winning pass
-            // are varied independently of the light's location.
-            for (bool reverse:{false,true}) for (bool dynamic:{false,true}) {
-                const Point origin{.2,1.5};
-                const Point a{x,reverse?2.:1.},b{x,reverse?1.:2.};
-                PreparedRayScene scene;
-                auto& segments=dynamic ? scene.dynamicSurfaces : scene.walls;
-                segments.push_back(prepareRaySurface(a,b,origin,0,1.));
-                StaticRayGrid grid([&](auto visit){if (!dynamic) visit(a,b);},true);
-                View view{{origin.x,origin.y,0},{1,1,1,0,1,8,.5},1,8,scene,&grid,{1,1},150,&lamp};
-                const auto hit=castPreparedSceneRay(scene,{1,0});
-                check(wallLightGain(view,0,hit)==expected/255.,"selected surface edge");
-                check(wallLightGain(view,0,hit.distance)==expected/255.,"depth-only query");
-                SceneStyle style;
-                style.wallMaterial=[](const void*,const RayHit&){ return WallSample{nullptr,0,{255,255,255}}; };
-                RenderBuffers buffers;
-                std::vector<std::uint32_t> pixels;
-                view.lightField=&field;
-                check(render(view,style,pixels,buffers) && (pixels.at(0)>>24)==expected,"grid wall");
-            }
+            checkDiagonalEndpoint(x, expected, lamp);
+            checkWallEdge(x, expected, lamp, field);
         }
     }
     const CellLight negative{-1.5,-1.5,1,1,10,210,90};
@@ -174,6 +205,10 @@ void quantization() {
 }
 }
 int main() try {
-    fields();limits();roomWall();quantization();
+    shadeHandles();
+    fields();
+    limits();
+    roomWall();
+    quantization();
     return 0;
 } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

@@ -1,5 +1,10 @@
+#include "test_check.h"
+
+#include "vortex/core/graphics/cell_light.h"
+#include "vortex/core/graphics/color.h"
 #include "vortex/render/first_person/render_workers.h"
 #include "vortex/render/first_person/planes/plane_renderer.h"
+#include "vortex/render/first_person/sprites/sprite_renderer.h"
 
 #include <algorithm>
 #include <array>
@@ -8,8 +13,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <random>
@@ -29,10 +36,8 @@ struct Segment {
 
 std::size_t pixel(int x, int y) { return std::size_t(y) * width + x; }
 
-void expect(bool condition, const char* failure)
-{
-    if (!condition) throw std::runtime_error(failure);
-}
+using vortex_test::check;
+using vortex_test::throws;
 
 int referenceTexel(double world, int size, double period)
 {
@@ -49,9 +54,9 @@ int referenceTexel(double world, int size, double period)
 void samplePlaneTileBoundaries()
 {
     const auto inf = std::numeric_limits<double>::infinity();
-    const auto check = [](double world, double period) {
+    const auto checkCoordinates = [](double world, double period) {
         const auto uv = vortex::plane_material::coordinates(world, -world, 37, 8191, period);
-        expect(uv.x == referenceTexel(world, 37, period) &&
+        check(uv.x == referenceTexel(world, 37, period) &&
                uv.y == referenceTexel(-world, 8191, period),
                "Plane sampling changed at a tile or texel boundary");
     };
@@ -65,10 +70,10 @@ void samplePlaneTileBoundaries()
                 const double world = period * (tiles + fraction);
                 for (double value : {std::nextafter(world, -inf), world,
                                      std::nextafter(world, inf)})
-                    if (std::isfinite(value)) check(value, period);
+                    if (std::isfinite(value)) checkCoordinates(value, period);
             }
         }
-        check(std::numeric_limits<double>::max(), period);
+        checkCoordinates(std::numeric_limits<double>::max(), period);
     }
 
     std::mt19937_64 random(0x5eab2);
@@ -78,7 +83,7 @@ void samplePlaneTileBoundaries()
         const int relativeExponent = int(random() % 81) - 32;
         const double period = std::ldexp(mantissa(), exponent);
         const double world = std::ldexp(mantissa(), exponent + relativeExponent);
-        if (std::isfinite(world)) check(world, period);
+        if (std::isfinite(world)) checkCoordinates(world, period);
     }
 }
 
@@ -120,7 +125,7 @@ void renderPlaneCoverage()
                     }
                 }
                 vortex::planes::render(actual, camera, projection, materials, period, &coverage);
-                expect(actual == expected, "Wall coverage changed plane pixels or overwrote a wall");
+                check(actual == expected, "Wall coverage changed plane pixels or overwrote a wall");
             }
         }
     }
@@ -144,13 +149,13 @@ void rasterizeTallWalls()
             std::vector<std::uint32_t> pixels(w * h, background);
             std::vector<double> distances(w * h, 91);
             for (int column : {0, 1}) {
-                expect(vortex::rasterizeWallColumn(pixels, w, h, column, 42, projected,
+                check(vortex::rasterizeWallColumn(pixels, w, h, column, 42, projected,
                            textureHeight ? &texture : nullptr, 1, {140, 21, 43}, &distances) == expected,
                        "Tall wall clipping changed");
             }
             for (int y = 0; y < h; ++y) {
                 const auto offset = std::size_t(y) * w;
-                expect(pixels[offset] == pixels[offset + 1] && pixels[offset + 2] == background,
+                check(pixels[offset] == pixels[offset + 1] && pixels[offset + 2] == background,
                        "Tall wall traversal changed a pixel");
                 auto reference = background;
                 if (y >= expected.first && y < expected.second) {
@@ -162,8 +167,8 @@ void rasterizeTallWalls()
                     }
                     reference = vortex::rgbaPixel(color, shade);
                 }
-                expect(pixels[offset] == reference, "Wall texel differs from per-pixel sampling");
-                expect(distances[offset] == 42 && distances[offset + 1] == 42 &&
+                check(pixels[offset] == reference, "Wall texel differs from per-pixel sampling");
+                check(distances[offset] == 42 && distances[offset + 1] == 42 &&
                        distances[offset + 2] == 91, "Tall wall depth changed");
             }
         }
@@ -180,10 +185,10 @@ void applyFisheye()
         std::iota(input.begin(), input.end(), 0u);
         auto expected = input;
         vortex::FisheyeEffect freshWarp{{0.8, 1.0}};
-        expect(freshWarp.apply(expected, w, h) && expected != input, "Fisheye fixture must warp");
+        check(freshWarp.apply(expected, w, h) && expected != input, "Fisheye fixture must warp");
         for (auto* effect : {&identity, &warp, &identity, &warp}) {
             pixels = input;
-            expect(effect->apply(pixels, w, h) && pixels == (effect == &identity ? input : expected),
+            check(effect->apply(pixels, w, h) && pixels == (effect == &identity ? input : expected),
                    "Fisheye changed output when switching effects or dimensions");
         }
     }
@@ -192,18 +197,18 @@ void applyFisheye()
     pixels.reserve(pixels.size() + 100);
     const auto inputCapacity = pixels.capacity();
     const auto* storage = pixels.data();
-    expect(identity.apply(pixels, 11, 7) && pixels == original && pixels.data() != storage,
+    check(identity.apply(pixels, 11, 7) && pixels == original && pixels.data() != storage,
            "Identity must publish the alternate buffer");
-    expect(identity.apply(pixels, 11, 7) && pixels == original &&
+    check(identity.apply(pixels, 11, 7) && pixels == original &&
            pixels.data() == storage && pixels.capacity() == inputCapacity,
            "Identity must return the original storage on the next frame");
-    expect(!identity.apply(pixels, 1, 77) && !identity.apply(pixels, 11, 8) &&
+    check(!identity.apply(pixels, 1, 77) && !identity.apply(pixels, 11, 8) &&
            pixels == original && pixels.data() == storage,
            "Invalid dimensions must preserve the framebuffer and its storage");
     for (double aspect : {0.0, std::numeric_limits<double>::infinity(),
                           std::numeric_limits<double>::max()}) {
         vortex::FisheyeEffect invalid{{aspect, 0.0}};
-        expect(!invalid.apply(pixels, 11, 7) && pixels == original && pixels.data() == storage,
+        check(!invalid.apply(pixels, 11, 7) && pixels == original && pixels.data() == storage,
                "Identity must still validate the pixel aspect and the extent");
     }
 
@@ -215,11 +220,86 @@ void applyFisheye()
         std::vector<std::uint32_t> samples(15);
         std::iota(samples.begin(), samples.end(), 0u);
         vortex::FisheyeEffect rounding{{1.0, strength}};
-        expect(rounding.apply(samples, 5, 3) && samples[6] == left && samples[8] == right,
+        check(rounding.apply(samples, 5, 3) && samples[6] == left && samples[8] == right,
                "Fisheye changed sampling at a rounding boundary");
-        expect(samples[0] == 0 && samples[4] == 4 && samples[10] == 10 && samples[14] == 14 &&
+        check(samples[0] == 0 && samples[4] == 4 && samples[10] == 10 && samples[14] == 14 &&
                samples[7] == 7, "Fisheye moved a corner or the center pixel");
     }
+}
+
+namespace cpu = vortex::first_person;
+
+void verifyWorkerRendering(const cpu::View& view, cpu::SceneStyle style,
+                           std::vector<std::uint32_t>& color, cpu::RenderBuffers& buffers)
+{
+    cpu::RenderWorkers workers{4};
+    cpu::RenderWorkers single{1};
+    check(workers.threadCount()==4 && single.threadCount()==1,"Worker count includes caller");
+    cpu::LayerCapture capture;
+    capture.bind(style,0);
+    check(cpu::LayerCapture::projected(view,style.layers[0])>0 &&
+           workers.render(view,style,color,buffers) && capture.changed>0 &&
+           capture.before.size()==color.size(),"Worker layer coverage");
+    capture.bind(style,8);
+    check(cpu::render(view,style,color,buffers) && capture.before.empty() && !capture.changed,
+           "Absent layer retained previous snapshot");
+    std::vector<std::uint32_t> parallelColor;
+    cpu::RenderBuffers parallelBuffers;
+    for (int frame = 0; frame < 4; ++frame) {
+        auto larger = view;
+        larger.projection.width = frame == 2 ? 777 : 641;
+        larger.projection.height = 481;
+        larger.projection.focal = larger.planeAndSpriteFocal = 390;
+        larger.projection.plane = larger.projection.width / (2 * larger.projection.focal);
+        if (frame == 1) larger.grid = nullptr;
+
+        struct Observation {
+            std::thread::id caller = std::this_thread::get_id();
+            std::vector<std::vector<std::uint32_t>> layers;
+        } observation;
+        style.layerContext = &observation;
+        style.observeLayer = [](void* context, std::size_t layer, bool after, const auto& pixels) {
+            auto& state = *static_cast<Observation*>(context);
+            check(std::this_thread::get_id() == state.caller, "Observer left the calling thread");
+            check(state.layers.size() == layer * 2 + after, "Observer order changed");
+            state.layers.push_back(pixels);
+        };
+        check(cpu::render(larger, style, color, buffers), "Serial reference render failed");
+        const auto expectedLayers = std::move(observation.layers);
+        observation.layers.clear();
+        auto& execution = frame == 3 ? single : workers;
+        check(execution.render(larger, style, parallelColor, parallelBuffers), "Worker render failed");
+        check(parallelColor == color && parallelBuffers.depth == buffers.depth &&
+               parallelBuffers.wallCoverage == buffers.wallCoverage &&
+               parallelBuffers.wallDepthColumns == buffers.wallDepthColumns &&
+               observation.layers == expectedLayers, "Worker render changed frame or layer output");
+    }
+
+    style.observeLayer = nullptr;
+    style.layerContext = nullptr;
+    const auto material = style.wallMaterial;
+    const auto materialContext = style.wallContext;
+    std::atomic<unsigned> workerCalls{0};
+    const auto caller = std::this_thread::get_id();
+    const auto context = std::pair{&workerCalls, caller};
+    style.wallContext = &context;
+    style.wallMaterial = [](const void* opaque, const vortex::RayHit&) -> cpu::WallSample {
+        const auto& [calls, callingThread] = *static_cast<const decltype(context)*>(opaque);
+        if (std::this_thread::get_id() != callingThread) {
+            ++*calls;
+            throw std::logic_error("Material callback failed");
+        }
+        return {};
+    };
+    auto wide = view;
+    wide.projection.width = 641;
+    const bool raised = throws<std::logic_error>([&] {
+        workers.render(wide, style, parallelColor, parallelBuffers);
+    });
+    check(raised && workerCalls > 0, "Worker exception did not reach the caller");
+    style.wallMaterial = material;
+    style.wallContext = materialContext;
+    check(workers.render(wide, style, parallelColor, parallelBuffers), "Workers did not recover");
 }
 
 void renderScene()
@@ -239,14 +319,13 @@ void renderScene()
         for (const auto& segment : segments)
             addSegment(segment.start, segment.end);
     }, true); // Force indexing in this deliberately small scene.
-    expect(grid.valid(), "Synthetic geometry must build an index");
+    check(grid.valid(), "Synthetic geometry must build an index");
 
     vortex::PreparedRayScene scene;
     for (const auto& segment : segments)
         scene.walls.push_back(vortex::prepareRaySurface(
             segment.start, segment.end, origin, segment.material, 1.0));
 
-    namespace cpu = vortex::first_person;
     const cpu::View view{camera, {width, height, 1, 0, width / (2 * focal), focal, eyeHeight},
                          ceilingHeight, focal, scene, &grid};
     const vortex::Texture wall{2, 2, std::vector<vortex::Rgb>(4, {240, 20, 10})};
@@ -282,105 +361,81 @@ void renderScene()
     style.planeRepeat = 640.0;
     style.layers = layers;
     style.layerCount = std::size(layers);
-    expect(cpu::render(view, style, color, buffers), "First-person scene did not render");
+    check(cpu::render(view, style, color, buffers), "First-person scene did not render");
     const auto& depth = buffers.depth;
-    expect(buffers.wallDepthColumns.front() == 96 && buffers.wallDepthColumns[width / 2] == 48,
+    check(buffers.wallDepthColumns.front() == 96 && buffers.wallDepthColumns[width / 2] == 48,
            "Room perimeter or interior structure did not occlude at the expected depth");
-    expect(buffers.wallCoverage[width / 2] == std::pair{7, 17}, "Wall coverage changed");
-    expect(color[pixel(0, 0)] == ceilingColor, "Ceiling not rasterized");
-    expect(color[pixel(0, height - 1)] == floorColor, "Floor not rasterized");
-    expect(color[pixel(10, 12)] == wallColor, "Covered wall pixels were overwritten");
+    check(buffers.wallCoverage[width / 2] == std::pair{7, 17}, "Wall coverage changed");
+    check(color[pixel(0, 0)] == ceilingColor, "Ceiling not rasterized");
+    check(color[pixel(0, height - 1)] == floorColor, "Floor not rasterized");
+    check(color[pixel(10, 12)] == wallColor, "Covered wall pixels were overwritten");
 
-    expect(color[pixel(16, 12)] == 0xffe000ff && depth[pixel(16, 12)] == 24,
+    check(color[pixel(16, 12)] == 0xffe000ff && depth[pixel(16, 12)] == 24,
            "First sprite layer did not retain its color and depth at an equal-depth overlap");
-    expect(color[pixel(13, 9)] == wallColor && depth[pixel(13, 9)] == 48,
+    check(color[pixel(13, 9)] == wallColor && depth[pixel(13, 9)] == 48,
            "Transparent sprite texel overwrote the wall");
-    expect(color[pixel(10, 12)] == wallColor && depth[pixel(10, 12)] == 48,
+    check(color[pixel(10, 12)] == wallColor && depth[pixel(10, 12)] == 48,
            "Wall did not hide the distant sprite");
 
     const auto unwarped = color;
     vortex::FisheyeEffect fisheye{{1.0, 0.20}};
     style.fisheye = &fisheye;
-    expect(cpu::render(view, style, color, buffers) && color != unwarped,
+    check(cpu::render(view, style, color, buffers) && color != unwarped,
            "Fisheye did not warp the framebuffer");
-    expect(color.front() == ceilingColor && color.back() == floorColor &&
+    check(color.front() == ceilingColor && color.back() == floorColor &&
            color[pixel(width / 2, height / 2)] == unwarped[pixel(width / 2, height / 2)],
            "Fisheye moved an invariant sample");
 
-    cpu::RenderWorkers workers{4};
-    cpu::RenderWorkers single{1};
-    expect(workers.threadCount()==4 && single.threadCount()==1,"Worker count includes caller");
-    cpu::LayerCapture capture;
-    capture.bind(style,0);
-    expect(cpu::LayerCapture::projected(view,layers[0])>0 &&
-           workers.render(view,style,color,buffers) && capture.changed>0 &&
-           capture.before.size()==color.size(),"Worker layer coverage");
-    capture.bind(style,8);
-    expect(cpu::render(view,style,color,buffers) && capture.before.empty() && !capture.changed,
-           "Absent layer retained previous snapshot");
-    std::vector<std::uint32_t> parallelColor;
-    cpu::RenderBuffers parallelBuffers;
-    for (int frame = 0; frame < 4; ++frame) {
-        auto larger = view;
-        larger.projection.width = frame == 2 ? 777 : 641;
-        larger.projection.height = 481;
-        larger.projection.focal = larger.planeAndSpriteFocal = 390;
-        larger.projection.plane = larger.projection.width / (2 * larger.projection.focal);
-        if (frame == 1) larger.grid = nullptr;
+    verifyWorkerRendering(view, style, color, buffers);
+}
 
-        struct Observation {
-            std::thread::id caller = std::this_thread::get_id();
-            std::vector<std::vector<std::uint32_t>> layers;
-        } observation;
-        style.layerContext = &observation;
-        style.observeLayer = [](void* context, std::size_t layer, bool after, const auto& pixels) {
-            auto& state = *static_cast<Observation*>(context);
-            expect(std::this_thread::get_id() == state.caller, "Observer left the calling thread");
-            expect(state.layers.size() == layer * 2 + after, "Observer order changed");
-            state.layers.push_back(pixels);
-        };
-        expect(cpu::render(larger, style, color, buffers), "Serial reference render failed");
-        const auto expectedLayers = std::move(observation.layers);
-        observation.layers.clear();
-        auto& execution = frame == 3 ? single : workers;
-        expect(execution.render(larger, style, parallelColor, parallelBuffers), "Worker render failed");
-        expect(parallelColor == color && parallelBuffers.depth == buffers.depth &&
-               parallelBuffers.wallCoverage == buffers.wallCoverage &&
-               parallelBuffers.wallDepthColumns == buffers.wallDepthColumns &&
-               observation.layers == expectedLayers, "Worker render changed frame or layer output");
-    }
+void checkSpriteLighting()
+{
+    namespace sprites = vortex::sprites;
+    const sprites::Bank bank{{{{1, 1, {{255, 129, 17}}}, 0, 0, {1}}}};
+    vortex::CellLight light{1, 0};
+    sprites::Projection view{8, 8, 1, 0};
+    view.light = &light;
+    sprites::Instance sprite{1, 0, 0, 4, 0};
 
-    style.observeLayer = nullptr;
-    const auto material = style.wallMaterial;
-    std::atomic<unsigned> workerCalls{0};
-    const auto caller = std::this_thread::get_id();
-    const auto context = std::pair{&workerCalls, caller};
-    style.wallContext = &context;
-    style.wallMaterial = [](const void* opaque, const vortex::RayHit&) -> cpu::WallSample {
-        const auto& [calls, callingThread] = *static_cast<const decltype(context)*>(opaque);
-        if (std::this_thread::get_id() != callingThread) {
-            ++*calls;
-            throw std::logic_error("Material callback failed");
+    // One texel fills a four-pixel run. Equal wall depth distinguishes the
+    // surface pass from ordinary sprites, which require a closer sample.
+    for (bool onWall : {false, true}) {
+        sprite.wallImpact = onWall;
+        for (unsigned gain = 0; gain <= 255; ++gain) {
+            light.center = static_cast<std::uint8_t>(gain);
+            std::vector<std::uint32_t> pixels(64);
+            std::vector<double> depth(64, onWall ? 1.0 : 2.0);
+            render(pixels, depth, bank, {sprite}, {}, view, sprites::DepthInput::NoNaN);
+            const auto expected = vortex::packOpaqueRgb(gain, gain * 129 / 255, gain * 17 / 255);
+            check(pixels.back() == expected && depth.back() == 1, "Sprite lighting changed color or depth");
         }
-        return {};
-    };
-    auto wide = view;
-    wide.projection.width = 641;
-    bool raised = false;
-    try {
-        workers.render(wide, style, parallelColor, parallelBuffers);
-    } catch (const std::logic_error&) {
-        raised = true;
     }
-    expect(raised && workerCalls > 0, "Worker exception did not reach the caller");
-    style.wallMaterial = material;
-    style.wallContext = &wall;
-    expect(workers.render(wide, style, parallelColor, parallelBuffers), "Workers did not recover");
+}
+
+void checkSpriteAnchors()
+{
+    namespace sprites = vortex::sprites;
+    sprites::Bank bank{{{{2, 2, std::vector<vortex::Rgb>(4, {90, 60, 30})}, 0, 0, {1, 1, 1, 1}}}};
+    const sprites::Projection view{8, 8, 1, 0};
+    auto& image = bank.images.front();
+    for (int anchor : {std::numeric_limits<int>::max(), std::numeric_limits<int>::min()}) {
+        image.anchorX = image.anchorY = anchor;
+        // The flipped quad is visible, but its original anchor is far outside
+        // the viewport. It must fall back to ordinary sprite depth testing.
+        const double offset = (2.0 - anchor) * 2;
+        const sprites::Instance object{1, -offset, -offset, 4, 0, true, true, true};
+        const auto rect = project(object, image, {}, view);
+        check(rect && rect->left == 4 && rect->top == 4, "Flipped sprite anchor overflowed");
+        std::vector<std::uint32_t> pixels(64);
+        std::vector<double> depth(64, 2);
+        render(pixels, depth, bank, {object}, {}, view);
+        check(std::count(depth.begin(), depth.end(), 1.0) == 16, "Offscreen impact anchor clipped the quad");
+    }
 }
 
 void verifySpriteWorkers(unsigned threads)
 {
-    namespace cpu = vortex::first_person;
     using vortex::sprites::Instance;
     using vortex::sprites::Bank;
     const vortex::PreparedRayScene scene{{vortex::prepareRaySurface({100, -2000}, {100, 2000},
@@ -418,8 +473,8 @@ void verifySpriteWorkers(unsigned threads)
     style.layerContext = &state;
     style.observeLayer = [](void* context, std::size_t layer, bool after, const auto& pixels) {
         auto& observation = *static_cast<Observation*>(context);
-        expect(observation.caller == std::this_thread::get_id(), "Sprite observer left caller");
-        expect(observation.colors.size() == layer + after, "Sprite layer boundary changed");
+        check(observation.caller == std::this_thread::get_id(), "Sprite observer left caller");
+        check(observation.colors.size() == layer + after, "Sprite layer boundary changed");
         observation.colors.push_back(pixels);
         observation.depths.push_back(observation.buffers->depth);
         // The following batch must read the newly edited indices and texture.
@@ -436,23 +491,23 @@ void verifySpriteWorkers(unsigned threads)
     std::vector<std::uint32_t> reference, candidate;
     for (const auto& size : {std::pair{641, 481}, {319, 203}, {777, 483}}) {
         const auto w = size.first, h = size.second;
-        const double focal = w * .65;
-        const cpu::View view{{0, 0, 0}, {w, h, 1, 0, w * .5 / focal, focal, 30},
-                             64, focal, scene};
+        const double spriteFocal = w * .65;
+        const cpu::View view{{0, 0, 0}, {w, h, 1, 0, w * .5 / spriteFocal, spriteFocal, 30},
+                             64, spriteFocal, scene};
         state.buffers = &serial;
-        expect(cpu::render(view, style, reference, serial), "Sprite serial render failed");
+        check(cpu::render(view, style, reference, serial), "Sprite serial render failed");
         const auto layerColors = std::move(state.colors);
         const auto layerDepths = std::move(state.depths);
         state.colors.clear();
         state.depths.clear();
         bank = original;
         state.buffers = &parallel;
-        expect(workers.render(view, style, candidate, parallel), "Sprite worker render failed");
-        expect(reference == candidate && sameDepth(serial.depth, parallel.depth) &&
+        check(workers.render(view, style, candidate, parallel), "Sprite worker render failed");
+        check(reference == candidate && sameDepth(serial.depth, parallel.depth) &&
                serial.wallDepthColumns == parallel.wallDepthColumns &&
                state.colors == layerColors, "Worker sprite output changed");
         for (std::size_t i = 0; i < layerDepths.size(); ++i)
-            expect(sameDepth(layerDepths[i], state.depths[i]), "Observer depth bits changed");
+            check(sameDepth(layerDepths[i], state.depths[i]), "Observer depth bits changed");
         state.colors.clear();
         state.depths.clear();
         bank = original;
@@ -465,6 +520,8 @@ int main()
 {
     try {
         renderScene();
+        checkSpriteLighting();
+        checkSpriteAnchors();
         auto otherInstance = std::async(std::launch::async, verifySpriteWorkers, 2);
         verifySpriteWorkers(4);
         otherInstance.get();

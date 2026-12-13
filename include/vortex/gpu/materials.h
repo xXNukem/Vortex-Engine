@@ -1,9 +1,12 @@
 #pragma once
-#include <memory>
-#include <optional>
+
 #include <vortex/core/graphics/texture_bank.h>
 #include "vortex/gpu/planes.h"
 #include "vortex/gpu/walls.h"
+
+#include <memory>
+#include <optional>
+#include <vector>
 
 namespace vortex::gpu {
 // A null texture selects the flat RGB value. Textures contain resolved palette RGB.

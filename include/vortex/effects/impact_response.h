@@ -35,8 +35,8 @@ struct ImpactResponse {
     unsigned requested=0, emitted=0;
 };
 
-// Four to six small directional/radial jets, not one perfectly symmetric ring.
-// Calls the existing System::emit; no new renderer, worker pool or SDL state.
+// Split the requested count among up to five jets in order. The pool may
+// admit fewer particles. Invalid input leaves the system unchanged.
 ImpactResponse emitImpact(System& system, const DamageEvent& event,
                           const ImpactPreset& preset);
 } // namespace vortex::effects

@@ -1,7 +1,10 @@
 #pragma once
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
 #include <SDL3/SDL_gpu.h>
+
+#include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace vortex::gpu {
 // One ordered batch of masked billboards. The immutable Bank and device outlive

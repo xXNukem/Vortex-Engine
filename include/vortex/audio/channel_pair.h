@@ -1,7 +1,12 @@
 #pragma once
 #include "vortex/audio/mixer.h"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace vortex::audio {
 

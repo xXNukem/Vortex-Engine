@@ -1,7 +1,14 @@
 #pragma once
 #include "vortex/render/first_person/indexed_columns.h"
 #include "vortex/render/first_person/raycast/tabulated_projection.h"
+
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace vortex::first_person {
 

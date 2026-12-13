@@ -1,5 +1,11 @@
 #include "vortex/render/first_person/indexed_grid.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
 namespace vortex::first_person {
 namespace {
 int extent(int count,int scale,int halves=1) {

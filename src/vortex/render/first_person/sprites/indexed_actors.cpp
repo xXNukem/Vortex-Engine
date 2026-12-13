@@ -1,6 +1,12 @@
 #include "vortex/render/first_person/sprites/indexed_actors.h"
 #include "vortex/core/math/fixed_point.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <stdexcept>
+#include <vector>
+
 namespace vortex::sprites {
 const IndexedSpriteColumns& IndexedActorLayer::prepare(const GridObjectView& view,
         const IndexedActorBatch& actors,const IndexedPanelBatch* panels) {

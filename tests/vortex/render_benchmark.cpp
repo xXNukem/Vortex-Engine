@@ -1,23 +1,29 @@
 #include "vortex/render/first_person/render_workers.h"
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
-#include "render_profile.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #ifdef VORTEX_RENDER_PROFILE
+#include "render_profile.h"
+#include <new>
+
 namespace vortex::render_profile {
 std::uint64_t times[Count];
 std::uint64_t work[WorkCount];
@@ -85,74 +91,71 @@ struct Geometry {
     std::uint16_t material;
 };
 
+enum class WallSet { Open, Grid, Partial, Dense, DensePartial };
+enum class PlaneSet { Fixed, Scalar, None };
 enum class SpriteSet {
-    Default, Large, Transparent, Small, Overlap, OpaqueOverlap, Partial, Hidden, Offscreen, Few, Layers
+    None, Default, Large, Transparent, Small, Overlap, OpaqueOverlap, Partial, Hidden, Offscreen, Few, Layers
 };
 
 struct Case {
     const char* name;
-    double nearWall, farWall, height, strength;
-    bool dense, scalar, sprites, partial, grid, effect;
-    SpriteSet spriteSet = SpriteSet::Default;
-    bool planes = true;
+    double nearWall, farWall, height;
+    WallSet walls;
+    SpriteSet spriteSet = SpriteSet::None;
+    PlaneSet planes = PlaneSet::Fixed;
+    // The identity pass (strength zero) still swaps framebuffers.
+    std::optional<double> strength{};
     int wallRows = 74;
 };
 
 constexpr Case cases[] = {
-    {"dense", 29, 1800, 96, 0, true, false, false, false, true, false},
-    {"open", 1600, 2400, 96, 0, false, false, false, false, false, true},
-    {"short", 95, 1500, 28, 0, false, false, false, true, true, false},
-    {"scalar", 1600, 2400, 80, 0, false, true, false, false, false, false},
-    {"sprites", 300, 1800, 100, 0, false, false, true, true, true, false},
-    {"mixed", 95, 1000, 96, .38, true, false, true, true, true, true},
-    {"warp", 1600, 2400, 96, .72, false, false, false, false, false, true},
-    {"large-opaque", 300, 1800, 100, 0, false, false, true, true, true, false, SpriteSet::Large},
-    {"large-transparent", 300, 1800, 100, 0, false, false, true, true, true, false,
-     SpriteSet::Transparent},
-    {"small", 300, 1800, 100, 0, false, false, true, true, true, false, SpriteSet::Small},
-    {"overlap", 300, 1800, 100, 0, false, false, true, true, true, false, SpriteSet::Overlap},
-    {"opaque-overlap", 300, 1800, 100, 0, false, false, true, true, true, false,
-     SpriteSet::OpaqueOverlap, false},
-    {"partial", 95, 1800, 100, 0, false, false, true, true, true, false, SpriteSet::Partial},
-    {"hidden", 29, 1800, 100, 0, false, false, true, false, true, false, SpriteSet::Hidden},
-    {"offscreen", 300, 1800, 100, 0, false, false, true, true, true, false, SpriteSet::Offscreen},
-    {"w02-walls", 110, 900, 96, 0, false, false, false, false, true, false,
-     SpriteSet::Default, false, 74},
-    {"w02-few", 160, 900, 96, 0, false, false, true, false, true, false,
-     SpriteSet::Few, false, 128},
-    {"w02-overlap", 300, 900, 96, 0, false, false, true, false, true, false,
-     SpriteSet::Overlap, false, 74},
-    {"w02-tall", 27, 900, 120, 0, false, false, false, false, true, false,
-     SpriteSet::Default, false, 128},
-    {"w02-far", 980, 1750, 96, 0, false, false, false, false, false, false,
-     SpriteSet::Default, false, 57},
-    {"w02-mixed", 95, 1000, 96, .38, true, false, true, true, true, true,
-     SpriteSet::Default, true, 73},
-    {"w02-hidden", 29, 900, 100, 0, false, false, true, false, true, false,
-     SpriteSet::Hidden, false, 74},
-    {"w02-layers", 240, 900, 96, 0, false, false, true, true, true, true,
-     SpriteSet::Layers, true, 128},
+    {"dense", 29, 1800, 96, WallSet::Dense},
+    {"open", 1600, 2400, 96, WallSet::Open, SpriteSet::None, PlaneSet::Fixed, 0},
+    {"short", 95, 1500, 28, WallSet::Partial},
+    {"scalar", 1600, 2400, 80, WallSet::Open, SpriteSet::None, PlaneSet::Scalar},
+    {"sprites", 300, 1800, 100, WallSet::Partial, SpriteSet::Default},
+    {"mixed", 95, 1000, 96, WallSet::DensePartial, SpriteSet::Default, PlaneSet::Fixed, .38},
+    {"warp", 1600, 2400, 96, WallSet::Open, SpriteSet::None, PlaneSet::Fixed, .72},
+    {"large-opaque", 300, 1800, 100, WallSet::Partial, SpriteSet::Large},
+    {"large-transparent", 300, 1800, 100, WallSet::Partial, SpriteSet::Transparent},
+    {"small", 300, 1800, 100, WallSet::Partial, SpriteSet::Small},
+    {"overlap", 300, 1800, 100, WallSet::Partial, SpriteSet::Overlap},
+    {"opaque-overlap", 300, 1800, 100, WallSet::Partial, SpriteSet::OpaqueOverlap, PlaneSet::None},
+    {"partial", 95, 1800, 100, WallSet::Partial, SpriteSet::Partial},
+    {"hidden", 29, 1800, 100, WallSet::Grid, SpriteSet::Hidden},
+    {"offscreen", 300, 1800, 100, WallSet::Partial, SpriteSet::Offscreen},
+    {"w02-walls", 110, 900, 96, WallSet::Grid, SpriteSet::None, PlaneSet::None},
+    {"w02-few", 160, 900, 96, WallSet::Grid, SpriteSet::Few, PlaneSet::None, {}, 128},
+    {"w02-overlap", 300, 900, 96, WallSet::Grid, SpriteSet::Overlap, PlaneSet::None},
+    {"w02-tall", 27, 900, 120, WallSet::Grid, SpriteSet::None, PlaneSet::None, {}, 128},
+    {"w02-far", 980, 1750, 96, WallSet::Open, SpriteSet::None, PlaneSet::None, {}, 57},
+    {"w02-mixed", 95, 1000, 96, WallSet::DensePartial, SpriteSet::Default, PlaneSet::Fixed, .38, 73},
+    {"w02-hidden", 29, 900, 100, WallSet::Grid, SpriteSet::Hidden, PlaneSet::None},
+    {"w02-layers", 240, 900, 96, WallSet::Partial, SpriteSet::Layers, PlaneSet::Fixed, 0, 128},
 };
 
 std::vector<Geometry> makeGeometry(const Case& scene)
 {
-    const double first = scene.partial ? -195 : -1000;
-    const double last = scene.partial ? -14 : 1000;
+    const bool partial = scene.walls == WallSet::Partial || scene.walls == WallSet::DensePartial;
+    const bool dense = scene.walls == WallSet::Dense || scene.walls == WallSet::DensePartial;
+    const double first = partial ? -195 : -1000;
+    const double last = partial ? -14 : 1000;
     std::vector<Geometry> walls{
         {{scene.farWall, -4000}, {scene.farWall, 4000}, 1},
         {{-100, -1100}, {scene.farWall, -1100}, 2},
         {{-100, 1100}, {scene.farWall, 1100}, 2},
     };
-    const int segments = scene.dense ? 96 : 16;
+    const int segments = dense ? 96 : 16;
     for (int i = 0; i < segments; ++i) {
         const auto y = [&](int index) { return first + (last - first) * index / segments; };
         const auto x = [&](int index) { return scene.nearWall + (index % 3) * 3; };
         walls.push_back({{x(i), y(i)}, {x(i + 1), y(i + 1)}, 2});
     }
-    if (scene.grid) {
+    if (scene.walls != WallSet::Open) {
         for (int i = 0; i < 160; ++i) {
             const double x = 350 + (i % 19) * 54;
-            const double y = -1200 + (i / 19) * 280 + (i % 4) * 11;
+            const int row = i / 19;
+            const double y = -1200 + row * 280 + (i % 4) * 11;
             walls.push_back({{x, y}, {x + 23, y + 36}, 1});
         }
     }
@@ -195,6 +198,34 @@ struct Frames {
         if (!objects.empty()) bytes(objects.data(), objects.size() * sizeof(T));
     }
 
+    void frame(const std::vector<std::uint32_t>& pixels, const RenderBuffers& buffers)
+    {
+        value('F');
+        vector(pixels);
+        vector(buffers.depth);
+        value(buffers.wallCoverage.size());
+        for (const auto& [begin, end] : buffers.wallCoverage) {
+            value(begin);
+            value(end);
+        }
+        vector(buffers.wallDepthColumns);
+    }
+
+    void finish()
+    {
+        if (output.is_open()) {
+            output.close();
+            if (!output) throw std::runtime_error("frame close");
+        }
+        if (input.is_open()) {
+            if (input.peek() != std::char_traits<char>::eof())
+                throw std::runtime_error("unexpected extra frame bytes");
+            if (input.bad()) throw std::runtime_error("frame read");
+            std::cerr << "Verified " << compared << " bytes\n";
+        }
+    }
+
+private:
     std::ofstream output;
     std::ifstream input;
     std::uint64_t compared = 0;
@@ -283,7 +314,7 @@ void verifyDirectSprites(Frames& frames)
     std::vector<double> columns(width);
     for (int x = 0; x < width; ++x) columns[x] = x % 5 < 3 ? 25.0 : 130.0;
     std::fill_n(columns.begin() + 259, 3, 25.0);
-    for (auto input : {sprites::DepthInput::MayContainNaN, sprites::DepthInput::NoNaN}) {
+    const auto record = [&](const std::vector<sprites::Instance>& batch, sprites::DepthInput input) {
         std::vector<std::uint32_t> pixels(width * height, 0x12345678);
         std::vector<double> depth(pixels.size());
         for (std::size_t i = 0; i < depth.size(); ++i) {
@@ -291,11 +322,13 @@ void verifyDirectSprites(Frames& frames)
             if (input == sprites::DepthInput::MayContainNaN && i % 17 == 0)
                 depth[i] = std::numeric_limits<double>::quiet_NaN();
         }
-        sprites::render(pixels, depth, bank, objects, {0, 0, 0},
+        sprites::render(pixels, depth, bank, batch, {0, 0, 0},
                         {width, height, 168.5, 25, columns.data()}, input);
         frames.vector(pixels);
         frames.vector(depth);
-    }
+    };
+    record(objects, sprites::DepthInput::MayContainNaN);
+    record(objects, sprites::DepthInput::NoNaN);
 
     // Opaque coverage with live depth, wall-gated columns, and later equal-depth overlays.
     const std::vector<sprites::Instance> overlapping{
@@ -307,49 +340,37 @@ void verifyDirectSprites(Frames& frames)
         {55, 0, 4, 85, 1, true, true, false, true},
         {39, 15, 9, 48, 1, true, true},
     };
-    std::vector<std::uint32_t> pixels(width * height, 0x12345678);
-    std::vector<double> depth(pixels.size());
-    for (std::size_t i = 0; i < depth.size(); ++i) depth[i] = columns[i % width];
-    sprites::render(pixels, depth, bank, overlapping, {0, 0, 0},
-                    {width, height, 168.5, 25, columns.data()}, sprites::DepthInput::NoNaN);
-    frames.vector(pixels);
-    frames.vector(depth);
+    record(overlapping, sprites::DepthInput::NoNaN);
 }
 
-void measure(const Case& scene, int width, int height, int samples, Frames* frames,
-             RenderWorkers& workers, bool recordWalls)
+constexpr std::size_t stackedLayerCount = 8;
+using SpriteBatches = std::array<std::vector<sprites::Instance>, stackedLayerCount>;
+
+std::size_t populateLayers(const Case& scene, SpriteBatches& batches)
 {
-    const auto walls = makeGeometry(scene);
-    StaticRayGrid grid([&](auto visit) {
-        if (scene.grid) for (const auto& wall : walls) visit(wall.a, wall.b);
-    });
-    PreparedRayScene prepared;
-    prepared.walls.reserve(walls.size());
-    prepared.dynamicSurfaces.reserve(1);
-    Materials materials;
-    if (scene.wallRows != materials.tall.height)
-        materials.tall = pattern(48, scene.wallRows, 17);
-    const PlaneBank planes{scene.scalar ? pattern(37, 65, 25) : pattern(128, 128, 25),
-                           scene.scalar ? pattern(8, 9, 107) : pattern(128, 128, 107)};
-    const auto bank = makeSprites();
-    std::vector<sprites::Instance> objects;
-    std::vector<sprites::Instance> overlays;
-    if (scene.sprites && scene.spriteSet == SpriteSet::Default) {
+    auto& objects = batches[0];
+    auto& overlays = batches[1];
+    switch (scene.spriteSet) {
+    case SpriteSet::None:
+        return 0;
+    case SpriteSet::Default:
         for (int i = 0; i < 48; ++i)
             objects.push_back({45.0 + i * 8, (i % 8 - 4) * 12.0, i % 5 * 6.0,
                                45.0 + i % 6 * 9, std::size_t(i % 2), i % 3 == 0, i % 7 == 0});
         overlays.push_back({45, -48, 0, 45, 0, true, false, false, true});
         overlays.push_back({scene.nearWall + 1, -45, 30, 34, 1, false, false, true});
-    }
-    switch (scene.spriteSet) {
-    case SpriteSet::Default:
         break;
     case SpriteSet::Few:
         objects.push_back({74, -19, 9, 32, 0});
         objects.push_back({78, 26, 8, 38, 2});
         break;
     case SpriteSet::Layers:
-        break;
+        for (std::size_t i = 0; i < batches.size(); ++i) {
+            const double distance = 95.0 - 7.0 * i;
+            batches[i].push_back({distance, 3, 5, 60, i % 3});
+            batches[i].push_back({distance, 3, 5, 60, 1, false, false, false, true});
+        }
+        return batches.size();
     case SpriteSet::Large:
         objects.push_back({36, 0, 2, 98, 2});
         break;
@@ -366,8 +387,10 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
             objects.push_back({55.0 + i, 0, 12, 70, 2});
         break;
     case SpriteSet::Overlap:
-        for (int i = 0; i < 96; ++i)
-            objects.push_back({65.0 + i / 2, 3, 6, 46, std::size_t(i % 3)});
+        for (int i = 0; i < 96; ++i) {
+            const int pair = i / 2;
+            objects.push_back({65.0 + pair, 3, 6, 46, std::size_t(i % 3)});
+        }
         break;
     case SpriteSet::Partial:
         for (int i = 0; i < 24; ++i)
@@ -380,29 +403,43 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
                                6, 68, std::size_t(i % 3)});
         break;
     }
-    std::vector<SpriteLayer> layers{{&bank, &objects}, {&bank, &overlays}};
-    std::array<std::vector<sprites::Instance>, 8> stacked;
-    if (scene.spriteSet == SpriteSet::Layers) {
-        layers.clear();
-        for (std::size_t i = 0; i < stacked.size(); ++i) {
-            const double distance = 95.0 - 7.0 * i;
-            stacked[i].push_back({distance, 3, 5, 60, i % 3});
-            stacked[i].push_back({distance, 3, 5, 60, 1, false, false, false, true});
-            layers.push_back({&bank, &stacked[i]});
-        }
-    }
-    FisheyeEffect effect({1.17, scene.strength});
+    return 2; // The empty overlay is also observed.
+}
+
+void measure(const Case& scene, int width, int height, int samples, Frames* frames,
+             RenderWorkers& workers, bool recordWalls)
+{
+    const auto walls = makeGeometry(scene);
+    StaticRayGrid grid([&](auto visit) {
+        if (scene.walls == WallSet::Open) return;
+        for (const auto& wall : walls) visit(wall.a, wall.b);
+    });
+    PreparedRayScene prepared;
+    prepared.walls.reserve(walls.size());
+    prepared.dynamicSurfaces.reserve(1);
+    Materials materials;
+    if (scene.wallRows != materials.tall.height)
+        materials.tall = pattern(48, scene.wallRows, 17);
+    const bool scalar = scene.planes == PlaneSet::Scalar;
+    const PlaneBank planes{scalar ? pattern(37, 65, 25) : pattern(128, 128, 25),
+                           scalar ? pattern(8, 9, 107) : pattern(128, 128, 107)};
+    const auto bank = makeSprites();
+    SpriteBatches batches;
+    std::array<SpriteLayer, stackedLayerCount> layers{};
+    const auto layerCount = populateLayers(scene, batches);
+    for (std::size_t i = 0; i < layerCount; ++i) layers[i] = {&bank, &batches[i]};
+    FisheyeEffect effect({1.17, scene.strength.value_or(0.0)});
     LayerObservation observation;
     SceneStyle style{};
     style.wallMaterial = wallMaterial;
     style.wallContext = &materials;
     style.ceilingColor = 0x5072a4ff;
     style.floorColor = 0x17161cff;
-    style.planes = scene.planes ? &planes : nullptr;
-    style.planeRepeat = scene.scalar ? 193.5 : 384.0;
+    style.planes = scene.planes == PlaneSet::None ? nullptr : &planes;
+    style.planeRepeat = scalar ? 193.5 : 384.0;
     style.layers = layers.data();
-    style.layerCount = scene.sprites ? layers.size() : 0;
-    style.fisheye = scene.effect ? &effect : nullptr;
+    style.layerCount = layerCount;
+    style.fisheye = scene.strength ? &effect : nullptr;
     style.observeLayer = layerObservation;
     style.layerContext = &observation;
     std::vector<std::uint32_t> pixels;
@@ -412,7 +449,7 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
     const auto emptyFrameBytes = liveBytes;
 #endif
     for (int sample = -6; sample < (frames ? 0 : samples); ++sample) {
-        const int pose = (sample + 6) % 3;
+        const int pose = int((std::int64_t(sample) + 6) % 3);
         const CameraPose camera{pose * 2.125, -3.5 + pose * 2, .023 + pose * .071};
         const Point origin{camera.x, camera.y};
         const auto prepareStart = Clock::now();
@@ -423,7 +460,7 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
                                                             origin, 3, .72));
         const View view{camera, {width, height, std::cos(camera.angle), std::sin(camera.angle),
                                  width * .5 / focal, focal, scene.height * .43},
-                        scene.height, focal, prepared, scene.grid ? &grid : nullptr};
+                        scene.height, focal, prepared, scene.walls != WallSet::Open ? &grid : nullptr};
         const auto prepare = nanos(prepareStart);
         observation.frames = sample >= -3 ? frames : nullptr;
         materials.frames = recordWalls ? observation.frames : nullptr;
@@ -446,17 +483,7 @@ void measure(const Case& scene, int width, int height, int samples, Frames* fram
         const auto transient = peakBytes - std::max(startBytes, liveBytes);
         const auto allocations = allocationCount - startAllocations;
 #endif
-        if (frames && sample >= -3) {
-            frames->value('F');
-            frames->vector(pixels);
-            frames->vector(buffers.depth);
-            frames->value(buffers.wallCoverage.size());
-            for (const auto& [begin, end] : buffers.wallCoverage) {
-                frames->value(begin);
-                frames->value(end);
-            }
-            frames->vector(buffers.wallDepthColumns);
-        }
+        if (observation.frames) observation.frames->frame(pixels, buffers);
         if (sample < 0 && sample != -6) continue;
         if (frames) continue;
         std::cout << scene.name << ',' << width << ',' << height << ',' << sample << ','
@@ -522,11 +549,9 @@ try {
             measure(scene, width, height, samples, timing ? nullptr : &frames, workers, recordWalls);
         }
     }
-    if (!timing) verifyDirectSprites(frames);
-    if (frames.input.is_open()) {
-        if (frames.input.peek() != std::char_traits<char>::eof())
-            throw std::runtime_error("unexpected extra frame bytes");
-        std::cerr << "Verified " << frames.compared << " bytes\n";
+    if (!timing) {
+        verifyDirectSprites(frames);
+        frames.finish();
     }
     return 0;
 } catch (const std::exception& error) {

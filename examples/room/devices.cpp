@@ -6,7 +6,13 @@
 #include <vortex/audio/sdl_player.h>
 #include <vortex/platform/sdl_presentation.h>
 #include <SDL3/SDL.h>
+
+#include <array>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 
 namespace {
 using namespace vortex;

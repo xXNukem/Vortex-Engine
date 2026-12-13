@@ -1,9 +1,12 @@
+#include "test_check.h"
+
 #include "vortex/input/sdl_input.h"
 
 #include <SDL3/SDL.h>
+
+#include <exception>
 #include <iostream>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -12,10 +15,7 @@ using vortex::input::SDLInput;
 using CaptureStatus = SDLInput::CaptureStatus;
 using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
 
-void check(bool condition, const char* message)
-{
-    if (!condition) throw std::runtime_error(message);
-}
+using vortex_test::check;
 
 SDL_Event buttonEvent(SDL_EventType type, SDL_WindowID window, Uint8 button = SDL_BUTTON_LEFT)
 {
@@ -128,14 +128,17 @@ void testModal(SDL_WindowID id)
           "Window did not resume tracking");
 }
 
+void drainEvents()
+{
+    // Poll through SDL's end-of-batch sentinel before queuing the next sample.
+    SDL_Event pending{};
+    while (SDL_PollEvent(&pending)) {}
+}
+
 void testPlayback(SDL_WindowID id)
 {
     using namespace vortex::input;
-    auto clear=[] {
-        SDL_Event pending{};
-        while (SDL_PollEvent(&pending)) {}
-    };
-    clear();
+    drainEvents();
     SDL_Event loss{},gain{},close{};
     loss.type=SDL_EVENT_WINDOW_FOCUS_LOST;
     gain.type=SDL_EVENT_WINDOW_FOCUS_GAINED;
@@ -146,6 +149,10 @@ void testPlayback(SDL_WindowID id)
     const auto down=keyEvent(id,SDL_SCANCODE_E,true);
     const auto up=keyEvent(id,SDL_SCANCODE_E,false);
     std::string log;
+    const auto resetBatch = [&] {
+        drainEvents();
+        log.clear();
+    };
     auto focus=[&](bool active){log+=active?'g':'l';};
     auto listen=[&](const SDL_Event& e) {
         if (e.type==SDL_EVENT_WINDOW_FOCUS_LOST || e.type==SDL_EVENT_WINDOW_FOCUS_GAINED) log+='e';
@@ -167,8 +174,7 @@ void testPlayback(SDL_WindowID id)
     },focus);
     check(status==PumpStatus::ready && frames==2 && log=="lergekar","Focus/update/presentation order");
 
-    clear();
-    log.clear();
+    resetBatch();
     push(loss,4);
     sampled.advancePaused=true;
     sampled.drawLast=false;
@@ -180,8 +186,7 @@ void testPlayback(SDL_WindowID id)
     },render,focus);
     check(status==PumpStatus::ready && log=="lea","Paused update or unexpected last draw");
 
-    clear();
-    log.clear();
+    resetBatch();
     push(gain,5);
     unsigned attempts=0;
     status=clock.play({10000000},[&]{return ++attempts>2;},listen,[&](double dt) {
@@ -189,8 +194,7 @@ void testPlayback(SDL_WindowID id)
     },[&]{log+='r';return false;},focus);
     check(status==PumpStatus::failed && log=="getr","Fixed focus resume or present failure");
 
-    clear();
-    log.clear();
+    resetBatch();
     push(down,6);push(up,7);
     auto stop=[&](const SDL_Event& e) {
         if (e.type==SDL_EVENT_KEY_DOWN) {log+='k'; return false;}
@@ -199,15 +203,13 @@ void testPlayback(SDL_WindowID id)
     };
     status=clock.play({},never,stop,update,render,focus);
     check(status==PumpStatus::stopped && log=="k" && SDL_HasEvent(SDL_EVENT_KEY_UP),"Immediate stop");
-    clear();
-    log.clear();
+    resetBatch();
     sampled.drain=true;
     push(down,8);push(close,9);push(up,10);
     status=clock.play(sampled,never,stop,update,render,focus);
     check(status==PumpStatus::quit && log=="ku" && !SDL_HasEvent(SDL_EVENT_KEY_UP),"Drain or quit priority");
 
-    clear();
-    log.clear();
+    resetBatch();
     push(close,11);push(up,12);push(down,13);push(up,14);
     status=pollWindow(id,[&](const SDL_Event& event) {
         if (event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED) log+='q';
@@ -215,14 +217,12 @@ void testPlayback(SDL_WindowID id)
     },false,CloseDelivery::forward);
     check(status==PumpStatus::quit && log=="quk" && SDL_HasEvent(SDL_EVENT_KEY_UP),
           "Forward close through the next modal boundary");
-    clear();
-    log.clear();
+    resetBatch();
     push(down,15);push(close,16);
     status=pollWindow(id,stop,false,CloseDelivery::forward);
     check(status==PumpStatus::stopped && log=="k" && SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED),
           "Later close belongs to next poll");
-    clear();
-    log.clear();
+    resetBatch();
     push(down,17);push(close,18);
     close.window.windowID=id+1;
     push(close,19);
@@ -235,7 +235,7 @@ void testPlayback(SDL_WindowID id)
         return true;
     },update,render,focus);
     check(status==PumpStatus::quit && log=="o","Replacement inside a modal batch");
-    clear();
+    drainEvents();
 }
 
 void testTimed(SDL_Window* window)
@@ -291,9 +291,8 @@ void testTimed(SDL_Window* window)
     push(keyEvent(id,SDL_SCANCODE_ESCAPE,true),19);
     check(input.pumpTimed(controls)==PumpStatus::stopped && order=="akak","Stop or modal repeat order");
     check(input.pumpTimed(controls)==PumpStatus::quit && order=="akak","Queued interception advanced simulation");
-    // Drain SDL's per-poll sentinel before pushing a second batch.
+    drainEvents();
     SDL_Event event{};
-    while (SDL_PollEvent(&event)) {}
     event.type=SDL_EVENT_WINDOW_FOCUS_LOST;
     event.window.windowID=id;
     order.clear();
@@ -315,23 +314,23 @@ void testTimed(SDL_Window* window)
     check(sample.status==CaptureStatus::Ready && !input.keyDown(SDL_SCANCODE_S),"Sampled keyboard");
 }
 
-void testCapture(SDL_Window* window)
+void testFocus(SDL_WindowID id)
 {
-    vortex::input::WindowClock clock(SDL_GetWindowID(window),true,1);
+    vortex::input::WindowClock clock(id,true,1);
     std::vector<bool> changes;
     const auto notify=[&](bool focused){changes.push_back(focused);};
     SDL_Event event{};
     event.type=SDL_EVENT_WINDOW_FOCUS_LOST;
-    event.window.windowID=SDL_GetWindowID(window)+1;
+    event.window.windowID=id+1;
     clock.handle(event,3,notify);
     check(clock.sample(5)==4 && changes.empty(),"Unrelated window stopped the clock");
-    event.window.windowID=SDL_GetWindowID(window);
+    event.window.windowID=id;
     clock.handle(event,6,notify);
     check(clock.sample(80)==0,"Inactive clock advanced");
     event.type=SDL_EVENT_WINDOW_FOCUS_GAINED;
     clock.handle(event,100,notify);
     check(clock.sample(107)==7 && changes==std::vector<bool>{false,true},"Focus resume jumped");
-    clock.rebindWindow(SDL_GetWindowID(window)+1);
+    clock.rebindWindow(id+1);
     event.type=SDL_EVENT_WINDOW_FOCUS_LOST;
     clock.handleSampled(event);
     check(clock.sample(110)==3,"Old window changed session focus");
@@ -349,6 +348,10 @@ void testCapture(SDL_Window* window)
     check(!modal.update(SDL_SCANCODE_E,true,true) && modal[SDL_SCANCODE_E],"Modal repeat");
     modal.focus(false);
     check(!modal[SDL_SCANCODE_E],"Lost focus retained held key");
+}
+
+void testCapture(SDL_Window* window)
+{
     SDLInput input(window, {SDL_SCANCODE_W}, SDL_BUTTON_LEFT);
     check(input.updateCapture(false) == CaptureStatus::Waiting, "Inactive capture was ready");
     check(input.updateCapture(true) == CaptureStatus::Waiting, "Initial activation did not wait");
@@ -423,6 +426,7 @@ int main()
             return 77;
         }
         check(SDL_SetWindowRelativeMouseMode(window.get(), false), "Relative mode setup could not reset");
+        testFocus(SDL_GetWindowID(window.get()));
         testCapture(window.get());
         check(!SDL_GetWindowRelativeMouseMode(window.get()), "Input destruction did not release capture");
         testText(window.get());

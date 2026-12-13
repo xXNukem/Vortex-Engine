@@ -1,16 +1,23 @@
 #pragma once
+#include <vortex/core/math/constants.h>
 #include <vortex/core/math/random.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace vortex::decals::mask_detail {
-constexpr double pi = 3.14159265358979323846;
+using math::pi;
 constexpr int maskSize = 64;
 constexpr unsigned maskVariations = 24;
 constexpr unsigned maskShapes = 3;
+
+constexpr unsigned maskIndex(unsigned variation, unsigned shape) {
+    return (variation % maskVariations) * maskShapes + std::min(shape, maskShapes - 1);
+}
 
 struct Pixel { std::uint8_t coverage = 0, contrast = 0; };
 using Mask = std::array<Pixel, maskSize * maskSize>;
@@ -27,7 +34,7 @@ inline const std::vector<Mask>& masks()
         struct Satellite { double x=0,y=0,r=0,elongation=1; };
         for (unsigned variation=0;variation<maskVariations;++variation) {
             for (unsigned shape=0;shape<maskShapes;++shape) {
-                auto& mask=result[variation*maskShapes+shape];
+                auto& mask = result[maskIndex(variation, shape)];
                 const unsigned seed=variation*5003+shape*15427+19;
                 const double tilt=2*pi*unit(seed+11);
                 const double phase1=2*pi*unit(seed+23);

@@ -1,6 +1,9 @@
 #pragma once
 #include "vortex/effects/particle_visuals.h"
 
+#include <cstddef>
+#include <vector>
+
 namespace vortex::gpu {
 // Install the particle images in the host's immutable sprite bank before
 // Sprites::initialize. Append to the same ordered instance batch as objects
@@ -22,6 +25,6 @@ public:
     }
 private:
     effects::ParticleVisuals visuals_;
-    size_t firstImage_{};
+    std::size_t firstImage_{};
 };
 }

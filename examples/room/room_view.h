@@ -7,6 +7,13 @@
 #include <vortex/render/first_person/sprites/actor_poses.h>
 #include <vortex/render/first_person/walls/wall_catalog.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
 // Both backends receive the same camera, materials, world poses and HUD.
 class RoomView {
 public:

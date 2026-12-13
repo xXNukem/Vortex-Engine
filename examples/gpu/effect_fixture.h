@@ -1,7 +1,14 @@
 #pragma once
 #include "vortex/gpu/particle_sprites.h"
-#include "vortex/gpu/surface_effects.h"
+#include "vortex/render/first_person/decals/decal_material.h"
+
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 struct EffectFixture {
     using Decal=vortex::effects::Decal;
@@ -11,7 +18,7 @@ struct EffectFixture {
     vortex::gpu::ParticleSprites visuals;
     std::vector<vortex::decals::Material> palette{{{210,72,48},{45,20,91},193},{{20,195,140},{90,65,21},116}};
     std::vector<Decal> marks;
-    size_t baseCount{};
+    std::size_t baseCount{};
     int tick{};
     unsigned burstCount=16;
     double door{};
@@ -24,7 +31,8 @@ struct EffectFixture {
             Decal d;
             d.material=i%2;d.width=d.height=96;
             d.surface=i%2?Surface::Floor:Surface::Ceiling;
-            d.point={48.+96*(i/8),double(i%8-4)*96+48,d.surface==Surface::Floor?0.:76.};
+            const int column = i / 8;
+            d.point = {48. + 96 * column, double(i % 8 - 4) * 96 + 48, d.surface == Surface::Floor ? 0. : 76.};
             d.normal={0,0,d.surface==Surface::Floor?1.:-1.};
             if(sparse && i>7) d.point.x=-1000-i*96.;
             if(i<2) {
@@ -45,13 +53,24 @@ struct EffectFixture {
             layer.left=6;layer.top=5;layer.right=25;layer.bottom=27;
             for(int y=5;y<27;++y) for(int x=6;x<25;++x) {
                 int dx=x-15,dy=y-15;
-                if(dx*dx+dy*dy<98) layer.texels[y*32+x]={d.material,Uint8(15+(x*19+y*13)%239),Uint8((x+y)%8)};
+                if (dx * dx + dy * dy < 98) {
+                    const auto coverage = std::uint8_t(15 + (x * 19 + y * 13) % 239);
+                    layer.texels[y * 32 + x] = {d.material, coverage, std::uint8_t((x + y) % 8)};
+                }
             }
             ++layer.revision;marks.push_back(std::move(d));
         }
-        if(individual && count) {
-            Decal mark=marks[2];mark.stain.reset();mark.width=31;mark.height=17;
-            mark.rotation=.37;mark.point.x+=3;mark.variation=17;marks.push_back(mark);
+        // The extra rotated mark starts from the first floor sample.
+        constexpr std::size_t floorSample = 2;
+        if (individual && marks.size() > floorSample) {
+            Decal mark = marks[floorSample];
+            mark.stain.reset();
+            mark.width = 31;
+            mark.height = 17;
+            mark.rotation = .37;
+            mark.point.x += 3;
+            mark.variation = 17;
+            marks.push_back(std::move(mark));
         }
         baseCount=marks.size();
     }

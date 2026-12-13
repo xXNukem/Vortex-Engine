@@ -1,21 +1,30 @@
-#include "vortex/core/rational_time.h"
-#include "vortex/core/graphics/indexed_blit.h"
-#include "vortex/core/graphics/frame_operations.h"
-#include "vortex/core/graphics/indexed_material.h"
-#include "vortex/core/geometry/polygon.h"
-#include "vortex/effects/surface_query.h"
-#include "vortex/render/first_person/scene_renderer.h"
-#include "vortex/render/first_person/sprites/billboard_query.h"
-#include "vortex/render/first_person/walls/vertical_spans.h"
-#include "vortex/world/navigation.h"
-#include "vortex/core/math/tabulated_angle.h"
 #include "vortex/core/geometry/box_contact.h"
+#include "vortex/core/geometry/polygon.h"
+#include "vortex/core/graphics/frame_operations.h"
+#include "vortex/core/graphics/indexed_blit.h"
+#include "vortex/core/graphics/indexed_material.h"
+#include "vortex/core/math/tabulated_angle.h"
+#include "vortex/core/rational_time.h"
+#include "vortex/effects/surface_query.h"
+#include "vortex/render/first_person/sprites/billboard_query.h"
+#include "vortex/render/first_person/vertical_spans.h"
+#include "vortex/world/navigation.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
+#include <stdexcept>
+#include <vector>
 
-#define CHECK(expr) do { if(!(expr)) { std::cerr << __LINE__ << ": " #expr << '\n'; return 1; } } while(false)
+namespace {
+using namespace vortex;
 
-int main() {
-    using namespace vortex;
+#define CHECK(expr) do { if (!(expr)) { std::cerr << __LINE__ << ": " #expr << '\n'; return false; } } while (false)
+
+bool fixedGeometry() {
     static_assert(math::fixedFloor<65536>(-65537)==-2 && math::fixedFloor<65536>(-65536)==-1);
     static_assert(math::fixedFloor<65536>(INT64_MIN)==-140737488355328LL);
     Point corner{0,0};
@@ -32,6 +41,10 @@ int main() {
     CHECK(rotated[0]==-2 && rotated[1]==0);
     const auto reflected=math::rotateFixed<4>(2,-3,2,1);
     CHECK(reflected[0]==1 && reflected[1]==-1);
+    return true;
+}
+
+bool rotateLines() {
     std::array<unsigned char,7> indexLine{1,9,2,9,3,9,4};
     std::array<unsigned,7> colorLine{10,7,20,7,30,7,40};
     const auto originalIndices=indexLine;
@@ -43,6 +56,10 @@ int main() {
     rotateTexelLine(1,1,indexLine.data());
     rotateTexelLine(0,1,static_cast<unsigned*>(nullptr));
     CHECK(indexLine==originalIndices && colorLine==originalColors);
+    return true;
+}
+
+bool sampleIntervals() {
     std::uint8_t samples=29;
     CHECK(!consumeSampleInterval(samples,30) && samples==29);
     samples+=2;
@@ -50,17 +67,20 @@ int main() {
     SampleInterval interval;
     CHECK(!interval.advance(24,25) && interval.advance(1,25));
     CHECK(interval.advance(UINT64_MAX,25) && !interval.advance(0,25));
-    std::uint64_t phase=0, partition=0;
     for(auto divisor:{1u,7457u,4294967295u}) {
-        phase=partition=0;
+        std::uint64_t phase = 0, partition = 0;
         const auto whole=elapsedTicks(9999999999999,1193182,divisor,phase);
         auto ticks=elapsedTicks(3456789012,1193182,divisor,partition);
         ticks+=elapsedTicks(9999999999999-3456789012,1193182,divisor,partition);
         CHECK(whole==ticks && phase==partition);
     }
-    phase=42;
-    try { elapsedTicks(UINT64_MAX,UINT32_MAX,1,phase); return 1; }
+    std::uint64_t phase = 42;
+    try { elapsedTicks(UINT64_MAX,UINT32_MAX,1,phase); return false; }
     catch(const std::overflow_error&) { CHECK(phase==42); }
+    return true;
+}
+
+bool indexedBlits() {
     sprites::Bank bank,copy=bank;
     CHECK(bank.version.value!=copy.version.value);
     const auto old=bank.version.value;
@@ -98,19 +118,31 @@ int main() {
     CHECK(composeIndexed(forward,7,{0,0,6,1},rgba,3,1,4,{-1,0,6,1},
                          IndexedSampling::Ratio,true,false,.6f));
     CHECK(rgba[0]==12 && rgba[1]==8 && rgba[2]==11 && rgba[3]==8);
-    // Independent row-major oracle, including overlapping subviews and padding.
-    for(int sourceOffset:{0,1,7}) for(int targetOffset:{0,1,7}) {
-        for(int left:{-2,0,2,7}) for(int right:{-1,2,5,8}) {
-            for(int top:{-1,1,4}) for(int bottom:{0,2,6}) {
-                std::array<std::uint32_t,64> actual{},expected{};
-                for(unsigned i=0;i<actual.size();++i) actual[i]=0x12340000u+i*257;
-                expected=actual;
-                for(int y=0;y<4;++y) for(int x=0;x<5;++x)
-                    if(x<left || x>=right || y<top || y>=bottom)
-                        expected[targetOffset+y*8+x]=expected[sourceOffset+y*7+x];
-                restoreOutsideRect(actual.data()+sourceOffset,7,actual.data()+targetOffset,8,
-                                   5,4,left,top,right,bottom);
-                CHECK(actual==expected);
+    return true;
+}
+
+// Walk in row-major order so a later pixel can observe an earlier write
+// when the source and destination subviews alias each other.
+bool restoreCase(int sourceOffset, int targetOffset, int left, int top, int right, int bottom) {
+    std::array<std::uint32_t, 64> actual{};
+    for (unsigned i = 0; i < actual.size(); ++i) actual[i] = 0x12340000u + i * 257;
+    auto expected = actual;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            if (x < left || x >= right || y < top || y >= bottom)
+                expected[targetOffset + y * 8 + x] = expected[sourceOffset + y * 7 + x];
+        }
+    }
+    restoreOutsideRect(actual.data() + sourceOffset, 7, actual.data() + targetOffset, 8,
+                       5, 4, left, top, right, bottom);
+    return actual == expected;
+}
+
+bool overlappingCopies() {
+    for (int sourceOffset : {0, 1, 7}) for (int targetOffset : {0, 1, 7}) {
+        for (int left : {-2, 0, 2, 7}) for (int right : {-1, 2, 5, 8}) {
+            for (int top : {-1, 1, 4}) for (int bottom : {0, 2, 6}) {
+                CHECK(restoreCase(sourceOffset, targetOffset, left, top, right, bottom));
             }
         }
         std::array<std::uint32_t,48> actual{},expected{};
@@ -121,6 +153,10 @@ int main() {
         blitNearest(actual.data()+sourceOffset,5,4,7,actual.data()+targetOffset,7,5,4,0,0,1,1);
         CHECK(actual==expected);
     }
+    return true;
+}
+
+bool pixelSampling() {
     std::uint32_t padded[24];
     for(unsigned i=0;i<24;++i) padded[i]=0x12340000+i;
     for(int crop=-1;crop<5;++crop) {
@@ -132,7 +168,8 @@ int main() {
     }
     for(double scale:{1.,1.5,3.,4.25}) {
         const PixelAxis axis{scale,17};
-        for(double x=-1.25;x<18;x+=.5) {
+        for (int quarters = -5; quarters < 18 * 4; quarters += 2) {
+            const double x = quarters * 0.25;
             CHECK(axis.edge(x)==std::clamp(int(std::lround(x*scale)),0,17));
             CHECK(axis.sample(x)==std::clamp(int((x+.5)*scale),0,16));
         }
@@ -155,12 +192,20 @@ int main() {
     CHECK(blitIndexed(indices,2,1,2,{0,0,2,1},flipped,2,1,2,{0,0,2,1},0,{true,true,translation}));
     CHECK(flipped[0]==0 && flipped[1]==8);
     applyChannelTables(&color,&color,1,lut,true); CHECK((color&255)==255);
+    return true;
+}
+
+bool verticalSpans() {
     std::vector<first_person::SampleRun> runs;
     first_person::sampleRuns(runs,1,{2,2,2,3},[](int row){return row==3;});
     CHECK(runs.size()==3 && runs[0].end==3 && runs[2].source==3);
     std::vector<first_person::VerticalSpan> spans;
-    first_person::appendMaskedSpan(spans,{0,8,0,1,1,2,0},1,7,[](int n){return n!=2;});
+    first_person::appendMaskedSpan(spans,{0,8,0,1,1,2,0},1,7,[](std::int64_t n){return n!=2;});
     CHECK(spans.size()==2 && spans[0].end==3 && spans[1].begin==5 && spans[1].origin==0);
+    return true;
+}
+
+bool surfaceContacts() {
     Point vertices[]={{0,0},{4,0},{4,4},{2,2},{0,4}};
     auto vertex=[&](std::size_t i){return vertices[i];};
     CHECK(polygonContains({2,2},5,vertex,1e-8) && !polygonContains({2,3},5,vertex,1e-8));
@@ -174,15 +219,29 @@ int main() {
     CHECK(!sprites::intersectBillboard(obj,image,{0,0},{1,0},{1,0},0,2));
     auto scaledHit=sprites::intersectBillboard(obj,image,{0,0},{2,0},{1,0},0,1.5);
     CHECK(scaledHit && scaledHit->distance==1 && scaledHit->u==3);
+    return true;
+}
+
+bool routePriority() {
     std::vector<bool> visited(3);
     auto links=[](std::size_t node,auto visit) {
         if(node==0) {visit(0,1,0,20);visit(1,1,1,4);visit(2,1,1,4);}
         if(node==1) {visit(0,0,0,0);visit(1,2,4,4);}
     };
-    auto choice=navigation::firstLink(0,2,0,visited,links,[](int a,int b){return std::abs(a-b);});
+    const auto choice = navigation::firstLink(0, 2, 0, visited, links,
+                                             [](int a, int b) { return std::abs(a - b); });
+    CHECK(choice.link == 1 && choice.cost == 1 && !visited[0] && !visited[1]);
     try {
         navigation::firstLink(0,2,0,visited,links,[](int,int)->double { throw 7; });
-        return 1;
+        return false;
     } catch(int value) { CHECK(value==7 && !visited[0] && !visited[1]); }
-    CHECK(choice.link==1 && choice.cost==1 && !visited[0] && !visited[1]);
+    return true;
+}
+}
+
+int main() {
+    const bool ok = fixedGeometry() && rotateLines() && sampleIntervals() && indexedBlits() &&
+                    overlappingCopies() && pixelSampling() && verticalSpans() &&
+                    surfaceContacts() && routePriority();
+    return ok ? 0 : 1;
 }

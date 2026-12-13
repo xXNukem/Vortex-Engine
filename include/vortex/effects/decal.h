@@ -17,7 +17,7 @@ struct StainLayer {
     // Legacy public storage retained for source compatibility. Rendering now
     // keeps all derived colors and row extents in its own RenderBuffers.
     std::array<std::uint32_t, resolution * resolution> packed{};
-    // Row-wise nonzero baked alpha bounds; rebuilt on revision/palette changes.
+    // The renderer updates the bounds in PreparedStain. These fields are retained for existing clients.
     std::array<std::uint8_t, resolution> inkFirst{}, inkLast{};
     bool inkBoundsReady = false;
     std::uint64_t revision = 0, preparedRevision = ~std::uint64_t(0), paletteSignature = 0;

@@ -5,8 +5,14 @@
 #include <vortex/world/opening_passages.h>
 #include <vortex/world/player_motion.h>
 #include <vortex/world/region_actor.h>
+
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace room_test {
 // Second spatial convention. A single packed word governs a portal between

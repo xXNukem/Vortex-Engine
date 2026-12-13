@@ -1,16 +1,22 @@
-#include "vortex/render/first_person/render_workers.h"
+#include "vortex/render/first_person/scene_renderer.h"
 
 #include "../worker_pool.h"
-#include "planes/plane_pass.h"
 #include "decals/decal_pass.h"
+#include "planes/plane_pass.h"
 #include "postprocess/fisheye_pass.h"
 #include "raycast/grid_query.h"
 #include "sprites/sprite_pass.h"
+#include "vortex/render/first_person/render_workers.h"
 
 #include <algorithm>
-#include <stdexcept>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <stdexcept>
+#include <thread>
+#include <vector>
 
 #ifdef VORTEX_RENDER_PROFILE
 #include "render_profile.h"
@@ -81,12 +87,11 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     const auto& p = view.projection;
     if (p.width <= 0 || p.height <= 0) return false;
 
-    if (style.decals && !style.decals->empty() && style.decalMaterialCount && !style.decalMaterials)
-        return false;
-    if (style.layerCount && !style.layers) return false;
     const bool requiresDepth = style.layerCount != 0;
-    const bool requiresDecals = style.decals && !style.decals->empty() &&
-        style.decalMaterials && style.decalMaterialCount;
+    const bool requiresDecals = style.decals && !style.decals->empty() && style.decalMaterialCount;
+    if (requiresDecals && !style.decalMaterials) return false;
+    if (requiresDepth && !style.layers) return false;
+    const bool requiresCoverage = style.planes || requiresDecals;
     auto& depth = buffers.depth;
     {
         VORTEX_MEASURE(Setup);
@@ -101,7 +106,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         std::fill_n(depth.begin(), p.width, std::numeric_limits<double>::infinity());
     }
 
-    if (style.planes || requiresDecals) {
+    if (requiresCoverage) {
         VORTEX_MEASURE(Setup);
         buffers.wallCoverage.assign(std::size_t(p.width), {p.height, 0});
     }
@@ -126,7 +131,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
             VORTEX_MEASURE(Depth);
             depth[column] = hit.distance;
         }
-        if (style.planes || requiresDecals) buffers.wallCoverage[column] = rows;
+        if (requiresCoverage) buffers.wallCoverage[column] = rows;
         if (requiresDecals) buffers.wallDepthColumns[column] = hit.distance;
         return true;
     };
@@ -164,14 +169,16 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
                            buffers.wallDepthColumns, buffers.wallCoverage, pool, &buffers.stains);
     }
     if (requiresDepth) {
-        {
+        // Decals already consumed these immutable wall depths.
+        if (!requiresDecals) {
             VORTEX_MEASURE(Depth);
             VORTEX_MEASURE(DepthColumns);
             buffers.wallDepthColumns.assign(depth.data(), depth.data() + p.width);
         }
         VORTEX_MEASURE(Sprites);
-        const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal,
-                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight,view.light,view.lightField};
+        const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
+                                             buffers.wallDepthColumns.data(), view.spriteReferenceHeight,
+                                             view.light, view.lightField};
         for (std::size_t i = 0; i < style.layerCount; ++i) {
             const auto& layer = style.layers[i];
             if (!layer.bank || !layer.objects) continue;

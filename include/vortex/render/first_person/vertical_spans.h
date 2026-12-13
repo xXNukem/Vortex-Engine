@@ -1,8 +1,9 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
-#include <algorithm>
 
 namespace vortex::first_person {
 // Packed RGBA samples from atlas[offset + (phase + (y-origin)*step)/divisor].
@@ -20,6 +21,25 @@ struct ColumnSpans {
 inline std::int64_t spanNumerator(const VerticalSpan& s,int row) {
     return s.phase+(std::int64_t(row)-s.origin)*s.step;
 }
+
+namespace span_detail {
+// The caller has clipped a nonempty interval and checked the divisor.
+// The two endpoints bound every sample, including for a negative step.
+inline bool samplesFit(const VerticalSpan& span, int begin, int end, std::uint64_t count) {
+    if (span.offset >= count) return false;
+    const auto first = spanNumerator(span, begin);
+    const auto last = spanNumerator(span, end - 1);
+    if (std::min(first, last) < 0) return false;
+    const auto maximum = std::uint64_t(std::max(first, last));
+    const auto available = count - span.offset;
+    const auto divisor = std::uint64_t(span.divisor);
+    // Keep the division out of indexed column preparation. Only a wide
+    // CPU atlas can exceed the range of this product.
+    if (available <= UINT32_MAX) return maximum < available * divisor;
+    return maximum / divisor < available;
+}
+}
+
 // Append opaque subintervals of a valid prepared span. Predicate receives
 // the relative source index. Clipping never changes the sampling origin.
 template<class Opaque>

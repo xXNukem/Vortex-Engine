@@ -1,16 +1,27 @@
+#include "test_check.h"
+
 #include <vortex/core/graphics/texture_animation.h>
 #include <vortex/render/first_person/sprites/image_animation.h>
 #include <vortex/render/first_person/walls/wall_catalog.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace vortex;
 using namespace vortex::first_person;
 using namespace vortex::sprites;
 
-void check(bool value,const char* message) {
-    if (!value) throw std::runtime_error(message);
-}
+using vortex_test::check;
+using vortex_test::reject;
+
 
 void slots() {
     using Id=std::optional<int>;
@@ -33,10 +44,9 @@ void slots() {
     old.clear();
     prior=next;
     next[4]=-1;
-    try {
+    reject([&] {
         prepareTextureSlots<int>(next.size(),key,load,&current);
-        throw std::runtime_error("resource error lost");
-    } catch (const std::invalid_argument&) {}
+    }, "resource error lost");
     check(current==std::vector<Id>{40,{},70,{},50},"failed transition damaged live slots");
 }
 
@@ -44,10 +54,15 @@ Texture strip(int width,std::uint8_t red) {
     return {width,1,std::vector<Rgb>(width,Rgb{red,3,7})};
 }
 
+constexpr std::array<Rgb, 256> indexInRed() {
+    std::array<Rgb, 256> palette{};
+    for (std::size_t i = 0; i < palette.size(); ++i) palette[i] = {std::uint8_t(i), 12, 33};
+    return palette;
+}
+
 void indexedCatalog() {
     check(!validTexture({65536,65536,{}}),"wrapped texture size accepted");
-    std::array<Rgb,256> palette{};
-    for (unsigned i=0;i<256;++i) palette[i]={std::uint8_t(i),12,33};
+    constexpr auto palette = indexInRed();
     std::array<std::uint8_t,8> native{10,20,30,40,50,60,70,80};
     TextureBank bank;
     const auto generation=bank.generation.value();
@@ -65,12 +80,11 @@ void indexedCatalog() {
     check(checkSlots(),"strided slots or borrowed storage");
     const auto live=bank.stamp(0);
     for (auto stride:{std::size_t(7),std::size_t(SIZE_MAX)}) {
-        try {
+        reject([&] {
             bank.replaceIndexed(2,palette,[&](auto i) {
                 return IndexedTextureSource{native.data(),native.size(),2,2,1,i?stride:2};
             });
-            throw std::runtime_error("invalid source stride");
-        } catch (const std::invalid_argument&) {}
+        }, "invalid source stride");
         check(checkSlots() && live==bank.stamp(0),"failed replacement invalidated resident data");
     }
 }
@@ -133,8 +147,7 @@ void wallResources() {
 }
 
 void spritesAndPlayback() {
-    std::array<Rgb,256> palette{};
-    for (unsigned i=0;i<256;++i) palette[i]={std::uint8_t(i),12,33};
+    constexpr auto palette = indexInRed();
     const std::vector<std::vector<std::uint8_t>> planes{{1,2,3,4},{0,7},{9,0}};
     const auto decode=[](const auto& data,auto id) {
         return IndexedImageSource{{data.data(),data.size(),2,id?1:2},6,9};
@@ -144,12 +157,11 @@ void spritesAndPlayback() {
     check(bank.appendIndexed(planes,decode,&palette)==0 && bank.version.value!=original &&
           bank.images.front().anchorY==9 && validMaskedImage(bank.images.front()),"indexed loading");
     const auto revision=bank.version.value;
-    try {
+    reject([&] {
         auto broken=planes;
         broken[2].clear();
         bank.appendIndexed(broken,decode,&palette);
-        throw std::runtime_error("bad record accepted");
-    } catch (const std::invalid_argument&) {}
+    }, "bad record accepted");
     check(bank.images.size()==3 && bank.version.value==revision,"partial append on failure");
     Bank indexed;
     indexed.appendIndexed(planes,decode);

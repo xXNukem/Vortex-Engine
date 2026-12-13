@@ -1,39 +1,101 @@
-#include <vortex/gpu/overlay_pass.h>
 #ifdef VORTEX_TEST_OVERLAY_FAULTS
 #include "overlay_faults.h"
 #endif
+
+#include <vortex/core/graphics/texture_animation.h>
 #include <vortex/effects/particle_visuals.h>
+#include <vortex/gpu/copy_pass.h>
+#include <vortex/gpu/overlay_pass.h>
+#include <vortex/gpu/postprocess.h>
+#include <vortex/gpu/prepared_span_scene.h>
+#include <vortex/gpu/presenter.h>
+#include <vortex/gpu/scene_materials.h>
+#include <vortex/gpu/scene_renderer.h>
 #include <vortex/render/first_person/planes/grid_planes.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
-#include <vortex/gpu/prepared_span_scene.h>
-#include <vortex/gpu/copy_pass.h>
-#include "vortex/gpu/scene_renderer.h"
-#include <vortex/gpu/scene_materials.h>
-#include <vortex/core/graphics/texture_animation.h>
+
 #include <SDL3/SDL.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <memory>
 #include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace {
-bool centre(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBuffer* transfer,
-            Uint8 red,Uint8 green,int x=16,int y=16) {
-    auto* cmd=SDL_AcquireGPUCommandBuffer(device);
-    if(!cmd) return false;
-    SDL_GPUTextureRegion src{};
-    src.texture=target;src.x=x;src.y=y;src.w=src.h=src.d=1;
-    SDL_GPUTextureTransferInfo dst{};
-    dst.transfer_buffer=transfer;
-    if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* copy) {
-        SDL_DownloadFromGPUTexture(copy,&src,&dst);
-    })) {
-        SDL_CancelGPUCommandBuffer(cmd);
+constexpr Uint32 downloadPixels = 32 * 32;
+
+bool softwareWindow() {
+    auto* original = SDL_CreateWindow("Software fallback", 80, 60, 0);
+    if (!original) return false;
+    const auto id = SDL_GetWindowID(original);
+    SDL_Renderer* renderer = nullptr;
+    bool ok = true;
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+    // Fail after renderer creation. The renderer must be retired before
+    // destroying its window. Preserve the error and allow another attempt.
+    overlay_faults::arm(overlay_faults::Boundary::showWindow);
+    auto* rejected = vortex::gpu::createSoftwarePresentationWindow(original, &renderer);
+    ok = !rejected && !renderer && overlay_faults::consumed() &&
+         std::string_view(SDL_GetError()) == "controlled overlay failure";
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (rejected) SDL_DestroyWindow(rejected);
+#endif
+    auto* next = vortex::gpu::createSoftwarePresentationWindow(original, &renderer);
+    ok = ok && next && next != original && renderer && SDL_GetRenderer(next) == renderer &&
+         SDL_GetWindowFromID(id) == original && SDL_RenderClear(renderer);
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (next) SDL_DestroyWindow(next);
+    SDL_DestroyWindow(original);
+    return ok;
+}
+
+// Rejection and identity bypass must complete before any device access.
+bool postprocessInputs() {
+    vortex::gpu::Postprocess post(nullptr);
+    constexpr auto format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    for (int invalid : {std::numeric_limits<int>::min(), -1, 0, 1}) {
+        if (post.prepare(format, invalid, 2, {1, 0}) || post.prepare(format, 2, invalid, {1, 0}))
+            return false;
+    }
+    return !post.prepare(format, 65536, 65536, {1, 0.5}) &&
+           post.prepare(format, 2, 2, {1, 0}) && post.tryComposite(nullptr, nullptr);
+}
+
+bool downloadRegion(SDL_GPUDevice* device, SDL_GPUTexture* target, SDL_GPUTransferBuffer* transfer,
+                    Uint32 x, Uint32 y, Uint32 width, Uint32 height) {
+    auto* commands = SDL_AcquireGPUCommandBuffer(device);
+    if (!commands) return false;
+    SDL_GPUTextureRegion source{};
+    source.texture = target;
+    source.x = x;
+    source.y = y;
+    source.w = width;
+    source.h = height;
+    source.d = 1;
+    SDL_GPUTextureTransferInfo destination{};
+    destination.transfer_buffer = transfer;
+    if (!vortex::gpu::recordCopyPass(commands, [&](SDL_GPUCopyPass* copy) {
+            SDL_DownloadFromGPUTexture(copy, &source, &destination);
+        })) {
+        SDL_CancelGPUCommandBuffer(commands);
         return false;
     }
-    auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-    if(!fence) return false;
-    const bool ready=SDL_WaitForGPUFences(device,true,&fence,1);
-    SDL_ReleaseGPUFence(device,fence);
-    if(!ready) return false;
+    auto* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+    if (!fence) return false;
+    const bool ready = SDL_WaitForGPUFences(device, true, &fence, 1);
+    SDL_ReleaseGPUFence(device, fence);
+    return ready;
+}
+
+bool centre(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBuffer* transfer,
+            Uint8 red, Uint8 green, Uint32 x = 16, Uint32 y = 16) {
+    if (!downloadRegion(device, target, transfer, x, y, 1, 1)) return false;
     auto* p=static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device,transfer,false));
     if(!p) return false;
     const bool match=p[0]==red && p[1]==green;
@@ -44,24 +106,11 @@ bool centre(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBuffer* 
 
 bool compareFrame(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBuffer* transfer,
                   int width,int height,const std::vector<std::uint32_t>& reference) {
-    auto* cmd=SDL_AcquireGPUCommandBuffer(device);
-    if(!cmd) return false;
-    SDL_GPUTextureRegion src{};
-    src.texture=target; src.w=width; src.h=height; src.d=1;
-    SDL_GPUTextureTransferInfo dst{};
-    dst.transfer_buffer=transfer;
-    if (!vortex::gpu::recordCopyPass(cmd, [&](SDL_GPUCopyPass* pass) {
-        SDL_DownloadFromGPUTexture(pass,&src,&dst);
-    })) {
-        SDL_CancelGPUCommandBuffer(cmd);
-        return false;
-    }
-    auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-    if(!fence) return false;
-    const bool ready=SDL_WaitForGPUFences(device,true,&fence,1);
-    SDL_ReleaseGPUFence(device,fence);
-    if(!ready) return false;
-    auto* data=static_cast<Uint8*>(SDL_MapGPUTransferBuffer(device,transfer,false));
+    if (width <= 0 || height <= 0 || std::uint64_t(width) * std::uint64_t(height) != reference.size() ||
+        reference.size() > downloadPixels)
+        return SDL_SetError("Invalid reference or scene download dimensions");
+    if (!downloadRegion(device, target, transfer, 0, 0, Uint32(width), Uint32(height))) return false;
+    const auto* data=static_cast<const Uint8*>(SDL_MapGPUTransferBuffer(device,transfer,false));
     if(!data) return false;
     bool ok=true;
     for(std::size_t i=0;i<reference.size() && ok;++i)
@@ -212,7 +261,9 @@ bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     }
     layers.channels=&invertRed;
 #endif
-    if (!frame(inverted) || !frame(inverted)) return false;
+    // A second frame must reuse the uploaded lookup table.
+    for (int repeat = 0; repeat < 2; ++repeat)
+        if (!frame(inverted)) return false;
     layers.channels=nullptr;
     if (!frame(expected)) return false;
 
@@ -491,7 +542,7 @@ bool catalogPlayback(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     return flat(0x2a2b2cff);
 }
 
-bool exercise(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+bool sceneUpdates(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     gpu::Materials materials(device);
@@ -516,24 +567,29 @@ bool exercise(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     first_person::SceneStyle style;
     style.ceilingColor=0x12345678;style.floorColor=0xabcdef98;
     style.planeRepeat=1;
-    for(int h:{31,32}) for(int mask=0;mask<4;++mask) {
-        PlaneBank bank{};
+    const auto comparePlanes = [&](int height, int mask) {
+        auto planeStyle = style;
+        auto planeView = view;
+        PlaneBank planes{};
         Texture black{1,1,{{0,0,0}}};
-        if(mask&1) bank.floor=black;
-        if(mask&2) bank.ceiling=black;
-        style.planes=mask ? &bank : nullptr;
-        view.projection.height=h;
-        view.projection.eyeHeight=1;
+        if(mask&1) planes.floor=black;
+        if(mask&2) planes.ceiling=black;
+        planeStyle.planes=mask ? &planes : nullptr;
+        planeView.projection.height = height;
+        planeView.projection.eyeHeight = 1;
         first_person::RenderBuffers buffers;
         std::vector<std::uint32_t> reference;
-        if(!first_person::render(view,style,reference,buffers) ||
-           !renderer.render(view,style,materials,[](const void*,const RayHit&){return gpu::WallTexels{};},
+        if(!first_person::render(planeView,planeStyle,reference,buffers) ||
+           !renderer.render(planeView,planeStyle,materials,[](const void*,const RayHit&){return gpu::WallTexels{};},
                             nullptr,mask&1 ? materials.tile(0) : gpu::PlaneTile{},
                             mask&2 ? materials.tile(0) : gpu::PlaneTile{},{1,0})) return false;
-        if(!compareFrame(device,renderer.colorTarget(),transfer,32,h,reference)) return false;
+        return compareFrame(device, renderer.colorTarget(), transfer, 32, height, reference);
+    };
+    for (int height : {31, 32}) {
+        for (int mask = 0; mask < 4; ++mask) {
+            if (!comparePlanes(height, mask)) return false;
+        }
     }
-    style.planes=nullptr;
-    view.projection.eyeHeight=0;
     style.layers=layers;style.layerCount=2;
     scene.walls.push_back(prepareRaySurface({8,-3},{8,3},{0,0},0,6));
     first_person::RenderBuffers buffers;
@@ -569,7 +625,9 @@ bool exercise(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     if(!frame(255,0)) return false;
     objects[0].image=0;
     bank=other;
-    if(!frame(255,0) || !frame(255,0)) return false;
+    // Check both the replacement and the first frame with the resident atlas.
+    for (int repeat = 0; repeat < 2; ++repeat)
+        if (!frame(255, 0)) return false;
     other.images[0].texture.pixels.assign(4,{0,255,0});
     other.version.invalidate();
     auto overlay=objects;
@@ -585,17 +643,25 @@ bool exercise(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
 }
 }
 int main(int argc,char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--software-window") {
+        if (!SDL_Init(SDL_INIT_VIDEO)) return 77;
+        const bool ok = softwareWindow();
+        SDL_Quit();
+        return ok ? 0 : 1;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--postprocess-inputs")
+        return postprocessInputs() ? 0 : 1;
     const bool overlayOnly=argc==2 && std::string_view(argv[1])=="--overlay";
     if (argc>1 && !overlayOnly) return 1;
     if(!SDL_Init(SDL_INIT_VIDEO)) return 77;
     auto* device=SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL|SDL_GPU_SHADERFORMAT_SPIRV|SDL_GPU_SHADERFORMAT_DXIL,false,nullptr);
     if(!device) { SDL_Quit(); return 77; }
-    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,32*32*4,0};
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, downloadPixels * 4, 0};
     auto* transfer=SDL_CreateGPUTransferBuffer(device,&info);
     const bool ok=transfer && indexedResolution(device,transfer) && overlayComposition(device,transfer) &&
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
          gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) && materialPatches(device,transfer) &&
-         catalogPlayback(device,transfer) && wallBoundary(device,transfer) && exercise(device,transfer)));
+         catalogPlayback(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

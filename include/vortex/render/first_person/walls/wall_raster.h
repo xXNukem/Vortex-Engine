@@ -2,8 +2,11 @@
 
 #include "vortex/core/graphics/texture.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace vortex {
 struct ProjectedColumn {
@@ -14,6 +17,14 @@ struct ProjectedColumn {
 
 ProjectedColumn projectWall(int height, double focal, double eyeHeight,
                             double wallHeight, double distance);
+
+namespace wall_detail {
+// Clip before shifting to pixel centres. Preserve the rounded double for
+// both GPU passes and narrow only when the caller selects its storage.
+inline double coverageEdge(double y, int height) {
+    return std::ceil(std::clamp(y, 0.0, double(height)) - 0.5);
+}
+}
 
 // Ambient fraction [0,1] and positive distance at half nonambient intensity.
 struct WallAttenuation {

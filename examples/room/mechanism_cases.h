@@ -1,21 +1,30 @@
 #pragma once
-#include <vortex/effects/particle_visuals.h>
-#include <vortex/effects/directed_projectiles.h>
-#include <vortex/effects/sprite_burst.h>
-#include <vortex/core/graphics/texture_animation.h>
-#include <vortex/core/graphics/indexed_text.h>
+
+#include <vortex/core/geometry/neighborhood.h>
 #include <vortex/core/graphics/indexed_overlay.h>
+#include <vortex/core/graphics/indexed_text.h>
+#include <vortex/core/graphics/texture_animation.h>
 #include <vortex/core/math/fixed_point.h>
 #include <vortex/core/math/random.h>
 #include <vortex/core/timeline.h>
+#include <vortex/effects/directed_projectiles.h>
 #include <vortex/effects/indexed_starfield.h>
+#include <vortex/effects/particle_visuals.h>
+#include <vortex/effects/sprite_burst.h>
 #include <vortex/effects/surface_query.h>
-#include <vortex/core/geometry/neighborhood.h>
 #include <vortex/render/first_person/sprites/image_animation.h>
-#include <vortex/world/region_actor.h>
 #include <vortex/render/first_person/sprites/indexed_actors.h>
+#include <vortex/world/region_actor.h>
+
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace room_test {
 inline void check(bool result,const char* message) {
@@ -38,7 +47,7 @@ inline void neighborhoods() {
     vortex::anyNeighbor(5,3,std::numeric_limits<int>::max(),1,1,true,[&](int,int){++visits;return false;});
     check(visits==0,"disjoint neighborhood");
 }
-inline void timing() {
+inline void stageTiming() {
     enum class Part { reveal,read,confirm,done };
     using Gate=vortex::StageGate;
     vortex::Countdown gate(3,vortex::Expiry::belowZero);
@@ -65,6 +74,9 @@ inline void timing() {
               "scripted confirmation and timeout");
         title.restart();
     }
+}
+
+inline void frameTiming() {
     using Event=vortex::FrameAction;
     for (auto origin:{vortex::IntervalOrigin::publication,vortex::IntervalOrigin::selection}) {
         vortex::PulsedFrames<unsigned> shot;
@@ -90,6 +102,9 @@ inline void timing() {
     std::array<std::uint32_t,4> page{};
     vortex::IndexedMaterial{strip,2,2,ink.data()}.writeScrolled(page.data(),2,1);
     check(page==std::array<std::uint32_t,4>{ink[1],ink[0],ink[0],ink[1]},"scroll and publish");
+}
+
+inline void presentationTiming() {
     vortex::ActiveClock reset(true,1000);
     check(reset.ready(1000,10) && !reset.ready(1,10) && !reset.ready(10,10) &&
           reset.ready(11,10) && !reset.ready(11,10),"backwards presentation clock");
@@ -115,7 +130,10 @@ inline void timing() {
             [&](double delta){intervals.push_back(delta);},[&]{++events;});
     };
     run(.5);run(4);
-    check(intervals==std::vector<double>{.5,.25,1.} && events==2 && !phase,"stop on update boundary");
+    check(intervals==std::vector<double>{.5,.25,1.} && events==2 && phase == 0,"stop on update boundary");
+}
+
+inline void synchronizedAnimation() {
     vortex::sprites::Bank bank{{{{2,2,{{1,0,0},{2,0,0},{3,0,0},{4,0,0}}},0,0,{1,2,3,4}}}};
     bank.images.push_back(bank.images.front());
     vortex::TextureBank source,target;
@@ -219,9 +237,8 @@ inline void compassAndText() {
           frame[12]==palette[7] && !frame[15],"first caption with overlay");
     check(caption.draw(run,{0,2,1}).fits && frame[16]==palette[4],"full caption");
 }
-inline void leavesAndMarks() {
+inline void panelOrder() {
     using namespace vortex;
-    using namespace vortex::effects;
     constexpr int unit=65536;
     const sprites::IndexedProjection camera{0,0,unit,0,256,164,1,176,91*unit,unit/4};
     sprites::IndexedActorLayer layer;
@@ -261,6 +278,11 @@ inline void leavesAndMarks() {
             for (const auto& span:columns[x]) if (span.offset==16) visible.push_back(x);
         check(visible==std::vector<int>{128},"strict panel depth and cell lighting");
     }
+}
+
+inline void flightAndBurst() {
+    using namespace vortex;
+    using namespace vortex::effects;
     TargetLocks<int,1> locks;
     locks.acquire({16,8,2,0,1},LockMode::snap,false,true,std::array<int,1>{2},
                   [](int x){return TargetColumn{x};});
@@ -281,7 +303,8 @@ inline void leavesAndMarks() {
                         [&](auto&,unsigned i){index=i;});
         return index;
     };
-    check(image()==7 && image()==7,"stable first impact image");
+    const auto firstImage = image();
+    check(firstImage == 7 && image() == firstImage, "stable first impact image");
     flights.advance(1,1);
     check(image()==8,"last impact image");
     flights.advance(1,1);
@@ -312,8 +335,11 @@ inline void leavesAndMarks() {
             return false;
         });
     check(rays.size()==0 && rays.firstFree()==0,"contact releases slot for next admission");
-    // A live opening with contact, travel, disappearance and restored marks
-    // is exercised with both movement systems in sectorScene.
+}
+
+inline void starsAndMarks() {
+    using namespace vortex;
+    using namespace vortex::effects;
     IndexedStarfield stars;
     stars.reset(2,[](auto i){return Star{int(i)*2,0,2};});
     stars.advance({{0,0,3,1},0,0,1},[](int){return 9;},[](int z,bool){return z+2;});

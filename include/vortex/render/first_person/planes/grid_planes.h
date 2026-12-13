@@ -3,7 +3,10 @@
 #include <vortex/core/graphics/indexed_lighting.h>
 #include <vortex/render/first_person/planes/horizontal_span.h>
 #include <vortex/render/first_person/render_workers.h>
+
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace vortex::first_person {
 

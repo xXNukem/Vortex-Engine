@@ -5,7 +5,12 @@
 #include <vortex/core/timeline.h>
 #include <vortex/effects/ray_projectiles.h>
 #include <vortex/world/actor_motion.h>
+
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 // All distances are in cells. Both scenarios use this map and script.
 struct RoomSettings {

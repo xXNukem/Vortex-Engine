@@ -1,6 +1,9 @@
 #include "worker_pool.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <exception>
+#include <mutex>
 
 namespace vortex::detail {
 namespace {
@@ -8,6 +11,19 @@ namespace {
 std::size_t boundary(std::size_t index, std::size_t count, std::size_t ranges)
 {
     return index * (count / ranges) + std::min(index, count % ranges);
+}
+
+// Each range reports its failure. The caller waits for every worker before
+// rethrowing, giving its own exception priority.
+std::exception_ptr runRange(WorkerPool::Task task, const void* context,
+                            std::size_t begin, std::size_t end) noexcept
+{
+    try {
+        task(context, begin, end);
+        return {};
+    } catch (...) {
+        return std::current_exception();
+    }
 }
 
 } // namespace
@@ -57,12 +73,7 @@ void WorkerPool::run(std::size_t count, std::size_t grain, Task task, const void
     }
     ready_.notify_all();
 
-    std::exception_ptr error;
-    try {
-        task(context, 0, boundary(1, count, ranges));
-    } catch (...) {
-        error = std::current_exception();
-    }
+    auto error = runRange(task, context, 0, boundary(1, count, ranges));
 
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -87,12 +98,7 @@ void WorkerPool::work(std::size_t index)
         const auto context = context_;
         lock.unlock();
 
-        std::exception_ptr error;
-        try {
-            task(context, begin, end);
-        } catch (...) {
-            error = std::current_exception();
-        }
+        const auto error = runRange(task, context, begin, end);
 
         lock.lock();
         if (error && !error_) error_ = error;

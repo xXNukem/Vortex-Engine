@@ -1,9 +1,14 @@
 #include "vortex/platform/sdl_presentation.h"
-#include <SDL3/SDL.h>
-#include <array>
-#include <cstdio>
 #include <vortex/core/graphics/frame_operations.h>
 #include <vortex/core/graphics/indexed_material.h>
+
+#include <SDL3/SDL.h>
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <vector>
 
 namespace {
 bool coordinates(SDL_Renderer* renderer) {
@@ -91,7 +96,7 @@ bool readback(SDL_Renderer* renderer) {
         SDL_ReadSurfacePixel(current.get(),1,3,&r,&g,&b,&a) && r==23 && g==17 && b==5 && a==255;
 }
 
-bool exercise(SDL_Renderer* renderer) {
+bool restoreRenderState(SDL_Renderer* renderer) {
     using namespace vortex::presentation;
     if(!SDL_SetRenderDrawColor(renderer,10,20,30,40) ||
        !SDL_SetRenderScale(renderer,2,3)) return false;
@@ -114,18 +119,21 @@ bool exercise(SDL_Renderer* renderer) {
         if(!state.valid() || !SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE)) return false;
     }
     SDL_BlendMode blend;
-    if(!SDL_GetRenderDrawBlendMode(renderer,&blend) || blend!=SDL_BLENDMODE_ADD) return false;
+    return SDL_GetRenderDrawBlendMode(renderer, &blend) && blend == SDL_BLENDMODE_ADD;
+}
+
+bool drawFrames(SDL_Renderer* renderer) {
+    using namespace vortex::presentation;
     auto tex=createFrameTexture(renderer,2,2);
     Uint32 pixels[]={0xff0000ff,0xff0000ff,0,0x00ff00ff,0x00ff00ff,0};
     SDL_FRect dst{2,0,4,4};
     if(!tex || !SDL_RenderClear(renderer) || !drawFrame(renderer,tex.get(),pixels,12,&dst)) return false;
     auto check=[&](int px,int py,Uint8 red,Uint8 green) {
         SDL_Rect area{px,py,1,1};
-        auto* surface=SDL_RenderReadPixels(renderer,&area);
-        if(!surface) return false;
-        const bool ok=SDL_ReadSurfacePixel(surface,0,0,&r,&g,&b,&a) && r==red && g==green;
-        SDL_DestroySurface(surface);
-        return ok;
+        FrameSurface surface{SDL_RenderReadPixels(renderer, &area)};
+        Uint8 r, g, b, a;
+        return surface && SDL_ReadSurfacePixel(surface.get(), 0, 0, &r, &g, &b, &a) &&
+               r == red && g == green;
     };
     if(!check(0,0,10,20) || !check(2,0,255,0) || !check(2,3,0,255)) return false;
     Uint32 tight[]={0xff0000ff,0xff0000ff,0x00ff00ff,0x00ff00ff};
@@ -167,15 +175,15 @@ bool exercise(SDL_Renderer* renderer) {
     const auto wide=vortex::centeredFrame(101,60,4,3);
     return portrait.x==0 && portrait.y==33.25f && portrait.height==40.5f &&
            wide.x==10.5f && wide.y==0 && wide.width==80 && wide.height==60 &&
-           !vortex::centeredFrame(1,0,1).width && !drawFrameTexture(renderer,tex.get(),8,4,-1);
+           vortex::centeredFrame(1,0,1).width == 0 && !drawFrameTexture(renderer,tex.get(),8,4,-1);
 }
 }
 int main() {
-    auto* surface=SDL_CreateSurface(8,4,SDL_PIXELFORMAT_RGBA8888);
-    auto* renderer=surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
-    const bool ok=renderer && coordinates(renderer) && glyphs(renderer,surface) && readback(renderer) && exercise(renderer);
-    if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroySurface(surface);
+    vortex::presentation::Display display;
+    const bool ready = display.openSurface(8, 4, SDL_PIXELFORMAT_RGBA8888);
+    auto* renderer = display.renderer();
+    const bool ok = ready && coordinates(renderer) && glyphs(renderer, display.surface()) &&
+                    readback(renderer) && restoreRenderState(renderer) && drawFrames(renderer);
+    if (!ok) std::fprintf(stderr, "%s\n", SDL_GetError());
     return ok ? 0 : 1;
 }

@@ -1,7 +1,9 @@
 #pragma once
 #include <vortex/core/graphics/overlay_frame.h>
 #include <SDL3/SDL_gpu.h>
+
 #include <memory>
+#include <vector>
 
 namespace vortex::gpu {
 // In the overlay, zero preserves the world sample. A configurable second key

@@ -1,7 +1,13 @@
 #pragma once
 #include "vortex/core/geometry/segment.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <limits>
+#include <optional>
 #include <utility>
+
 namespace vortex {
 // Enumerate ordered vertices by index during the call. Empty bounds have infinite extrema.
 struct PolygonBounds {
@@ -56,11 +62,13 @@ std::optional<std::pair<std::size_t,std::size_t>> locatePolygon(
             if (contains(regions[region],polygons[index])) return std::pair{region,index};
         return {};
     };
-    if (preferred && *preferred<regions.size())
-        if (auto match=locate(*preferred)) return match;
-    for (std::size_t region=0;region<regions.size();++region)
-        if (region!=preferred)
-            if (auto match=locate(region)) return match;
+    if (preferred && *preferred < regions.size()) {
+        if (auto match = locate(*preferred)) return match;
+    }
+    for (std::size_t region = 0; region < regions.size(); ++region) {
+        if (region == preferred) continue;
+        if (auto match = locate(region)) return match;
+    }
     return {};
 }
 template<class Vertex> double edgeClearance(Point p, std::size_t count, Vertex vertex) {

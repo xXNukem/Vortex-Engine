@@ -1,6 +1,10 @@
 #include "vortex/render/first_person/render_workers.h"
 #include "../../worker_pool.h"
+
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace vortex::first_person {
 bool RenderWorkers::composeVerticalSpans(std::vector<std::uint32_t>& pixels, int width, int height,
@@ -17,9 +21,7 @@ bool RenderWorkers::composeVerticalSpans(std::vector<std::uint32_t>& pixels, int
             const int begin = std::max(0,s.begin), end = std::min(height,s.end);
             if (s.divisor <= 0 || s.end < s.begin) return false;
             if (begin >= end) continue;
-            const auto first = spanNumerator(s,begin), last = spanNumerator(s,end-1);
-            if (std::min(first,last) < 0 || s.offset >= atlasSize ||
-                std::uint64_t(std::max(first,last) / s.divisor) >= atlasSize - s.offset) return false;
+            if (!span_detail::samplesFit(s, begin, end, atlasSize)) return false;
         }
     }
     detail::forRanges(pool_.get(), width, 16, [&](std::size_t left, std::size_t right) {
@@ -28,6 +30,7 @@ bool RenderWorkers::composeVerticalSpans(std::vector<std::uint32_t>& pixels, int
             for (std::size_t i = range.first; i < std::size_t(range.first) + range.count; ++i) {
                 const auto& s = spans[i];
                 const int begin = std::max(0,s.begin), end = std::min(height,s.end);
+                if (begin >= end) continue;
                 auto value = spanNumerator(s,begin);
                 for (int y = begin; y < end; ++y) {
                     pixels[std::size_t(y)*width+x] = atlas[s.offset + value/s.divisor];

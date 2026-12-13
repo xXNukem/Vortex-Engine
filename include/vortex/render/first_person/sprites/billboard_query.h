@@ -2,12 +2,16 @@
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
 #include "vortex/core/geometry/point.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
+
 namespace vortex::sprites {
 struct BillboardHit {
     double distance,u,v;
@@ -32,13 +36,15 @@ inline std::optional<BillboardHit> intersectBillboard(const Instance& object,con
     const double denominator=direction.x*forward.x+direction.y*forward.y;
     if(denominator<=1e-9 || image.texture.height<=0 || object.height<=0) return {};
     const double distance=((object.x-origin.x)*forward.x+(object.y-origin.y)*forward.y)/denominator;
-    if(distance<0 || distance>=range) return {};
+    if (!(distance >= 0 && distance < range)) return {};
     const double scale=object.height/image.texture.height;
     const double side=(origin.x+direction.x*distance-object.x)*forward.y-
                       (origin.y+direction.y*distance-object.y)*forward.x;
-    const double u=(object.flipX?image.texture.width-image.anchorX:image.anchorX)+side/scale;
-    const double v=(object.flipY?image.texture.height-image.anchorY:image.anchorY)+(object.z-eyeZ)/scale;
-    if(u<0 || v<0 || u>=image.texture.width || v>=image.texture.height) return {};
+    const double anchorX = projection_detail::displayedAnchor(image.texture.width, image.anchorX, object.flipX);
+    const double anchorY = projection_detail::displayedAnchor(image.texture.height, image.anchorY, object.flipY);
+    const double u = anchorX + side / scale;
+    const double v = anchorY + (object.z - eyeZ) / scale;
+    if (!(u >= 0 && u < image.texture.width && v >= 0 && v < image.texture.height)) return {};
     return BillboardHit{distance,u,v};
 }
 

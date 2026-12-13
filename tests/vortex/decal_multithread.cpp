@@ -1,12 +1,13 @@
-#include "vortex/effects/effect_system.h"
+#include "vortex/effects/decal.h"
 #include "vortex/render/first_person/render_workers.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <array>
 #include <future>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -73,7 +74,14 @@ void concurrentViews() {
         }
     };
     auto first = std::async(std::launch::async, draw, 0);
-    auto second = std::async(std::launch::async, draw, 1);
+    std::future<void> second;
+    try {
+        second = std::async(std::launch::async, draw, 1);
+    } catch (...) {
+        // The first future joins on destruction. Let its worker leave gate.wait().
+        start.set_value();
+        throw;
+    }
     start.set_value();
     first.get();
     second.get();

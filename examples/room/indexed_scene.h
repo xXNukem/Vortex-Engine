@@ -1,6 +1,14 @@
 #pragma once
 #include <vortex/render/first_person/indexed_grid.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
+
 // Each family shares one source image. Author only the palette, the lookup
 // tables and the native projections. Lighting selects all resident variants.
 class IndexedLightScene {
@@ -38,7 +46,7 @@ public:
     }
     IndexedLightScene(const IndexedLightScene&)=delete;
     vortex::IndexedLighting lighting() const { return {selectors_,tables_}; }
-    vortex::IndexedMaterial material(unsigned shape) const {
+    vortex::IndexedMaterial material(std::size_t shape) const {
         return {texels_.at(shape).data(),2,2,palette.data()};
     }
     void prepare(bool right) {

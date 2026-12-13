@@ -1,6 +1,10 @@
 #pragma once
 #include "indexed_blit.h"
+
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>

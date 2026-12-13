@@ -1,8 +1,10 @@
 #pragma once
-#include <algorithm>
-#include <array>
 #include "vortex/core/math/fixed_point.h"
+
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace vortex::math {
 // Rotate integer coordinates with signed fixed-point coefficients. Both axes

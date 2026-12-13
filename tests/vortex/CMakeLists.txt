@@ -38,6 +38,18 @@ target_link_libraries(vortex_cpu_decals PRIVATE Vortex::CPU)
 set_target_properties(vortex_cpu_decals PROPERTIES CXX_EXTENSIONS NO)
 add_test(NAME vortex_cpu_decals COMMAND vortex_cpu_decals)
 
+# These tests use standard assertions as their oracles. Keep them enabled
+# for optimized builds without changing compilation of the engine itself.
+foreach(test IN ITEMS vortex_particle_visuals vortex_effect_attachments vortex_paint_atlas_v9
+                      vortex_gore_v8_regressions vortex_stain_accumulation vortex_impact_response
+                      vortex_effect_system vortex_cpu_decals)
+    if(MSVC)
+        target_compile_options(${test} PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(${test} PRIVATE -UNDEBUG)
+    endif()
+endforeach()
+
 add_executable(vortex_cpu_scene cpu_scene.cpp)
 target_link_libraries(vortex_cpu_scene PRIVATE Vortex::CPU)
 set_target_properties(vortex_cpu_scene PROPERTIES CXX_EXTENSIONS NO)
@@ -125,6 +137,9 @@ if(TARGET Vortex::GPU)
         target_compile_definitions(vortex_scene_residency PRIVATE VORTEX_TEST_OVERLAY_FAULTS)
     endif()
     add_test(NAME vortex_scene_residency COMMAND vortex_scene_residency)
+    add_test(NAME vortex_postprocess_inputs COMMAND vortex_scene_residency --postprocess-inputs)
+    add_test(NAME vortex_software_window COMMAND vortex_scene_residency --software-window)
+    set_tests_properties(vortex_software_window PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy" SKIP_RETURN_CODE 77)
     set_tests_properties(vortex_scene_residency PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
