@@ -64,8 +64,10 @@ int main()
 
 | API | Description |
 |:--|:--|
-| `play(id, options)` | Request playback of a sample ID; returns a success flag |
+| `play(id, options)` | Request playback of a sample ID and return a success flag |
+| `trigger(id, mode, active, options)` | Sample a pulse or level and return true only for a new start |
 | `stop(id)` | Stop a playing sample ID; ramp handling follows mixer configuration |
+| `stopAll()` | Release every voice through its envelope and reset trigger state |
 | `clear()` | Clear active playback |
 | `setVolume(volume)` | Change master volume |
 | `sampleCount()`, `active()`, `playing(id)` | Inspect loaded samples and active playback |
@@ -79,11 +81,27 @@ int main()
 - `restartExisting`: request a restart if that sample is already playing (default `false`);
 - `gain`: override the sample's default gain for this voice.
 
-By default, `play()` does not start a second instance of an already active sample ID; the independent mixer test explicitly checks that the duplicate request fails without `restartExisting`. A caller should check `play()`'s return value instead of assuming an unlimited number of voices.
+By default, `play()` allows overlapping instances until all voices are occupied. With `restartExisting`, it preferentially reuses the first active voice for that sample. An invalid or empty sample and an exhausted pool can prevent a start.
+
+Use `Mixer::trigger` or `Player::trigger` for repeated requests. The SDL player checks admission and changes playback under one stream lock.
+
+| Mode | Behaviour |
+|:--|:--|
+| `Trigger::ifIdle` | Accept a pulse only while the sample has no active or releasing voices. |
+| `Trigger::oncePerActivation` | Retry a held signal until one start succeeds. Keep the latch after natural completion. A false signal rearms the next episode and leaves the current tail audible. |
+| `Trigger::sustain` | Start when the signal is true and the sample is idle. Release the sample on deactivation. Loop boundaries still follow the sample and play options. |
+
+Use a single level policy per sample ID. A suppressed request leaves the statistics unchanged. Explicit stops and bank replacement reset the corresponding latches.
 
 `PlaybackStats` reports `decodedFrames`, `requests`, `started`, `sourceFrames`, `wraps`, `completed` and `stopped`. The mixer test uses these to verify completed one-shots and loop progress. The statistics are measurements of mixer activity, not a wall-clock time source.
 
 A nonzero `rampFrames` enables gradual envelopes. The consumer test also verifies that stopping a looping sample with a five-frame ramp eventually produces silence.
+
+## Sequenced cues and generated tracks
+
+[`ChannelMixer<N>`](../include/vortex/audio/channel_pair.h) owns one immutable bank shared by its independently replaceable channels. `ChannelPair` selects two channels. Use `cues(range)` for a batch of `ChannelCue{channel, sample, options}` or `cues(range, translate)` to map native data in sequence. An empty sample ID stops that channel immediately. An unavailable sample silences its channel. An unknown channel is skipped. Either error yields false after processing the rest of the batch. Rendering combines channels in index order and clamps each addition.
+
+For procedural audio, `MonoTrack(rate, seconds)` allocates a silent mono track. Each `mix(offset, duration, signal)` adds samples in order from a function of local seconds. Offset and duration are truncated separately to whole frames. The track bounds clip each layer. `finish(limit)` applies one final symmetric amplitude limit and transfers the PCM to the caller.
 
 ## SDL3 playback
 
@@ -118,7 +136,13 @@ int main()
 
 `open()` takes the PCM source rate in Hz, copies/receives the sample bank and writes a failure message to `error` when it cannot open the output. `close()` releases output resources and resets playback state; calling it repeatedly is exercised by the backend test.
 
-`Player` exposes `play`, `stop`, `setVolume`, `pause`, `sampleCount`, `activeVoices`, `playing` and `statistics`. While paused, the producer does not consume PCM; the SDL3 dummy-driver test verifies that progress resumes after unpausing. Its test also creates two independent `Player` instances and checks reopening after close.
+`Player` exposes `play`, `trigger`, `stop`, `stopAll`, `setVolume`, `pause`, `sampleCount`, `activeVoices`, `playing` and `statistics`. Pausing freezes playback. The SDL3 dummy-driver test verifies resumption, independent device owners and reopening after close.
+
+`ChannelPlayer<N>::open(rate, gain, samples, error)` connects a channel mixer to an SDL device. A whole batch runs under a single lock, including the optional translator. The translator must avoid re-entering the player. Close or replacement waits for any running callback before releasing the bank.
+
+`QueuedSounds<N>` supports independent one-shot slots with different source rates. `load(index, rate, pcm, gain, rampFrames, error)` prepares the slot and opens its queue. Each `play(index)` replaces the pending audio in that queue. `setGain` updates the common device gain. Failed loads leave that slot unavailable for playback until a successful retry. The other slots keep playing.
+
+For direct PCM submission use `OutputStream::openQueue` followed by `startQueue(pcm, frames, error)`. The queue copies the PCM and starts playback. Failure closes the queue. The lower-level `enqueue`, `replace`, `clearQueue` and `resume` operations remain available.
 
 **Threading contract:** Serialize lifecycle and control calls from your application. The public header states that SDL synchronizes the producer callback with control calls while the device is open. It does not promise that independent concurrent control calls are safe.
 

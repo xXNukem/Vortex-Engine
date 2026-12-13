@@ -27,24 +27,26 @@ struct Batch {
 };
 void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials& m) {
     const int top=b.horizon-1-s.row, bottom=b.horizon+s.row;
-    const auto covered=[](int) { return true; };
     const auto& t=*b.target;
-    composeHorizontalSpan(t.pixels+std::size_t(top)*b.width,s.begin,s.end,s.uv,covered,
-        [&](int x,int u,int v) {
-            bool transparent=false;
-            auto color=m.fill;
-            if (m.ceiling.indices) {
-                const auto index=m.ceiling.repeatedIndex(u,v);
-                const auto mapped=m.ceiling.keyAfterTranslation && m.ceiling.translation ?
-                    m.ceiling.translation[index] : index;
-                transparent=mapped==m.ceiling.key;
-                color=m.ceiling.rgba(index);
-            }
-            if (t.ceilingMask) t.ceilingMask[std::size_t(top)*b.width+x]=transparent;
-            return transparent ? t.panorama.repeated(s.skyUV.u/65536,s.skyUV.v/65536) : color;
-        });
-    composeHorizontalSpan(t.pixels+std::size_t(bottom)*b.width,s.begin,s.end,s.uv,covered,
-        [&](int,int u,int v) { return m.floor.indices ? m.floor.repeated(u,v) : m.fill; });
+    auto* upper=t.pixels+std::size_t(top)*b.width;
+    auto* lower=t.pixels+std::size_t(bottom)*b.width;
+    auto* mask=t.ceilingMask ? t.ceilingMask+std::size_t(top)*b.width : nullptr;
+    // Both planes share a single walk of the covered sample centres. The
+    // panorama coordinate is constant for this interval (one sky column).
+    composeHorizontalSpan(upper,s.begin,s.end,s.uv,[](int){return true;},[&](int x,int u,int v) {
+        lower[x]=m.floor.indices ? m.floor.repeated(u,v) : m.fill;
+        bool transparent=false;
+        auto color=m.fill;
+        if (m.ceiling.indices) {
+            const auto index=m.ceiling.repeatedIndex(u,v);
+            const auto mapped=m.ceiling.keyAfterTranslation && m.ceiling.translation ?
+                m.ceiling.translation[index] : index;
+            transparent=mapped==m.ceiling.key;
+            color=m.ceiling.rgba(index);
+        }
+        if (mask) mask[x]=transparent;
+        return transparent ? t.panorama.repeated(s.skyUV.u/65536,s.skyUV.v/65536) : color;
+    });
 }
 void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
     const auto& view=b.view;
@@ -54,7 +56,12 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
     const int begin=int(std::ceil(cell.enter/stride))*stride;
     const int end=int(std::ceil(std::min(cell.leave,double(b.width))/stride))*stride;
     if (begin>=end) return;
-    const auto m=b.policy.resolve(b.policy.context,cell.x,cell.y,row/view.scale);
+    auto m=b.policy.resolve(b.policy.context,cell.x,cell.y,row/view.scale);
+    if (b.policy.lighting.spatial() && (m.floorSlot>=0 || m.ceilingSlot>=0)) {
+        const auto shade=b.policy.lighting.at(cell.x,cell.y,row/view.scale);
+        m.shadeTable=shade.table;
+        m.floor.translation=m.ceiling.translation=shade.translation;
+    }
     auto covered=[&](int col) {
         return !b.policy.covered || b.policy.covered(b.policy.context,col,row);
     };

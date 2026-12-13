@@ -1,11 +1,18 @@
 #include <metal_stdlib>
 using namespace metal;
-vertex float4 vs(uint id [[vertex_id]]) {
-    return float4(id==1 ? 3 : -1,id==2 ? 3 : -1,0,1);
+struct Batch { float4 pixel; uint4 spans[120]; };
+struct Vertex { float4 pos [[position]]; uint gain [[flat]]; };
+vertex Vertex vs(uint id [[vertex_id]], uint instance [[instance_id]], constant Batch& b [[buffer(0)]]) {
+    if (b.pixel.x==0) return {float4(id==1 ? 3 : -1,id==2 ? 3 : -1,0,1),255};
+    uint4 span=b.spans[instance];
+    float x=(id&1) ? span.y : span.x;
+    float y=span.z+(id>>1);
+    return {float4(x*b.pixel.x-1,1-y*b.pixel.y,0,1),span.w};
 }
-struct Frame { float4 screen, camera, heights; uint4 floorTile, ceilingTile; float4 light,gain; };
+struct Frame { float4 screen, camera, heights; uint4 floorTile, ceilingTile; };
 struct Pixel { float4 color [[color(0)]]; float depth [[depth(any)]]; };
-fragment Pixel fs(float4 pos [[position]], constant Frame& f [[buffer(0)]], texture2d<float> atlas [[texture(0)]]) {
+fragment Pixel fs(Vertex v [[stage_in]], constant Frame& f [[buffer(0)]], texture2d<float> atlas [[texture(0)]]) {
+    float4 pos=v.pos;
     float offset = pos.y-f.screen.y;
     float elevation = offset < 0 ? f.heights.y : f.heights.x;
     uint4 tile = offset < 0 ? f.ceilingTile : f.floorTile;
@@ -18,11 +25,6 @@ fragment Pixel fs(float4 pos [[position]], constant Frame& f [[buffer(0)]], text
     uv = select(uv,float2(0),uv < f.heights.z || uv > 1-f.heights.z);
     uint2 texel = min(uint2(uv*float2(tile.zw)),tile.zw-1);
     float4 color=atlas.read(tile.xy+texel);
-    if (f.gain.w!=0) {
-        float2 delta=f.light.xy+ray*distance;
-        uint gain=uint(all(delta>=-f.light.z) && all(delta<f.light.z) ? f.gain.y :
-                       all(delta>=-f.light.w) && all(delta<f.light.w) ? f.gain.z : f.gain.x);
-        color.rgb=float3(uint3(round(color.rgb*255))*gain/255u)/255;
-    }
+    if (v.gain!=255) color.rgb=float3(uint3(round(color.rgb*255))*v.gain/255u)/255;
     return {color,1/(1+distance)};
 }

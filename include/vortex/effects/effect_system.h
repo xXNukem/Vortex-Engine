@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "vortex/core/geometry/point.h"
 #include "vortex/effects/contact.h"
 #include "vortex/effects/decal.h"
 #include <memory>
@@ -65,6 +66,12 @@ public:
     explicit System(Limits limits = {});
     // Emission is independent of render FPS; returns the number actually admitted.
     unsigned emit(const Burst& burst);
+    // Emit ordered bursts from one world point. The borrowed templates supply
+    // local (forward, left, up) directions and individual seeds. A horizontal
+    // axis no longer than tolerance uses fallbackAngle in radians. A null
+    // template pointer admits none. See tests/vortex/flight_system.cpp.
+    std::size_t emitJets(Vec3 origin,Point axis,double fallbackAngle,double tolerance,
+                         const Burst* jets,std::size_t count);
     // Particle stepping and impact creation. The caller chooses the fixed gameplay timestep.
     void update(double seconds, CollisionQuery collision = {});
     // Called after host moving surfaces update, once per frame. Cost is O(attached decals).

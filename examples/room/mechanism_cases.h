@@ -1,12 +1,19 @@
 #pragma once
 #include <vortex/effects/particle_visuals.h>
-#include <vortex/effects/projectile_motion.h>
+#include <vortex/effects/directed_projectiles.h>
+#include <vortex/effects/sprite_burst.h>
+#include <vortex/core/graphics/texture_animation.h>
+#include <vortex/core/graphics/indexed_text.h>
+#include <vortex/core/graphics/indexed_overlay.h>
+#include <vortex/core/math/fixed_point.h>
+#include <vortex/core/math/random.h>
+#include <vortex/core/timeline.h>
 #include <vortex/effects/indexed_starfield.h>
 #include <vortex/effects/surface_query.h>
 #include <vortex/core/geometry/neighborhood.h>
-#include <vortex/render/first_person/sprites/image_edits.h>
-#include <vortex/world/actor_motion.h>
-#include <vortex/render/first_person/sprites/indexed_panels.h>
+#include <vortex/render/first_person/sprites/image_animation.h>
+#include <vortex/world/region_actor.h>
+#include <vortex/render/first_person/sprites/indexed_actors.h>
 #include <array>
 #include <stdexcept>
 
@@ -32,6 +39,60 @@ inline void neighborhoods() {
     check(visits==0,"disjoint neighborhood");
 }
 inline void timing() {
+    enum class Part { reveal,read,confirm,done };
+    using Gate=vortex::StageGate;
+    vortex::Countdown gate(3,vortex::Expiry::belowZero);
+    check(!gate.advance(3) && gate.advance(1) && gate.overrun()==1,"strict cue");
+    vortex::StageSequence<Part,unsigned> title{Part::done};
+    title.start({{Part::reveal,1,Gate::interval,4},{Part::read,1,Gate::interval,2}},Part::done);
+    std::vector<Part> entries;
+    title.advanceIntervals(4,[&](Part stage){entries.push_back(stage);});
+    check(entries==std::vector<Part>{Part::read,Part::done},"cascade cue order");
+    title.start({{Part::reveal,2},{Part::read,2,Gate::intervalOnPulse,3,true},
+                 {Part::confirm,1,Gate::releaseFirst,5}},Part::done);
+    for (bool press:{true,false}) {
+        title.awaitPresentation();
+        check(!title.advance(5).advanced && title.pending() && !title.time(),"await presentation");
+        title.presented();
+        check(title.advance(2).advanced && title.advance(1).entered &&
+              title.stage()==Part::read && title.index()==1 &&
+              !title.advance(1,false).advanced && title.advance(0).advanced &&
+              title.frame()==1 && title.advance(9,true,true,true).entered,"scripted reveal and reading");
+        check(!title.advance(6,true,true,true).complete && !title.advance(1).advanced,
+              "held key must be released");
+        const auto answer=title.advance(press?0:5,true,press);
+        check(answer.complete && answer.confirmed==press && title.stage()==Part::done,
+              "scripted confirmation and timeout");
+        title.restart();
+    }
+    using Event=vortex::FrameAction;
+    for (auto origin:{vortex::IntervalOrigin::publication,vortex::IntervalOrigin::selection}) {
+        vortex::PulsedFrames<unsigned> shot;
+        shot.start({2,3,origin});
+        check(shot.advance(5,true)==Event::publish &&
+              shot.advance(0,false)==Event::none &&
+              shot.pending()==(origin==vortex::IntervalOrigin::selection) &&
+              shot.advance(3,true)==Event::publish && shot.frame()==1 &&
+              shot.advance(3,false)==Event::complete,"pulse and tick scheduling");
+    }
+    double elapsed=0;
+    constexpr vortex::TimedFrames signal{3,5,20};
+    check(!signal.advance(elapsed,.5) && signal.sample(elapsed).frame==2 &&
+          signal.advance(elapsed,.25) && !signal.advance(elapsed,.25),"one-shot clip in seconds");
+    vortex::FixedFrameClock transfer;
+    check(transfer.takeBounded(8,3,5,0)==1 && transfer.takeBounded(2,3,5,0)==1,
+          "bounded update rate");
+    vortex::ActiveClock gauges(true,0);
+    check(gauges.periods(1,4,true).steps==1 && gauges.periods(8,4,true).steps==2,
+          "gauge sampling on absolute tick boundaries");
+    const std::uint8_t strip[]{0,1,1,0};
+    std::array<std::uint32_t,256> ink{0x111111ff,0x444444ff};
+    std::array<std::uint32_t,4> page{};
+    vortex::IndexedMaterial{strip,2,2,ink.data()}.writeScrolled(page.data(),2,1);
+    check(page==std::array<std::uint32_t,4>{ink[1],ink[0],ink[0],ink[1]},"scroll and publish");
+    vortex::ActiveClock reset(true,1000);
+    check(reset.ready(1000,10) && !reset.ready(1,10) && !reset.ready(10,10) &&
+          reset.ready(11,10) && !reset.ready(11,10),"backwards presentation clock");
     vortex::ActiveClock deadline(true,10);
     check(deadline.ready(10,4) && !deadline.ready(13,4) && deadline.ready(90,4) &&
           !deadline.ready(90,4),"delayed draw emits once");
@@ -56,18 +117,49 @@ inline void timing() {
     run(.5);run(4);
     check(intervals==std::vector<double>{.5,.25,1.} && events==2 && !phase,"stop on update boundary");
     vortex::sprites::Bank bank{{{{2,2,{{1,0,0},{2,0,0},{3,0,0},{4,0,0}}},0,0,{1,2,3,4}}}};
-    for (unsigned tick:{0,1}) {
-        check(vortex::sprites::rotateImageColumns(bank,0,2,tick,2,[](unsigned col) {
-            return vortex::sprites::ColumnRun{int(col),0,2};
-        }),"staggered rotation");
-        check(bank.images[0].indices==(tick ? std::vector<std::uint8_t>{3,4,1,2} :
-                                              std::vector<std::uint8_t>{3,2,1,4}),"phase-specific material edit");
+    bank.images.push_back(bank.images.front());
+    vortex::TextureBank source,target;
+    source.textures={bank.images[0].texture,bank.images[1].texture};
+    source.textures[1].pixels[0].r=9;
+    target.textures.push_back(source.textures[0]);
+    const auto patch=[](unsigned image) {
+        return std::array<vortex::TexturePlacement,1>{{{0,image,0,0}}};
+    };
+    vortex::TextureAnimation material{2,.25};
+    vortex::sprites::SpriteProgram program;
+    program.flows.push_back({0,2,1,{{0,0,2},{1,0,2}}});
+    program.ranges.push_back({0,{{2,vortex::Playback::loop}}});
+    vortex::sprites::SpritePlayback<unsigned> playback{.25};
+    vortex::sprites::WrappedHeights lift{.25,1,2,2};
+    std::vector<vortex::sprites::Instance> lights{{1,1,0,1,0}};
+    for (unsigned frame:{1,0}) {
+        playback.update(.25,program,lights,&bank);
+        lift.update(.25,lights,[](auto){return true;});
+        check(material.update(.25,target,source,patch) && lights[0].image==frame &&
+              lights[0].z==frame && target.textures[0].pixels[0].r==(frame ? 9 : 1),
+              "synchronized image and material");
+        const auto revision=target.revision;
+        check(material.update(0,target,source,patch) && revision==target.revision,
+              "replaying a material frame changed its revision");
+        check(bank.images[0].indices==(frame ? std::vector<std::uint8_t>{3,2,1,4} :
+                                              std::vector<std::uint8_t>{3,4,1,2}),"staggered frame edit");
     }
     std::array<unsigned,2> frames{0,1};
     vortex::advanceSampledFrames(frames,[](auto& pose){return vortex::SampledFrame<unsigned>{pose,true,3};});
     check(frames[0]==1 && frames[1]==2,"decisions observe sampled poses");
 }
 inline void sectorMovement() {
+    const std::vector<vortex::Segment> boundary{{{5,-1},{5,3}}};
+    const vortex::RegionActorMotion motion{boundary,{.5,0,4}};
+    for (bool cross:{false,true}) {
+        vortex::RegionActorPose actor{{1,1}};
+        const auto step=motion.advance(actor,{5.,vortex::Point{6,1},cross,
+            {vortex::PhaseTrigger::attempt,0,5}},[](auto p,std::size_t)->std::optional<vortex::ActorRegion> {
+            return vortex::ActorRegion{std::size_t(p.x/3),0};
+        });
+        check(step.attempted && step.displaced==cross && actor.phase==1 && actor.sector==unsigned(cross)
+              && std::abs(actor.position.x-(cross ? 4.5 : 1.))<1e-8,"regional motion, contact, phase");
+    }
     const std::array<unsigned,2> neighbors{2,3};
     for (bool deny:{false,true}) {
         auto result=vortex::resolvePassages({1,1},{5,1},1,neighbors,2,[&](auto i,auto& proposal) {
@@ -102,39 +194,112 @@ inline void sectorMovement() {
     const auto corrected=run(true,{},3);
     check(corrected.committed && corrected.objectContact && corrected.position.x==9 && commits==2,"object correction");
 }
+inline void compassAndText() {
+    using namespace vortex;
+    const auto ray=math::scaleDirection16(4,0,-65536);
+    const auto offset=math::projectFixed16(1,ray.y,0,-65536);
+    const std::array<std::array<std::uint8_t,2>,4> compass{{{1,2},{3,4},{5,6},{7,8}}};
+    std::array<std::uint8_t,6> strip{};
+    IndexedTransform t;
+    t.flipX=t.flipY=t.columnMajor=t.wrapX=true;
+    check(offset.depth==4 && blitIndexed(compass,{int(offset.lateral),0,3,2},strip.data(),
+          3,2,3,{0,0,3,2},-1,t) && strip==std::array<std::uint8_t,6>{4,2,8,3,1,7},
+          "reflected compass seam");
+    std::array<std::uint32_t,256> palette{};
+    palette[4]=0x123456ff;
+    palette[7]=0x556677ff;
+    std::array<std::uint32_t,18> frame{};
+    IndexedOverlay panel{frame.data(),6,3,6};
+    panel.draw({strip.data(),3,2,palette.data()},2,0);
+    math::ByteCycle<2> values{{4,7},0};
+    std::array<std::uint8_t,2> glyph{values.next(),values.next()};
+    const GlyphRun run{"XX",[&](auto,auto){return BitmapGlyph{{3},{glyph.data(),2,1}};}};
+    const TextCanvas<std::uint32_t> caption{frame.data(),6,3,6,palette.data()};
+    check(caption.draw(run,{0,2,1},{1,2}).fits && frame[2]==palette[4] && frame[10]==palette[7] &&
+          frame[12]==palette[7] && !frame[15],"first caption with overlay");
+    check(caption.draw(run,{0,2,1}).fits && frame[16]==palette[4],"full caption");
+}
 inline void leavesAndMarks() {
     using namespace vortex;
     using namespace vortex::effects;
     constexpr int unit=65536;
-    const first_person::SegmentView camera{0,0,unit,0,256,1,176,91*unit,-0xba2f,0xb8ba,0xba2f};
-    sprites::IndexedPanels panels;
-    std::vector<sprites::IndexedBillboard> actors(2);
-    actors[0].placement=1;actors[0].depth=6*unit;
-    actors[1].placement=0;actors[1].depth=3*unit;
+    const sprites::IndexedProjection camera{0,0,unit,0,256,164,1,176,91*unit,unit/4};
+    sprites::IndexedActorLayer layer;
+    sprites::Bank bank;
+    auto& actorImage=bank.images.emplace_back();
+    actorImage.texture.width=actorImage.texture.height=64;
+    actorImage.indices.assign(4096,8);
+    const sprites::IndexedActorBatch actors{bank,2,{0,4,4},[](std::size_t i) {
+        return sprites::IndexedActor{{(i?6:3)*unit,0,0,0}};
+    }};
+    std::array<std::uint8_t,4096> panel{};
+    panel.fill(5);
+    std::array<std::array<std::uint8_t,1>,1> selectors{};
+    std::array<IndexTranslation,1> tables{};
+    tables[0][5]=16;
+    const auto lighting=IndexedLighting{selectors,tables}.withCells(nullptr,[](const void*,int x,int) {
+        return std::uint8_t(x==4 ? 0 : 1);
+    });
+    std::vector<std::uint32_t> depths(256,4*unit);
+    depths[128]++;
     for (bool reverse:{false,true}) {
         std::vector<int> order;
-        panels.compose(camera,actors,2,[&](auto i)->std::optional<sprites::IndexedPanel> {
-            const int z=(i ? -4 : 4)*unit;
-            return sprites::IndexedPanel{{z,0,z,unit}};
-        },[](const auto& sprite){return sprite.placement==1;},[&](const auto& a,const auto& b) {
-            return reverse ? a.depth<b.depth : a.depth>b.depth;
-        },[&](auto id,const auto& segment,auto) {
-            order.push_back(10+int(id));
-            std::vector<std::uint32_t> depths(256,4*unit);
-            depths[128]++;
-            std::vector<int> visible;
-            sprites::visitPanelColumns(segment,depths,[&](const auto& column){visible.push_back(column.x);});
-            check(visible==std::vector<int>{128},"strict panel depth coverage");
-        },[&](const auto& sprite){order.push_back(int(sprite.placement));});
+        const sprites::IndexedPanelBatch leaves{-0xba2f,0xb8ba,0xba2f,2,
+            [&](auto i)->std::optional<sprites::IndexedPanel> {
+                const int z=(i ? -4 : 4)*unit;
+                return sprites::IndexedPanel{{z,0,z,unit}};
+            },[&](auto id,const auto&) {
+                order.push_back(10+int(id));
+                return sprites::IndexedPanelMaterial{panel.data(),{},INT32_MAX,1,std::pair{4,0}};
+            },1,[&](const auto& a,const auto& b) {
+                return reverse ? a.depth<b.depth : a.depth>b.depth;
+            },[&](const auto& sprite){order.push_back(int(sprite.placement));}};
+        const auto& columns=layer.prepare(camera,depths,lighting,actors,&leaves);
         check(order==(reverse ? std::vector<int>{0,10,1} : std::vector<int>{1,10,0}),"mixed panel order");
+        std::vector<int> visible;
+        for (int x=0;x<256;++x)
+            for (const auto& span:columns[x]) if (span.offset==16) visible.push_back(x);
+        check(visible==std::vector<int>{128},"strict panel depth and cell lighting");
     }
-    std::vector<DirectedFlight> flights{{0,0,9,{1,0},false,0,2}};
-    auto barrier=[](const auto&,auto x,auto) { return x>=2 ? FlightContact::stop : FlightContact::pass; };
-    auto guide=[](auto&) {};
-    advanceFlights(flights,2,1,guide,barrier);
-    check(flights.size()==1 && flights.front().impact && flights.front().x==1,"wall stops directed flight");
-    advanceFlights(flights,2,1,guide,barrier);
-    check(flights.empty(),"impact released after two substeps");
+    TargetLocks<int,1> locks;
+    locks.acquire({16,8,2,0,1},LockMode::snap,false,true,std::array<int,1>{2},
+                  [](int x){return TargetColumn{x};});
+    struct Contacts : DirectedPolicy {
+        int stop;
+        std::optional<std::size_t> target(const DirectedProjectile&,FlightPoint p) const {
+            return p.x>=stop ? std::optional<std::size_t>{0} : std::nullopt;
+        }
+    };
+    const Contacts policy{{},locks.locked(0)};
+    DirectedProjectiles<1> flights;
+    check(flights.launch({{0,0,9,{1,0},7,2,1}}),"admit directed flight");
+    flights.advance(2,1,{},policy);
+    check(flights.records().front().impact && flights.records().front().x==1,"stop on target");
+    const auto image=[&] {
+        unsigned index=0;
+        flights.publish(0,[](auto&){return true;},[](auto&){return FlightImages{1};},
+                        [&](auto&,unsigned i){index=i;});
+        return index;
+    };
+    check(image()==7 && image()==7,"stable first impact image");
+    flights.advance(1,1);
+    check(image()==8,"last impact image");
+    flights.advance(1,1);
+    check(flights.available()==1 && !image(),"release impact");
+    SpriteBurstStyle flash;
+    flash.layers.push_back({0,{0,1},{{0,0,.5}}});
+    SpriteBurst burstEffect;
+    sprites::Bank images;
+    images.images.resize(2);
+    images.images[0].texture={1,1,{{255,255,255}}};
+    images.images[1].texture={1,1,{{255,128,64}}};
+    burstEffect.begin(flash,{1,0,0},0,1);
+    for (unsigned i:{0,1}) {
+        burstEffect.publish(0,images);
+        check(burstEffect.objects().size()==1 && burstEffect.objects()[0].image==i,"burst publication");
+        burstEffect.advance({}, {.5,0,2},[](auto){return false;});
+    }
+    check(!burstEffect.active(),"expired burst");
 
     struct Hit { double distance; };
     ProjectileSlots<RayFlight,1> rays;
@@ -147,29 +312,8 @@ inline void leavesAndMarks() {
             return false;
         });
     check(rays.size()==0 && rays.firstFree()==0,"contact releases slot for next admission");
-    struct Group { std::array<Segment,2> faces; };
-    const std::vector<Group> groups{{{{{{2,2},{2,0}},{{2,0},{2,2}}}}}};
-    std::vector<std::uint16_t> states{32};
-    OpeningGeometry geometry;
-    constexpr ByteOpeningCycle cycle{32,256};
-    geometry.update(cycle,states,4,{},groups,[&](const auto&) {
-        return OpeningCoverage{states.front()!=32,1.-states.front()/32.};
-    });
-    check(geometry.barriers().size()==1 && geometry.leaves().size()==2 &&
-          geometry.leaves()[0].a.y==.25,"sector opening layers");
-    auto trace=[&](Vec3 start,Vec3 end,double coverage) {
-        return traceOpeningWorld(start,end,0,3,{},&groups,[](Point){return true;},
-            [&](const auto&){return std::optional{LeafTravel{coverage,1.-coverage}};},
-            [](auto,auto face){return std::optional{std::uint32_t(face)};});
-    };
-    const auto hit=trace({0,.125,1},{4,.125,1},.125);
-    check(hit && hit->attached && hit->surfaceId==0 && hit->restPoint.y==1.875,"moving leaf rest position");
-    const auto mark=[&](double coverage) {
-        return openingMarkPose(hit->restPoint,groups[0].faces[0],{coverage,1.-coverage});
-    };
-    check(mark(.125)->visible && mark(.125)->point.y==.125 && !mark(0)->visible && mark(1)->visible,
-          "mark follows opening and closing");
-    check(!trace({0,.125,1},{4,.125,1},0),"pass through fully open leaves");
+    // A live opening with contact, travel, disappearance and restored marks
+    // is exercised with both movement systems in sectorScene.
     IndexedStarfield stars;
     stars.reset(2,[](auto i){return Star{int(i)*2,0,2};});
     stars.advance({{0,0,3,1},0,0,1},[](int){return 9;},[](int z,bool){return z+2;});

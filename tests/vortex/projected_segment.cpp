@@ -1,5 +1,6 @@
 #include <vortex/render/first_person/raycast/projected_segment.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
+#include <vortex/core/math/fixed_point.h>
 #include <stdexcept>
 using namespace vortex::first_person;
 void require(bool v) {
@@ -8,6 +9,31 @@ void require(bool v) {
 }
 int main() {
     constexpr int one = 65536;
+    using vortex::math::projectFixed16;
+    constexpr auto arrow = vortex::math::scaleDirection16(20, 46341, -46341);
+    static_assert(arrow.x == 14 && arrow.y == -15);
+    constexpr auto reverse = vortex::math::scaleDirection16(-20, 46341, -46341);
+    static_assert(reverse.x == -15 && reverse.y == 14);
+    // Each term floors independently before adding or subtracting. A
+    // single rounding after rotation gives a different side and near test.
+    constexpr auto diagonal = projectFixed16(1, 1, 46341, -46341);
+    static_assert(diagonal.depth == -1 && diagonal.lateral == -1);
+    constexpr auto half = projectFixed16(1, 1, 46341, 46341);
+    static_assert(half.depth == 0 && half.lateral == 0);
+    constexpr auto side = projectFixed16(-one, one, 0, -one);
+    static_assert(side.depth == -one && side.lateral == one);
+    constexpr auto far = std::int64_t(INT32_MIN) - UINT32_MAX;
+    static_assert(projectFixed16(far, 0, -one, 0).depth == -far);
+    for (auto value : {INT64_MIN, INT64_MAX}) {
+        try {
+            projectFixed16(value, 0, -one, 0);
+            require(false);
+        } catch (const std::invalid_argument&) {}
+    }
+    try {
+        projectFixed16(0, 0, 0, one + 1);
+        require(false);
+    } catch (const std::invalid_argument&) {}
     SegmentView view{0, 0, one, 0, 256, 1, 176, 91 * one, -0xba2f, 0xb8ba, 0xba2f};
     ProjectedSegment p;
     // Horizontal depth, traversed right to left; endpoints included at native scale.

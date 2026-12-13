@@ -72,6 +72,9 @@ struct OverlayPass::State {
     explicit State(SDL_GPUDevice* d):device(d),coords{d},ui{d} {}
     SDL_GPUDevice* device;
     Storage coords,ui;
+    SDL_GPUTexture* output{};
+    int outputWidth{},outputHeight{};
+    std::vector<int> zeroMargins;
     SDL_GPUGraphicsPipeline* compose{};
     SDL_GPUSampler* sampler{};
     OverlayCoordinates mapping;
@@ -81,6 +84,7 @@ struct OverlayPass::State {
     std::vector<Uint32> data,resident;
     bool layoutUploaded{};
     ~State() {
+        if (output) SDL_ReleaseGPUTexture(device,output);
         if (compose) SDL_ReleaseGPUGraphicsPipeline(device,compose);
         if (sampler) SDL_ReleaseGPUSampler(device,sampler);
     }
@@ -141,6 +145,54 @@ bool OverlayPass::initialize() {
     }
     SDL_ReleaseGPUShader(device,vs);
     return compose!=nullptr;
+}
+
+SDL_GPUTexture* OverlayPass::compose(SDL_GPUTexture* source,const OverlayLayout& layout,const OverlayLayers& layers) {
+    auto& s=*state_;
+    if (!source || !s.device || !layout.valid()) {
+        SDL_SetError("Invalid overlay source, device or layout");
+        return nullptr;
+    }
+    const auto extent=layout.output(layers.pixels!=nullptr,layers.logicalTarget);
+    const int width=extent.width,height=extent.height;
+    if (!width || !height) {
+        SDL_SetError("Invalid overlay output");
+        return nullptr;
+    }
+    const auto release=[&](SDL_GPUTexture* texture){SDL_ReleaseGPUTexture(s.device,texture);};
+    std::unique_ptr<SDL_GPUTexture,decltype(release)> candidate(nullptr,release);
+    auto* target=s.output;
+    if (s.outputWidth!=width || s.outputHeight!=height) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type=SDL_GPU_TEXTURETYPE_2D;
+        info.format=format;
+        info.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width=width;
+        info.height=height;
+        info.num_levels=info.layer_count_or_depth=1;
+        candidate.reset(SDL_CreateGPUTexture(s.device,&info));
+        target=candidate.get();
+        if (!target) return nullptr;
+    }
+    if (!drawLayers(source,target,layout,layers)) return nullptr;
+    if (candidate) {
+        if (s.output) release(s.output);
+        s.output=candidate.release();
+    }
+    s.outputWidth=width;
+    s.outputHeight=height;
+    return target;
+}
+
+bool OverlayPass::drawLayers(SDL_GPUTexture* source,SDL_GPUTexture* target,const OverlayLayout& layout,
+                             OverlayLayers layers,const OverlayBorder* border) {
+    if (!layout.valid() || (border && !border->fits(layout))) return SDL_SetError("Invalid overlay border");
+    if (border) {
+        if (layers.pixels && !layers.edgeColors) layers.edgeColors=&border->edges;
+        return draw(source,target,layout,border->margins,layers);
+    }
+    state_->zeroMargins.resize(layout.viewRows,0);
+    return draw(source,target,layout,state_->zeroMargins,layers);
 }
 
 bool OverlayPass::draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const OverlayLayout& l,

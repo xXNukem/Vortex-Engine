@@ -1,4 +1,5 @@
-#include "indexed_scene.h"
+#include "field_scene.h"
+#include "grid_scene.h"
 #include "light_scene.h"
 #include "light_reference.h"
 #include "metal_view.h"
@@ -12,21 +13,45 @@ void require(bool ok,const char* message) {
 }
 void indexed(SDL_GPUDevice* device) {
     IndexedLightScene scene;
+    FieldScene field;
+    MetalView standard;
     using namespace vortex::gpu;
     FrameReadback capture(device);
     SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     IndexedGridScene spans(device);
-    require(target.resize(scene.width,scene.height) && spans.replace(3,2,[&](auto shape,auto zone) {
-        return std::optional{scene.material(shape,zone,nullptr)};
-    },scene.material(0,0,nullptr),0),"indexed materials");
+    require(spans.replace(3,scene.lighting(),[&](auto shape) {
+        return std::optional{scene.material(shape)};
+    },scene.material(0),0),"indexed materials");
+    const auto check=[&](IndexedLightScene& frame,const auto& expected) {
+        require(target.resize(frame.width,frame.height),"indexed frame");
+        std::vector<std::uint32_t> pixels;
+        require(spans.render(target.colorTarget(),frame.frame,frame.workers,frame.view()) &&
+                capture.capture(target.colorTarget(),frame.width,frame.height,pixels),"indexed submit");
+        require(pixels==expected,"indexed light pixels");
+    };
     for (bool right:{false,true}) {
         scene.prepare(right);
-        require(spans.beginFrame(scene.width,scene.height),"indexed frame");
-        scene.planes(nullptr,IndexedGridScene::planeInterval,&spans);
+        check(scene,indexedReference(right));
+    }
+    std::uint64_t generation{};
+    for (unsigned i=0;i<6;++i) {
+        field.update(i);
+        check(field.indexed,fieldReference(i,true));
+        require(standard.draw(field.view,field.style,nullptr,&field.wall)==fieldReference(i,false),"field RGB geometry");
+        if (i) require(generation==standard.atlasGeneration(),"light must not invalidate shared sprites");
+        generation=standard.atlasGeneration();
+    }
+    GridScene grid;
+    require(spans.replace(4,grid.tables(),[&](auto slot) {
+        return std::optional{grid.image(unsigned(slot))};
+    },grid.image(4),0),"tabulated catalog");
+    require(target.resize(grid.width,grid.height),"tabulated target");
+    for (const bool reverse:{false,true,false}) {
+        const auto view=grid.prepare(reverse);
         std::vector<std::uint32_t> pixels;
-        require(spans.submit(target.colorTarget(),scene.columns,scene.palette) &&
-                capture.capture(target.colorTarget(),scene.width,scene.height,pixels),"indexed submit");
-        require(pixels==indexedReference(right),"indexed light pixels");
+        require(spans.render(target.colorTarget(),grid.frame,grid.workers,view) &&
+                capture.capture(target.colorTarget(),grid.width,grid.height,pixels),"tabulated draw");
+        require(pixels==grid.reference(reverse),"tabulated geometry and material");
     }
 }
 }
@@ -42,7 +67,8 @@ int main() try {
     }
     vortex::TextureBank materials;
     materials.textures.push_back(scene.wall);
-    scene.style.wallContext=&materials.textures[0];
+    const vortex::first_person::WallCatalog catalog{&materials};
+    catalog.bind(scene.style);
     const auto initial=standard.draw(scene.view,scene.style,&materials);
     vortex::Texture patch{1,1,{{0,255,255}}};
     const vortex::TexturePatch edit{0,&patch,0,0};
@@ -70,18 +96,29 @@ int main() try {
         require(plain[y*32+x]==color,"absent materials and default wall resolver");
     }
     indexed(standard.device());
-    for (bool vertical:{false,true}) {
-        Room simulation(vertical);
-        RoomView view;
-        MetalView metal{RoomView::wallColor};
+    using Art=RoomSettings::Art;
+    for (bool vertical:{false,true}) for (auto art:{Art::full,Art::partial,Art::bare}) {
+        auto setup=RoomSettings::variant(vertical);
+        setup.art=art;
+        Room simulation(setup);
+        RoomView view(setup);
+        MetalView metal;
         for (unsigned tick=0;tick<18;++tick) {
             simulation.advance(tick);
             const auto& cpu=view.draw(simulation);
-            const auto& gpu=view.draw(simulation,[&](const auto& v,const auto& style)->const auto& {
-                return metal.draw(v,style);
-            });
+            const auto& gpu=metal.frame(view,simulation);
+            if (cpu!=gpu) {
+                const auto i=std::mismatch(cpu.begin(),cpu.end(),gpu.begin()).first-cpu.begin();
+                std::cerr<<"backend mismatch, vertical="<<vertical<<" art="<<int(art)<<" tick="<<tick
+                         <<" x="<<i%128<<" y="<<i/128<<" CPU="<<std::hex<<cpu[i]<<" GPU="<<gpu[i]<<'\n';
+            }
+            if (art==Art::full) require(roomSurfacePixels(gpu,tick,vertical),"device projectile and wall geometry");
             require(cpu==gpu && roomActorPixel(gpu,tick,vertical),"integrated room frame");
+            const auto snapshot=gpu;
+            require(metal.frame(view,simulation)==snapshot,"repeat device draw");
         }
+        simulation.settings.lights=simulation.settings.hud=false;
+        require(view.draw(simulation)==metal.frame(view,simulation),"optional passes disabled");
     }
     return 0;
 } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

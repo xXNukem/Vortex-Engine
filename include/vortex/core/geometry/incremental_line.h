@@ -17,6 +17,17 @@ public:
         minor_=vertical_?x:y;
         error_=2*minor_-major_;
     }
+    // Seek to a major-axis offset from the original endpoint. Return the
+    // unsigned minor-axis offset and preserve the error for subsequent steps.
+    // Deferring exact half-step ties selects the directed stroke convention.
+    // All products of two uint32 distances plus the bias fit in uint64.
+    std::uint32_t seek(std::uint32_t steps,bool deferTies=false) {
+        if (!major_) return 0;
+        const auto bias=(major_-deferTies)/2;
+        const auto position=std::uint64_t(steps)*minor_+bias;
+        error_=2*minor_-major_-deferTies+2*(std::int64_t(position%major_)-bias);
+        return std::uint32_t(position/major_);
+    }
     template<class Move> bool advance(Move&& move) {
         if (!major_) return true;
         if (!move(vertical_,vertical_?sy_:sx_)) return false;

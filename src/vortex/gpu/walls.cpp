@@ -55,7 +55,7 @@ bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared) {
     if (fs) {
         SDL_GPUVertexBufferDescription buffer{0,sizeof(Column),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
         SDL_GPUVertexAttribute attrs[] = {{0,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,0},
-            {1,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,16},{2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,32}};
+            {1,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,16},{2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,32}};
         SDL_GPUColorTargetDescription color{};
         color.format = format;
         SDL_GPUGraphicsPipelineCreateInfo p{};
@@ -161,9 +161,11 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
         if (first >= end) return true;
         auto t = s.resolve(s.context,hit);
         if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
+        const double shade=distanceShade(p.depth,s.view.wallAttenuation);
+        const int lightScale=wallLightScale(shade,first_person::wallLightGain(s.view,x,hit));
         s.walls.appendColumn({float(x),first,end,float(1/(1+hit.distance)),float(p.unclippedTop),
-            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(distanceShade(p.depth,s.view.wallAttenuation)*first_person::wallLightGain(s.view,x,hit.distance)),
-            float(t.x),float(t.firstRow),float(t.rows)},p);
+            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(shade),
+            float(t.x),float(t.firstRow),float(t.rows),float(lightScale)},p);
         return true;
     }, &state);
 }

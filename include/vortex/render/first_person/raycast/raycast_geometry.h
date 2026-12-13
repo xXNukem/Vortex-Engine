@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <limits>
 #include <vector>
 
 namespace vortex {
@@ -16,6 +17,9 @@ struct RayHit {
     std::uint16_t type; // Opaque material ID supplied by the caller.
     double segmentPosition = 0; // Fraction from vertex A to B, clamped to [0, 1].
     double textureSpan = 1.0; // Active fraction of material U; 1 for static walls.
+    // Point on the selected world segment. A manual hit without world
+    // geometry uses the camera ray when shading.
+    Point world{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN()};
 };
 
 constexpr double rayParallelTolerance = 1e-9;
@@ -31,6 +35,10 @@ struct PreparedRaySurface {
     std::uint16_t material;
     double textureSpan;
     bool facesCamera;
+    // Keep both authored anchors. Recovering a vertex from relative
+    // displacements can move it across a half-open cell boundary.
+    Point start{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN()};
+    Point finish{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct PreparedRayScene {
@@ -42,6 +50,19 @@ struct PreparedRayScene {
 
 PreparedRaySurface prepareRaySurface(Point a, Point b, Point camera,
                                      std::uint16_t material, double textureSpan);
+
+// Build the camera-relative scan in the order supplied by enumerate.
+// The synchronous source calls emit(start,end,material) per static segment.
+// Clear previous dynamic faces before adding the current openings.
+template<class Enumerate>
+void prepareStaticSurfaces(PreparedRayScene& scene,Point camera,Enumerate enumerate,std::size_t hint=0) {
+    scene.walls.reserve(hint);
+    scene.walls.clear();
+    scene.dynamicSurfaces.clear();
+    enumerate([&](Point a,Point b,std::uint16_t material) {
+        scene.walls.push_back(prepareRaySurface(a,b,camera,material,1));
+    });
+}
 
 // Append one-sided moving faces using the same geometry as opening contacts.
 // The decoder returns a visible fraction per group; face materials are IDs.

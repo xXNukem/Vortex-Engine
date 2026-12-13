@@ -42,20 +42,44 @@ private:
 // until the next mutation. Repeated reads never step particles or rebuild banks.
 class ParticleScene {
 public:
-    explicit ParticleScene(Limits limits={}) : system_(limits) {}
+    explicit ParticleScene(Limits limits={},bool enabled=true) : system_(limits),enabled_(enabled) {}
+    // Disabling drops live particles and marks immediately. The configured
+    // visual bank survives and can be reused without another upload.
+    bool enabled() const { return enabled_; }
+    void setEnabled(bool value) {
+        if (enabled_ && !value) clear();
+        enabled_=value;
+    }
     void configure(const std::vector<ParticleVisualMaterial>& materials) {
         dirty_=true;
         visuals_.configure(materials);
     }
     unsigned emit(const Burst& burst) {
+        if (!enabled_) return 0;
         dirty_=true;
         return system_.emit(burst);
     }
     // A native event may produce multiple configured bursts or impact
     // presets. Borrow the emitter during the callback only.
-    template<class Emit> void emissionBatch(Emit emit) { dirty_=true; emit(system_); }
-    void update(double seconds,CollisionQuery query={}) { dirty_=true; system_.update(seconds,query); }
+    template<class Emit> void emissionBatch(Emit emit) {
+        if (!enabled_) return;
+        dirty_=true;
+        emit(system_);
+    }
+    void update(double seconds,CollisionQuery query={}) {
+        if (system_.particles().empty()) return;
+        dirty_=true;
+        system_.update(seconds,query);
+    }
     void updateSurfaces(SurfaceQuery query) { system_.updateSurfaces(query); }
+    // Run after publishing geometry. First move live particles and deposit
+    // contacts, then resolve all attached marks, including new ones. A zero
+    // interval still tracks moving surfaces. Queries are borrowed until return.
+    // Use update and updateSurfaces separately when the clocks are independent.
+    void advance(double seconds,CollisionQuery collision,SurfaceQuery surfaces) {
+        update(seconds,collision);
+        updateSurfaces(surfaces);
+    }
     void clear() { system_.clear(); visuals_.clear(); dirty_=false; }
     const auto& particles() const { return system_.particles(); }
     const auto& decals() const { return system_.decals(); }
@@ -65,6 +89,7 @@ public:
     }
 private:
     System system_;
+    bool enabled_;
     mutable ParticleVisuals visuals_;
     mutable bool dirty_{};
 };

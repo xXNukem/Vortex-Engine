@@ -1,5 +1,6 @@
 #pragma once
 #include "vortex/core/frame_sequence.h"
+#include "vortex/core/geometry/box_contact.h"
 #include "vortex/core/geometry/slide.h"
 #include "vortex/core/geometry/incremental_line.h"
 #include "vortex/core/geometry/neighborhood.h"
@@ -21,7 +22,12 @@ struct GridMove {
     std::optional<unsigned> heading{}; // Native orientation selected by the command.
 };
 enum class ActorContact { none, terrain, occupied };
-enum class PhaseTrigger { sampled, attempt, displacement };
+// sampled leaves the phase to an independent clock, tick also animates a
+// turn-only order, attempt requires a movement probe and displacement
+// requires an effective change of position. Every GridMove repetition
+// probes occupancy, including a stationary command. A RegionActorOrder
+// without a distance or with a steering veto skips the movement probe.
+enum class PhaseTrigger { sampled, attempt, displacement, tick };
 struct GridMoveResult {
     ActorContact contact{};
     GridPosition contactPosition{};
@@ -29,43 +35,90 @@ struct GridMoveResult {
     GridActorPose pose{};
 };
 
-// A synchronous view of caller-owned row-major occupation (-1 means vacant).
-// Positions use nonnegative integral world units. The table outlives the view.
-// move commits both axes together, before attempting the next repetition.
-// The axis query sees the tentative pose. The space query sees the vacated
-// cell index. A successful placement may be mirrored into a native record.
-class ActorGrid {
+// Borrow a row-major occupation table (-1 vacant). The storage must outlive
+// the view, keep its dimensions and remain immutable during each query.
+// World positions are nonnegative integers. See tests/vortex/actor_system.cpp.
+class GridOccupancy {
 public:
-    ActorGrid(int width,int height,int units,std::vector<int>& occupants)
+    GridOccupancy(int width,int height,int units,const std::vector<int>& occupants)
         : width_(width),height_(height),units_(units),occupants_(occupants) {
         if (width<=0 || height<=0 || units<=0 || width>std::numeric_limits<int>::max()/height ||
-            occupants.size()!=std::size_t(width)*height) throw std::invalid_argument("Invalid actor grid");
+            occupants.size()!=std::size_t(width)*std::size_t(height)) throw std::invalid_argument("Invalid actor grid");
     }
+    GridOccupancy(int,int,int,const std::vector<int>&&)=delete;
     // Square proximity in cells around a world position.
     bool occupiedNear(GridPosition position,int radius) const {
         const int from=cell(position);
         if (from<0) return false;
         return anyNeighbor(width_,height_,from%width_,from/width_,radius,true,
-            [&](int x,int y){return occupants_[y*width_+x]>=0;});
+            [&](int x,int y){return occupants_[std::size_t(y*width_+x)]>=0;});
     }
+    // First eligible actor in row-major order inside a closed square of
+    // radius world units. position(id) returns an optional world position,
+    // empty for an excluded record. A vacated cell is ignored during motion.
+    template<class Position>
+    std::optional<int> firstWithin(std::int64_t x,std::int64_t y,int radius,Position position,
+                                   int vacated=-1) const {
+        if (radius<0) throw std::invalid_argument("Negative actor contact radius");
+        if (x<0 || y<0 || x/units_>=width_ || y/units_>=height_) return {};
+        const auto cells=radius/units_+int(radius%units_!=0);
+        std::optional<int> found;
+        anyNeighbor(width_,height_,x/units_,y/units_,cells,true,[&](int col,int row) {
+            const int index=row*width_+col;
+            const int id=occupants_[std::size_t(index)];
+            if (index==vacated || id<0) return false;
+            const auto candidate=position(id);
+            if (!candidate || std::abs(x-candidate->x)>radius || std::abs(y-candidate->y)>radius) return false;
+            found=id;
+            return true;
+        });
+        return found;
+    }
+protected:
+    int cell(GridPosition p) const {
+        if (p.x<0 || p.y<0 || p.x/units_>=width_ || p.y/units_>=height_) return -1;
+        return p.y/units_*width_+p.x/units_;
+    }
+    int width_,height_,units_;
+    const std::vector<int>& occupants_;
+};
+
+// Exclusive synchronous access to the borrowed table. Claim requires a
+// vacant cell. Place and release are authoritative writes for native records.
+class ActorGrid : public GridOccupancy {
+public:
+    ActorGrid(int width,int height,int units,std::vector<int>& occupants)
+        : GridOccupancy(width,height,units,occupants),cells_(occupants) {}
     bool claim(int id,GridPosition position) {
         const int to=cell(position);
-        if (id<0 || to<0 || occupants_[to]>=0) return false;
-        occupants_[to]=id;
+        if (id<0 || to<0 || occupants_[std::size_t(to)]>=0) return false;
+        cells_[std::size_t(to)]=id;
         return true;
     }
-    // Authoritative placement for loading/relocating a native record. Use
-    // claim to admit an actor only if vacant, and move for ordered collision.
+    void release(GridPosition position) {
+        const int index=cell(position);
+        if (index<0) throw std::out_of_range("Actor outside grid");
+        cells_[std::size_t(index)]=-1;
+    }
     void place(int id,std::optional<GridPosition> old,GridPosition position) {
         const int to=cell(position);
         if (to<0) throw std::out_of_range("Actor outside grid");
-        if (old) occupants_.at(cell(*old))=-1;
-        occupants_[to]=id;
+        if (id<0) throw std::invalid_argument("Negative actor id");
+        if (old) release(*old);
+        cells_[std::size_t(to)]=id;
     }
+    // Each repetition commits both axes together. Native steps up to a cell
+    // probe each tentative axis once. Longer steps additionally test each
+    // traversed cell in travel order, including staggered diagonal crossings.
+    // A veto rolls back this repetition. Publish runs after heading, occupancy
+    // and phase, also on the veto. The caller owns the source cell. Policies
+    // must not mutate the table. Invalid commands throw invalid_argument.
+    // Zero repetitions select the optional heading but neither probe nor
+    // publish. Callback failures keep the last committed placement.
     template<class Passage,class Occupied,class Publish>
     GridMoveResult move(int id,GridActorPose& actor,GridMove order,Passage passage,Occupied occupied,
                         PhaseTrigger animation,unsigned frames,Publish publish) {
-        if (order.step<0 || (animation!=PhaseTrigger::sampled && (!frames || actor.phase>=frames)))
+        if (id<0 || order.step<0 || (animation!=PhaseTrigger::sampled && (!frames || actor.phase>=frames)))
             throw std::invalid_argument("Invalid actor move");
         IncrementalLine line(order.yFirst ? order.dy : order.dx,order.yFirst ? order.dx : order.dy);
         if (order.heading) actor.heading=*order.heading;
@@ -75,25 +128,44 @@ public:
             auto next=before;
             const int from=cell(before);
             if (from<0) throw std::out_of_range("Actor outside grid");
-            const bool clear=line.advance([&](bool secondary,int sign) {
+            int sx=0,sy=0;
+            bool yFirst=false;
+            line.advance([&](bool secondary,int sign) {
                 const bool vertical=secondary!=order.yFirst;
-                auto& axis=vertical ? next.y : next.x;
-                const auto attempt=std::int64_t(axis)+sign*std::int64_t(order.step);
-                if (attempt<std::numeric_limits<int>::min() || attempt>std::numeric_limits<int>::max()) return false;
-                axis=static_cast<int>(attempt);
-                return cell(next)>=0 && passage(next,vertical,sign);
+                if (!sx && !sy) yFirst=vertical;
+                (vertical ? sy : sx)=sign;
+                return true;
             });
-            const int to=cell(next);
-            if (!clear) result.contact=ActorContact::terrain;
-            else if ((to!=from && occupants_[to]>=0) || occupied(next,from))
-                result.contact=ActorContact::occupied;
+            int remaining=order.step;
+            do {
+                int stride=remaining;
+                if (order.step>units_) {
+                    if (sx) stride=std::min(stride,toNextCell(next.x,sx));
+                    if (sy) stride=std::min(stride,toNextCell(next.y,sy));
+                }
+                const auto probe=[&](bool vertical) {
+                    const int sign=vertical ? sy : sx;
+                    if (!sign) return true;
+                    auto& axis=vertical ? next.y : next.x;
+                    const auto attempt=std::int64_t(axis)+sign*std::int64_t(stride);
+                    if (attempt>std::numeric_limits<int>::max()) return false;
+                    axis=static_cast<int>(attempt);
+                    return cell(next)>=0 && passage(next,vertical,sign);
+                };
+                const bool clear=probe(yFirst) && probe(!yFirst);
+                const int to=cell(next);
+                if (!clear) result.contact=ActorContact::terrain;
+                else if ((to!=from && occupants_[std::size_t(to)]>=0) || occupied(next,from))
+                    result.contact=ActorContact::occupied;
+                remaining-=stride;
+            } while (remaining && result.contact==ActorContact::none);
             const bool moved=result.contact==ActorContact::none;
             if (moved) {
                 place(id,before,next);
                 actor.position=next;
                 ++result.completed;
             }
-            if (animation==PhaseTrigger::attempt ||
+            if (animation==PhaseTrigger::attempt || animation==PhaseTrigger::tick ||
                 (animation==PhaseTrigger::displacement && moved && (next.x!=before.x || next.y!=before.y))) {
                 actor.phase=stepLoop(actor.phase,frames);
                 ++result.phaseSteps;
@@ -110,12 +182,11 @@ public:
         return move(id,actor,order,passage,occupied,animation,frames,[](const auto&){});
     }
 private:
-    int cell(GridPosition p) const {
-        if (p.x<0 || p.y<0 || p.x/units_>=width_ || p.y/units_>=height_) return -1;
-        return p.y/units_*width_+p.x/units_;
+    int toNextCell(int coordinate,int sign) const {
+        const int offset=coordinate%units_;
+        return sign>0 ? units_-offset : offset+1;
     }
-    int width_,height_,units_;
-    std::vector<int>& occupants_;
+    std::vector<int>& cells_;
 };
 
 // One budgeted integer-line step with per-axis commits. The second probe
@@ -195,6 +266,25 @@ PassageResult resolvePassages(Point before,Point proposed,std::size_t region,con
     return {proposed,region,false};
 }
 
+// Recheck static geometry only when a post-sweep constraint changed the
+// original proposal. Reuse the same contact settings and motion origin.
+inline Point resweepActor(const std::vector<Segment>& walls,Point start,Point swept,Point corrected,
+                          SlideSettings settings) {
+    if (corrected.x==swept.x && corrected.y==swept.y) return swept;
+    return slideCircle(walls,start,{corrected.x-start.x,corrected.y-start.y},settings);
+}
+
+// Post-sweep actor boxes. Query optional bounds by index, apply each entry
+// in order with the wall skin, then recheck the corrected path against walls.
+// Borrow geometry through return. No eligible entries preserve swept exactly.
+template<class Bounds>
+Point resolveActorBoxes(const std::vector<Segment>& walls,Point start,Point swept,SlideSettings settings,
+                        std::size_t count,BoxBoundary boundary,Bounds bounds) {
+    const auto corrected=resolveBoxEntries(start,swept,count,boundary,bounds,
+                                            [](std::size_t,BoxFace){},settings.skin);
+    return resweepActor(walls,start,swept,corrected,settings);
+}
+
 // Sweep static geometry, apply ordered portal clearances to the resulting
 // proposal, and sweep the corrected path again if any portal displaced it.
 template<class Correct>
@@ -203,9 +293,7 @@ Point sweepActor(const std::vector<Segment>& walls,Point start,Point motion,Slid
     const auto swept=slideCircle(walls,start,motion,settings);
     auto next=swept;
     for (std::size_t i=0;i<connections;++i) correct(i,next);
-    if (next.x!=swept.x || next.y!=swept.y)
-        return slideCircle(walls,start,{next.x-start.x,next.y-start.y},settings);
-    return next;
+    return resweepActor(walls,start,swept,next,settings);
 }
 
 // Advance a swept proposal through a region lookup, object correction and

@@ -14,17 +14,20 @@ add_library(vortex_cpu STATIC
     effects/stain_accumulation.cpp
     render/worker_pool.cpp
     render/first_person/scene_renderer.cpp
+    render/first_person/indexed_grid.cpp
     render/first_person/decals/decal_renderer.cpp
     render/first_person/raycast/tabulated_projection.cpp
     render/first_person/raycast/projected_segment.cpp
     render/first_person/raycast/grid_traversal.cpp
     render/first_person/raycast/raycast.cpp
     render/first_person/walls/wall_raster.cpp
+    render/first_person/walls/tabulated_walls.cpp
     render/first_person/walls/vertical_spans.cpp
     render/first_person/postprocess/fisheye_effect.cpp
     render/first_person/planes/plane_renderer.cpp
     render/first_person/planes/grid_planes.cpp
     render/first_person/planes/plane_material.cpp
+    render/first_person/sprites/indexed_actors.cpp
     render/first_person/sprites/indexed_billboards.cpp
     render/first_person/sprites/sprite_renderer.cpp)
 add_library(Vortex::CPU ALIAS vortex_cpu)
@@ -52,7 +55,7 @@ if(VORTEX_ENABLE_SDL3 AND TARGET SDL3::SDL3)
     endif()
     target_include_directories(vortex_presentation_sdl PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>" "$<INSTALL_INTERFACE:include>")
     target_compile_features(vortex_presentation_sdl PUBLIC cxx_std_17)
-    target_link_libraries(vortex_presentation_sdl PUBLIC SDL3::SDL3)
+    target_link_libraries(vortex_presentation_sdl PUBLIC SDL3::SDL3 vortex_core)
     add_library(vortex_audio_sdl STATIC audio/sdl_player.cpp)
     add_library(Vortex::AudioSDL ALIAS vortex_audio_sdl)
     target_link_libraries(vortex_audio_sdl PUBLIC Vortex::Audio SDL3::SDL3)
@@ -64,6 +67,9 @@ if(VORTEX_ENABLE_SDL3 AND TARGET SDL3::SDL3)
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>"
         "$<INSTALL_INTERFACE:include>")
     target_link_libraries(vortex_input_sdl PUBLIC vortex_core SDL3::SDL3)
+    if(APPLE)
+        target_link_libraries(vortex_input_sdl PRIVATE "-framework CoreGraphics")
+    endif()
     target_compile_features(vortex_input_sdl PUBLIC cxx_std_17)
     set_target_properties(vortex_input_sdl PROPERTIES CXX_EXTENSIONS NO)
 endif()

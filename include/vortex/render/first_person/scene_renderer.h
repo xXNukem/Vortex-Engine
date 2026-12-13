@@ -63,13 +63,33 @@ struct View {
     StaticRayGrid* grid = nullptr;
     WallAttenuation wallAttenuation{};
     double spriteReferenceHeight = 150; // Positive logical height for sprite size caps.
-    const CellLight* light=nullptr; // Optional borrowed world light, shared by every surface pass.
+    // Borrow immutable inputs through return. The field, if supplied,
+    // overrides the single light. Neither changes material residency.
+    const CellLight* light=nullptr;
+    const IndexedLightField* lightField=nullptr;
+    SceneLighting lighting() const { return {light,lightField}; }
 };
 
-inline double wallLightGain(const View& view,int column,double depth) {
-    if (!view.light) return 1.;
+// Use the selected segment, including dynamic leaves and grid hits. A ray
+// parallel to an axis retains its exact camera coordinate on the other axis.
+inline double wallLightGain(const View& view,int column,const RayHit& hit) {
+    const auto lighting=view.lighting();
+    if (!lighting) return 1.;
     const auto ray=columnRay(view.projection,column);
-    return view.light->sample(view.camera.x+depth*ray.x,view.camera.y+depth*ray.y)/255.;
+    const auto coordinate=[&](double world,double start,double direction) {
+        if (direction==0.) return start;
+        return std::isfinite(world) ? world : std::fma(hit.distance,direction,start);
+    };
+    return lighting.sample(coordinate(hit.world.x,view.camera.x,ray.x),
+                           coordinate(hit.world.y,view.camera.y,ray.y))/255.;
+}
+
+// Depth-only compatibility query. Recover the segment only for an actual
+// hit at this depth. Rendering already has the hit and never recasts.
+inline double wallLightGain(const View& view,int column,double depth) {
+    if (!view.lighting()) return 1.;
+    const auto hit=castPreparedSceneRay(view.scene,columnRay(view.projection,column));
+    return wallLightGain(view,column,hit.distance==depth ? hit : RayHit{depth,0});
 }
 
 using ColumnVisitor = bool (*)(void*, int, const RayHit&, const ProjectedColumn&);
@@ -104,6 +124,24 @@ struct SceneStyle {
     // Optional observation before and after each active sprite layer.
     void (*observeLayer)(void*, std::size_t, bool after, const std::vector<std::uint32_t>&) = nullptr;
     void* layerContext = nullptr;
+};
+
+// Optional CPU layer diagnostics. Bind before each draw. The caller keeps
+// the capture alive until render returns. Snapshot the unmodified frame
+// immediately before the selected sprite layer, then measure changed pixels
+// before postprocessing. An absent layer leaves both results empty. Serial
+// and worker rendering publish on the calling thread.
+struct LayerCapture {
+    std::vector<std::uint32_t> before;
+    std::size_t changed{};
+
+    void bind(SceneStyle&,std::size_t layer);
+    // Compare equally sized frames, throwing invalid_argument on mismatch.
+    static std::size_t differences(const std::vector<std::uint32_t>&,const std::vector<std::uint32_t>&);
+    // Number of projected bounds intersecting the viewport before occlusion.
+    static std::size_t projected(const View&,const SpriteLayer&);
+private:
+    std::size_t layer_{};
 };
 
 // Derived color and coverage belong to one rendering context. A weak key

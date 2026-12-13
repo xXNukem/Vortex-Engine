@@ -8,6 +8,7 @@
 #include "sprites/sprite_pass.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <cmath>
 #include <limits>
 
@@ -119,7 +120,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
             VORTEX_MEASURE(Walls);
             return rasterizeWallColumn(pixels, p.width, p.height, column, hit.distance,
                                        projected, material.texture, material.textureX, material.color, nullptr,
-                                       view.wallAttenuation,wallLightGain(view,column,hit.distance));
+                                       view.wallAttenuation,wallLightGain(view,column,hit));
         }();
         if (requiresDepth) {
             VORTEX_MEASURE(Depth);
@@ -152,7 +153,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         VORTEX_MEASURE(Planes);
         const Sample<Timed> sample(timing, Stage::Planes);
         planes::renderPass(pixels, view.camera,
-                           {p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight, view.wallHeight,view.light},
+                           {p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight, view.wallHeight,view.light,view.lightField},
                            *style.planes, style.planeRepeat, &buffers.wallCoverage, pool);
     }
 
@@ -170,7 +171,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         }
         VORTEX_MEASURE(Sprites);
         const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal,
-                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight,view.light};
+                                             p.eyeHeight, buffers.wallDepthColumns.data(), view.spriteReferenceHeight,view.light,view.lightField};
         for (std::size_t i = 0; i < style.layerCount; ++i) {
             const auto& layer = style.layers[i];
             if (!layer.bank || !layer.objects) continue;
@@ -218,6 +219,41 @@ bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t
     return renderScene<false>(view, style, pixels, buffers, timing);
 }
 
+std::size_t LayerCapture::differences(const std::vector<std::uint32_t>& a,const std::vector<std::uint32_t>& b) {
+    if (a.size()!=b.size()) throw std::invalid_argument("Different frame sizes");
+    std::size_t count=0;
+    for (std::size_t i=0;i<a.size();++i) count+=a[i]!=b[i];
+    return count;
+}
+
+void LayerCapture::bind(SceneStyle& style,std::size_t layer) {
+    layer_=layer;
+    before.clear();
+    changed=0;
+    style.layerContext=this;
+    style.observeLayer=[](void* context,std::size_t index,bool after,const auto& pixels) {
+        auto& self=*static_cast<LayerCapture*>(context);
+        if (index!=self.layer_) return;
+        if (!after) self.before=pixels;
+        else self.changed=differences(self.before,pixels);
+    };
+}
+
+std::size_t LayerCapture::projected(const View& view,const SpriteLayer& layer) {
+    if (!layer.bank || !layer.objects) return 0;
+    const auto& p=view.projection;
+    const sprites::Projection projection{p.width,p.height,view.planeAndSpriteFocal,p.eyeHeight,nullptr,
+                                         view.spriteReferenceHeight};
+    std::size_t count=0;
+    for (const auto& object:*layer.objects) {
+        if (object.image>=layer.bank->images.size()) continue;
+        const auto bounds=sprites::project(object,layer.bank->images[object.image],view.camera,projection);
+        if (bounds && bounds->left<p.width && bounds->left+bounds->width>0 &&
+            bounds->top<p.height && bounds->top+bounds->height>0) ++count;
+    }
+    return count;
+}
+
 RenderWorkers::RenderWorkers(unsigned threadCount)
 {
     if (threadCount == 0) threadCount = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
@@ -225,6 +261,10 @@ RenderWorkers::RenderWorkers(unsigned threadCount)
 }
 
 RenderWorkers::~RenderWorkers() = default;
+
+unsigned RenderWorkers::threadCount() const {
+    return pool_ ? pool_->threadCount() : 1;
+}
 
 bool RenderWorkers::applyFisheye(FisheyeEffect& effect,std::vector<std::uint32_t>& pixels,int width,int height) {
     return detail::FisheyePass::apply(effect,pixels,width,height,pool_.get());

@@ -4,7 +4,7 @@ Vortex provides portable Core primitives, CPU and optional GPU rendering, audio 
 
 From a source checkout, [check local instruction links](../tools/check_instruction_links.py) with `python3 tools/check_instruction_links.py .` and any other project roots under review. This checks local files and headings. Determine architectural compliance by following production calls under ARCH-013.
 
-The [installed C++17 room](../examples/room/main.cpp) exercises linked openings, occupied grid cells, actor poses and lighting. The [system coverage and validation record](arch-020.md) lists the optional entry points and production adapters. Reproduce the portable suite with `python3 tools/check_room.py`. On macOS add `--metal` for device readback and `--frames /tmp/vortex-room` for the first-person sequence.
+The [installed C++17 room](../examples/room/main.cpp) exercises linked openings, occupied grid cells, actor poses, lights, projectiles, HUD and audio. The [ARCH-021 matrix](arch-021.md) traces public systems to production calls and distinguishes current tests from [ARCH-020](arch-020.md). Run `python3 tools/check_room.py` for the portable suite, add `--sdl` for synthetic devices or use `--metal --frames /tmp/vortex-room` on macOS for device readback and the first-person sequence.
 
 ## Libraries
 

@@ -13,6 +13,10 @@ public:
     ~Device();
     bool open(SDL_Window* window, SDL_GPUShaderFormat formats,
               const char* driver = nullptr, bool debug = false);
+    // Own a device without a swapchain for offscreen rendering and readback.
+    // Initialize SDL video first. Release borrowed scene resources before
+    // destruction. A failed open leaves this object closed and reusable.
+    bool openOffscreen(SDL_GPUShaderFormat formats,const char* driver=nullptr,bool debug=false);
     // Called synchronously on the window thread only when a drawable exists.
     // The callback records and ends its own passes. All handles are borrowed.
     using Record = void (*)(void*, SDL_GPUCommandBuffer*, SDL_GPUTexture*, Uint32, Uint32) noexcept;

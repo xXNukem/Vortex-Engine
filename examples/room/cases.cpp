@@ -1,10 +1,16 @@
 #include "room_view.h"
+#include <vortex/render/first_person/render_workers.h>
 #include "mechanism_cases.h"
+#include "sector_scene.h"
+#include <vortex/core/graphics/vector_map.h>
+#include <vortex/core/graphics/grid_map.h>
 #include <vortex/world/navigation.h>
 #include "light_scene.h"
-#include "indexed_scene.h"
+#include "field_scene.h"
+#include "grid_scene.h"
 #include "light_reference.h"
 #include <vortex/core/graphics/indexed_layers.h>
+#include <vortex/core/graphics/indexed_page.h>
 #include <vortex/audio/channel_pair.h>
 #include <iostream>
 
@@ -14,7 +20,7 @@ void require(bool ok,const char* message) {
 }
 void roomCase(bool vertical,unsigned draws) {
     Room r(vertical);
-    RoomView observer;
+    RoomView observer(r.settings);
     std::array<std::uint8_t,4096> source;
     source.fill(1);
     std::array<vortex::Rgb,256> palette{};
@@ -75,26 +81,67 @@ void sequenceCase() {
     for (bool vertical:{false,true}) {
         for (unsigned draws:{0,1,3}) {
             Room room(vertical);
-            RoomView observer;
-            for (unsigned tick=0;tick<18;++tick) {
-                const auto contact=room.advance(tick);
-                const unsigned travel=tick<8 ? 4*(tick+1) : tick==8 ? 32 : tick<17 ? 4*(16-tick) : 0;
-                const int cell=tick<8 ? 6 : tick==8 ? 7 : tick==17 ? 3 : 8;
-                require(room.leaf().travel==travel && room.leaf().passable==(travel==32),"sequence passage");
-                require(room.occupancy[cell]==0 && room.occupancy[9]==1,"sequence occupancy");
-                const auto expected=tick==0 ? vortex::ActorContact::terrain :
-                                    tick==9 ? vortex::ActorContact::occupied : vortex::ActorContact::none;
-                require(contact==expected,"sequence contact");
-                const unsigned phase=(unsigned(vertical)+(tick>=8)+(tick>=9)+(tick>=17))%3;
-                require(room.actors[0].phase==phase,"sequence movement phase");
-                require(room.illumination()[7]==(tick<9 ? 210 : tick==9 ? 90 : 10),"sequence light");
-                std::vector<std::uint32_t> first;
-                for (unsigned i=0;i<draws;++i) {
-                    const auto& pixels=observer.draw(room);
-                    require(roomActorPixel(pixels,tick,vertical),"rendered integrated actor pose and light");
-                    if (i) require(pixels==first,"repeated drawing");
-                    else first=pixels;
+            RoomView observer(room.settings);
+            const unsigned impactTick=vertical ? 7 : 5;
+            for (int run=0;run<2;++run) {
+                room.reset();
+                for (unsigned tick=0;tick<18;++tick) {
+                    const auto contact=room.advance(tick);
+                    const unsigned travel=tick<8 ? 4*(tick+1) : tick==8 ? 32 : tick<17 ? 4*(16-tick) : 0;
+                    const int cell=tick<8 ? 6 : tick==8 ? 7 : tick==17 ? 3 : 8;
+                    require(room.leaf().travel==travel && room.leaf().passable==(travel==32),"sequence passage");
+                    require(room.occupancy[cell]==0 && room.occupancy[9]==1,"sequence occupancy");
+                    const auto expected=tick==0 ? vortex::ActorContact::terrain :
+                                        tick==9 ? vortex::ActorContact::occupied : vortex::ActorContact::none;
+                    require(contact==expected,"sequence contact");
+                    const unsigned phase=(unsigned(vertical)+(tick>=8)+(tick>=9)+(tick>=17))%3;
+                    require(room.actors[0].phase==phase,"sequence movement phase");
+                    const auto& light=room.lighting.pixels();
+                    require(light[7]==(tick<9 ? 210 : tick==9 ? 90 : 10),"sequence light");
+                    require(light[0]==(tick<4 ? room.settings.beacon : 10) &&
+                            light[10]==(tick>=4 && tick<7 ? room.settings.beacon : 10),"second emitter");
+                    require(room.frame==tick/2 && room.impacts==(tick>=impactTick),"ordered cues or contact");
+                    require(room.shots.size()==(tick>0 && tick<=impactTick) &&
+                            room.trails.size()==(tick>0 && tick<=impactTick+1),"flight and final pose lifetime");
+                    if (!room.trails.empty()) {
+                        const auto& p=room.trails.front();
+                        // Stop .06 before x=5 without backing up. The slower shot
+                        // already reached 4.95 on its preceding update.
+                        const double x=tick<impactTick ? 2.7+tick*room.settings.speed : vertical ? 4.95 : 4.94;
+                        require(std::abs(p.x-x)<1e-10 && p.image==(tick<impactTick?4u:5+tick-impactTick),
+                                "contact geometry and impact animation");
+                    }
+                    // Two voice slots normalize each independent sample by 1/2.
+                    const float pcm=tick==0 ? .25f : tick==1 ? -.25f : tick==impactTick ? .125f :
+                                    tick==impactTick+1 ? .0625f : 0.f;
+                    require(room.pcm==pcm,"synthetic PCM before, at and after impact");
+                    std::vector<std::uint32_t> first;
+                    for (unsigned i=0;i<draws;++i) {
+                        const auto& pixels=observer.draw(room);
+                        require(roomSurfacePixels(pixels,tick,vertical),"launch, impact or excluded wall");
+                        require(roomActorPixel(pixels,tick,vertical),"rendered integrated actor pose and light");
+                        require(pixels.at(4*128+4+2*room.frame)==(vertical ? 0x080a0fff : 0x0f0b06ff),
+                                "animated HUD overlay");
+                        if (tick>=10) for (auto color:pixels)
+                            require((color>>24)<=15 && ((color>>16)&255)<=15 && ((color>>8)&255)<=15,
+                                    "dark interval changed");
+                        if (i) require(pixels==first,"repeated drawing");
+                        else first=pixels;
+                    }
                 }
+            }
+        }
+        auto setup=RoomSettings::variant(vertical);
+        setup.audio=setup.hud=setup.lights=setup.projectiles=false;
+        for (auto art:{RoomSettings::Art::full,RoomSettings::Art::partial,RoomSettings::Art::bare}) {
+            setup.art=art;
+            Room room(setup);
+            RoomView observer(setup);
+            for (unsigned tick=0;tick<18;++tick) {
+                room.advance(tick);
+                require(!room.impacts && !room.pcm && room.trails.empty(),"inactive optional systems");
+                const auto& pixels=observer.draw(room);
+                require(pixels.size()==128*80 && (pixels.at(4*128+4)>>24)>0,"unlit or partial scene");
             }
         }
     }
@@ -137,19 +184,22 @@ void regionCase() {
     require(!run(true,-1) && commits==1,"invalid corrected region");
 }
 void lightCase() {
-    Room r(false);
+    vortex::CellLight light{2.5,1.5,1,1,10,210,90};
+    std::array<std::uint8_t,21> ambient;
+    ambient.fill(10);
     const auto row=[&] {
-        const auto cells=r.illumination();
+        std::vector<std::uint8_t> cells;
+        light.bake(cells,ambient.data(),5,3,7);
         return std::vector<std::uint8_t>(cells.begin()+5,cells.begin()+10);
     };
     require(row()==std::vector<std::uint8_t>{10,90,210,90,10},"pitched indexed light");
-    r.light.x+=1;
+    light.x+=1;
     require(row()==std::vector<std::uint8_t>{10,10,90,210,90},"moving indexed light");
-    r.light.x=-.5;
-    require(row()==std::vector<std::uint8_t>{90,10,10,10,10} && r.light.sample(.5,1.5)==90,
+    light.x=-.5;
+    require(row()==std::vector<std::uint8_t>{90,10,10,10,10} && light.sample(.5,1.5)==90,
             "off-grid emitter reaches the border");
-    r.light.enabled=false;
-    require(r.illumination()==std::vector<std::uint8_t>(15,10),"restore ambient");
+    light.enabled=false;
+    require(row()==std::vector<std::uint8_t>(5,10),"restore ambient");
     IndexedLightScene indexed;
     for (bool right:{false,true}) {
         indexed.prepare(right);
@@ -162,6 +212,77 @@ void lightCase() {
         s.light.y=right ? -4 : 4;
         require(vortex::first_person::render(s.view,s.style,image,buffers),"CPU light draw");
         require(image==lightReference(right),"standard light pixels");
+    }
+}
+// Render the same room and actors as a vector plan and a scrolling map.
+void mapCase() {
+    using namespace vortex;
+    Room room(false);
+    VectorMap plan;
+    for (auto wall:room.walls) plan.segment(wall.a,wall.b,0);
+    std::vector<std::uint32_t> pixels(61*41);
+    const PixelCanvas<std::uint32_t> canvas{{0,0,61,41},pixels};
+    const auto projection=plan.fit(canvas.box,5.5);
+    require(bool(projection),"room outline");
+    const std::vector<std::vector<MapStroke<unsigned>>> styles{{{0x559977ff}}};
+    plan.draw(*projection,canvas,styles);
+    require(pixels[20*61+5]==0x559977ff && pixels[20*61+55]==0x559977ff,"room plan boundaries");
+    struct Site { unsigned kind; double x,y; };
+    const Site sites[]{{1,2.5,1.5},{1,2.5,1.6}};
+    const auto labels=projection->labels<unsigned>(sites,{1,2,1,6,40},
+        {{30,20,3,3}},[](auto,auto){return PixelPoint{2,2};});
+    require(labels.size()==1 && labels[0].count==2,"shared portal label");
+    labels[0].draw(canvas,3u,1u,2u);
+    require(pixels[20*61+30]==3,"leader endpoint");
+    constexpr GridMap grid{{5,3},{3,3},{1,1},2};
+    IndexedLayers layers(4);
+    std::array<std::optional<MapCell>,1> marks{};
+    unsigned slot=0;
+    addMapMark(marks,slot,{2,1});
+    std::array<std::uint32_t,256> palette{};
+    palette[1]=0x223344ff; palette[2]=0xee8899ff; palette[3]=0x773311ff; palette[4]=0xffffffff;
+    for (unsigned tick=0;tick<18;++tick) {
+        room.advance(tick);
+        const auto player=room.actors[0].position;
+        const GridMapLayers config{{0,{0,0,6,6}},{1,{0,0,6,6}},{2,{}},3,0,4};
+        grid.compose(layers,config,{0,0},{player.x,player.y},{},tick,marks,[](auto){},
+            [&](int x,int y){return MapTile{std::uint8_t(room.occupancy[y*5+x]==1?2:1)};},
+            [](auto c,auto,IndexedRect cell){c.dot(cell.x,cell.y,3);},[](auto,auto){});
+        const auto& frame=layers.publish(6,6,palette);
+        // The last order changes rows. The map already spans all three
+        // rows, so the cursor moves down instead of scrolling the grid.
+        require(frame[tick==17?26:14]==palette[4] && (tick!=17 || frame[14]==palette[1]) &&
+                frame[16]==palette[tick<8?3:tick==8?1:2],
+                "tracking and contested cell on map");
+    }
+}
+void gridCase() {
+    GridScene grid;
+    std::vector<std::uint32_t> pixels;
+    std::vector<std::uint8_t> mask;
+    for (const bool reverse:{false,true,false}) {
+        const auto view=grid.prepare(reverse);
+        for (auto hit:grid.hits) {
+            require(hit.depth==163840 && hit.scale==2 && hit.x==(reverse ? 1 : 4) &&
+                    hit.y==2 && hit.column==(reverse ? 4 : 3),"projected contact");
+        }
+        for (int repeat=0;repeat<3;++repeat) {
+            require(grid.frame.render(grid.workers,view,pixels,&mask),"tabulated draw");
+            require(pixels==grid.reference(reverse),"tabulated geometry and material");
+            require(std::count(mask.begin(),mask.end(),1)==4*grid.width,"ceiling coverage before columns");
+        }
+    }
+}
+
+void fieldCase() {
+    FieldScene scene;
+    vortex::first_person::RenderBuffers buffers;
+    std::vector<std::uint32_t> pixels;
+    for (unsigned step=0;step<6;++step) {
+        scene.update(step);
+        require(vortex::first_person::render(scene.view,scene.style,pixels,buffers),"field CPU");
+        require(pixels==fieldReference(step,false),"field RGB geometry");
+        require(scene.indexed.cpu()==fieldReference(step,true),"field indexed geometry");
     }
 }
 void layersCase() {
@@ -191,6 +312,82 @@ void layersCase() {
     at[0]=1;set(0);check(true);at[1]=2;set(1);check(true);
     for (int i:{1,0}) { shown[i]=false;layers.hide(i);check(true); }
 }
+void pacedCase() {
+    // At 72 Hz every simulation update consumes four ticks. Carry an
+    // incomplete interval across irregular presentation timestamps.
+    Room room(false);
+    vortex::StepClock<std::uint16_t,72,1> timer;
+    std::array<unsigned,3> countdown{{0,1,0}};
+    unsigned tick=0;
+    for (auto ns:{1000000,150000001,150000001,480000000,1000000000})
+        require(timer.run(ns,250000000,[]{return 4u;},[&](unsigned step) {
+            vortex::countdownDigits(countdown,0,{60,72},step);
+            room.advance(tick++);
+            return true;
+        }),"paced sequence");
+    require(tick==18 && room.frame==8 && room.impacts==1 && !room.shots.size() && !room.leaf().travel &&
+            !timer.pending() && countdown==decltype(countdown){},"paced room simulation");
+}
+
+void pauseCase() {
+    namespace fp=vortex::first_person;
+    Room room(false);
+    room.advance(0);
+    RoomView observer;
+    fp::RenderWorkers workers(2);
+    fp::LayerCapture capture;
+    fp::RenderBuffers buffers;
+    int draws=0;
+    vortex::OverlayFrame pause;
+    vortex::OverlayComposer composer;
+    vortex::OverlayRequest request{RoomView::layout,vortex::OverlayKey::capturedWorld,true};
+    const auto world=[&](auto& pixels) {
+        ++draws;
+        observer.draw(room,[&](const auto& view,auto style,const auto&,const auto*)->const auto& {
+            capture.bind(style,0);
+            require(workers.threadCount()==2 && fp::LayerCapture::projected(view,style.layers[0])>0,
+                    "paused actor projection");
+            require(workers.render(view,style,pixels,buffers),"worker render");
+            return pixels;
+        });
+        return capture.changed>0 && capture.before.size()==pixels.size();
+    };
+    const auto border=vortex::OverlayBorder::sample(40,40,[](int){return 0;},[](int,bool){return 0u;});
+    vortex::IndexedPage<bool,unsigned> legend;
+    std::array<std::uint8_t,16> sheet{};
+    std::vector<int> lines{1};
+    for (int i=0;i<3;++i) {
+        const auto color=i==1 ? 0x112233ffu : 0x224466ffu;
+        if (i==1) lines.push_back(2);
+        legend.update({sheet.data(),sheet.size(),4,4},1,i==1,unsigned(i),lines,[&] {
+            auto colors=vortex::palette::generate(vortex::ChannelEncoding::upperSixBits,
+                [](unsigned index,unsigned){return index%64;});
+            vortex::palette::update(colors,0,1,vortex::ChannelEncoding::byte,[&](auto) {
+                return vortex::palette::Color{std::uint8_t(color>>24),std::uint8_t(color>>16),std::uint8_t(color>>8)};
+            });
+            return colors;
+        },[](auto canvas,int y) {
+            canvas.line(0,y,3,y,11);
+            return vortex::IndexedRect{0,y,4,1};
+        },[&](auto canvas) {
+            canvas.dot(i,3,15);
+            return vortex::IndexedRect{i,3,1,1};
+        });
+        require(legend.pixels()[4]==0x2c2c2cff && legend.pixels()[12+i]==0x3c3c3cff &&
+                (i==0 || legend.pixels()[8]==0x2c2c2cff),"indexed annotations and animation");
+        require(pause.draw(request,world,[](auto&){return true;},[&](auto& map) {
+            vortex::blitNearest(legend.pixels().data(),4,4,4,map.data(),64,4,4,0,0,1,1);
+            return true;
+        }),"modal HUD");
+        const auto* image=composer.compose(request.layout,pause.world(),&pause.image(),*request.key,&border);
+        require(image && image->front()==color && image->at(2*128)==0x2c2c2cff &&
+                image->at(6*128+2*i)==0x3c3c3cff && draws==1 && pause.retainedBase()==bool(i),
+                "modal redraw kept world");
+    }
+    const auto bare=vortex::OverlayRequest::worldOnly(request.layout.width,request.layout.height,true);
+    require(pause.draw(bare,world) && !pause.retainedBase() && pause.image().empty() &&
+            pause.draw(bare,world) && pause.retainedBase() && draws==2,"resident world without a HUD");
+}
 void audioCase() {
     vortex::ActiveClock clock(true,10);
     require(clock.sample(20)==10,"active elapsed");
@@ -199,8 +396,8 @@ void audioCase() {
     clock.focus(true,950);
     require(clock.sample(953)==3,"resume excludes inactive interval");
     vortex::audio::ChannelPair channels({1,0});
-    channels.setSamples({{{.4f,.5f,.6f}},{{.9f,.2f}},{{-.5f}}});
-    channels.replace(0,0); channels.replace(1,1);
+    channels.setSamples({{{.4f,.5f,.6f},1,{}},{{.9f,.2f},1,{}},{{-.5f},1,{}}});
+    require(channels.cues(std::array<vortex::audio::ChannelCue,2>{{{0,0},{1,1}}}),"cue batch");
     float value{};
     channels.render(&value,1);require(value==1.f,"saturated sum");
     channels.replace(1,2);channels.render(&value,1);require(value==0.f,"independent playheads");
@@ -210,14 +407,17 @@ void audioCase() {
 int main(int argc,char** argv) try {
     const std::string name=argc==2 ? argv[1] : "";
     if (name=="lateral" || name=="vertical") for (unsigned draws:{0,1,4}) roomCase(name=="vertical",draws);
-    else if (name=="combined") sequenceCase();
+    else if (name=="combined") {sequenceCase();pacedCase();}
     else if (name=="navigation") navigationCase();
-    else if (name=="regions") {regionCase();room_test::sectorMovement();}
+    else if (name=="regions") {regionCase();room_test::sectorMovement();room_test::sectorScene();}
     else if (name=="neighborhoods") room_test::neighborhoods();
     else if (name=="timing") room_test::timing();
     else if (name=="effects") room_test::leavesAndMarks();
     else if (name=="lighting") lightCase();
-    else if (name=="layers") layersCase();
+    else if (name=="grid") gridCase();
+    else if (name=="map") mapCase();
+    else if (name=="field") fieldCase();
+    else if (name=="layers") {layersCase();pauseCase();room_test::compassAndText();}
     else if (name=="audio") audioCase();
     else return 2;
     return 0;

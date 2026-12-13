@@ -59,12 +59,18 @@ std::pair<int, int> rasterizeWallColumn(
     int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation,double lightGain)
 {
     const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
-    const double shade = distanceShade(projected.depth, attenuation)*lightGain;
+    const double shade=distanceShade(projected.depth,attenuation);
+    const int scale=wallLightScale(shade,lightGain);
+    const auto pixel=[&](Rgb color) {
+        if (scale<0) return rgbaPixel(color,shade*lightGain);
+        const auto channel=[&](unsigned c){ return c*unsigned(scale)/wallLightUnit; };
+        return (channel(color.r)<<24) | (channel(color.g)<<16) | (channel(color.b)<<8) | 255u;
+    };
     const int begin = int(std::ceil(std::clamp(projected.unclippedTop, 0.0,
                                               double(height)) - 0.5));
     const int end = int(std::ceil(std::clamp(projected.unclippedBottom, 0.0,
                                             double(height)) - 0.5));
-    const auto flatPixel = rgbaPixel(baseColor, shade);
+    const auto flatPixel = pixel(baseColor);
     // VORTEX_WALL_RASTER_FASTPATH_V1: a column reuses the same 74 source texels
     // many times at high resolution. Shade each texel once, not each output pixel.
     // The original path remains for short projected walls or other texture sizes.
@@ -74,7 +80,7 @@ std::pair<int, int> rasterizeWallColumn(
     if (cachedShade) {
         for (int texelY = 0; texelY < cachedRows; ++texelY) {
             const auto color = texture->pixels[std::size_t(texelY) * texture->width + textureX];
-            shadedTexels[texelY] = rgbaPixel(color, shade);
+            shadedTexels[texelY] = pixel(color);
         }
     }
     // Full-height walls hide billboard overhang above or below the raster bounds.
@@ -112,7 +118,7 @@ std::pair<int, int> rasterizeWallColumn(
         drawRows([&](int y) {
             const int textureY=wallTextureRow(y,projected.unclippedTop,projectedHeight,texture->height);
             const auto color = texture->pixels[std::size_t(textureY) * texture->width + textureX];
-            return rgbaPixel(color, shade);
+            return pixel(color);
         });
     } else {
         drawRows([&](int) { return flatPixel; });

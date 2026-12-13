@@ -1,10 +1,109 @@
-#include "vortex/audio/mixer.h"
+#include "vortex/audio/channel_pair.h"
 
 #include <array>
 #include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace vortex::audio;
+
+void check(bool value,const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+void admission() {
+    Mixer mixer({2,2});
+    const std::vector<Sample> samples{
+        {{1,1},1,std::nullopt},{{.5f,.5f},1,Loop{0,2,2}},{{},1,std::nullopt}};
+    mixer.setSamples(samples);
+    check(!mixer.trigger(99,Trigger::sustain) && !mixer.trigger(2,Trigger::oncePerActivation),
+          "Invalid cue started");
+    check(mixer.play(0) && mixer.play(0) && !mixer.trigger(1,Trigger::oncePerActivation),
+          "Raw overlap or exhausted voice policy changed");
+    std::array<float,4> out{};
+    mixer.render(out.data(),2);
+    check(mixer.trigger(1,Trigger::oncePerActivation) && mixer.statistics(1)->requests==2,
+          "Failed admission was latched");
+    mixer.stopAll();
+    mixer.render(out.data(),2);
+    check(mixer.trigger(0,Trigger::oncePerActivation),"Episode did not start");
+    mixer.render(out.data(),2);
+    check(!mixer.trigger(0,Trigger::oncePerActivation) && mixer.statistics(0)->requests==3,
+          "Held level repeated after natural completion");
+    mixer.trigger(0,Trigger::oncePerActivation,false);
+    check(mixer.trigger(0,Trigger::oncePerActivation),"New episode failed");
+    mixer.trigger(0,Trigger::oncePerActivation,false);
+    check(!mixer.trigger(0,Trigger::ifIdle) && mixer.trigger(1,Trigger::sustain),
+          "Tail overlapped or unrelated sustain was suppressed");
+    mixer.render(out.data(),4);
+    check(mixer.statistics(0)->completed==4 && !mixer.trigger(1,Trigger::sustain) &&
+          mixer.statistics(1)->wraps==2 && mixer.trigger(0,Trigger::ifIdle),"Sustain or pulse changed");
+    mixer.trigger(1,Trigger::sustain,false);
+    check(!mixer.trigger(1,Trigger::sustain),"Release tail was doubled");
+    mixer.render(out.data(),2);
+    check(mixer.active()==0 && mixer.statistics(1)->stopped==2 && mixer.trigger(1,Trigger::sustain),
+          "Did not retry after release");
+    mixer.render(out.data(),2);
+    mixer.stopAll();
+    mixer.render(out.data(),2);
+    check(out[0]==.125f && out[1]==0 && !mixer.active(),"Global release bypassed envelope");
+    mixer.setSamples(samples);
+    check(mixer.trigger(0,Trigger::oncePerActivation) && mixer.statistics(0)->started==1,
+          "Reload retained counters or latches");
+}
+
+void batches() {
+    ChannelPair pair({1,0});
+    const std::vector<Sample> samples{
+        {{.75f,.75f,.75f},1,std::nullopt},{{.5f,.25f,-1},1,Loop{0,3,3}},{{},1,std::nullopt}};
+    pair.setSamples(samples);
+    std::array<float,1025> out{};
+    check(pair.cues(std::vector<ChannelCue>{{0,0},{1,1}}),"Pair failed to start");
+    pair.render(out.data(),1);
+    check(out[0]==1 && pair.cues(std::vector<ChannelCue>{{0,std::nullopt}}),"Pair clipping failed");
+    pair.render(out.data(),out.size());
+    for (std::size_t i=0;i<out.size();++i)
+        check(out[i]==samples[1].pcm[(i+1)%3],"Replacement moved the other cursor");
+    check(!pair.cues(std::vector<ChannelCue>{{1,2},{3,0},{0,0}}) && !pair.active(1) && pair.active(0),
+          "Invalid entry affected unrelated commands");
+    pair.setSamples({});
+    check(!pair.active(0) && !pair.replace(1,0),"Empty bank retained a channel");
+    ChannelMixer<1> mono({1,0});
+    mono.setSamples(samples);
+    const auto decode=[](int id) {
+        PlayOptions options;
+        options.gain=.5f;
+        return ChannelCue{0,id<0 ? std::nullopt : std::optional<std::size_t>(id),options};
+    };
+    check(mono.cues(std::array<int,3>{1,-1,0},decode),"Translated batch rejected");
+    mono.render(out.data(),4);
+    check(out[0]==.375f && out[2]==.375f && out[3]==0 && !mono.active(0),"Mono replacement order changed");
+}
+
+void composition() {
+    MonoTrack track(4,1.25);
+    track.mix(0,1.25,[](double){return .5f;});
+    unsigned calls=0;
+    track.mix(.49,.75,[&](double t){
+        check(t==double(calls++)/4,"Wrong local time");
+        return 1.5f;
+    });
+    track.mix(.5,.25,[](double){return -1.5f;});
+    track.mix(1.,2.,[&](double){++calls;return -3.f;});
+    track.mix(2.,2.,[&](double){++calls;return 0.f;});
+    check(calls==4 && track.finish(.75f)==std::vector<float>{.5f,.75f,.5f,.75f,-.75f} &&
+          track.finish().empty(),"Track order, extent or final clipping changed");
+    try { track.mix(-.1,1,[](double){return 0.f;}); }
+    catch (const std::invalid_argument&) { return; }
+    throw std::runtime_error("Negative offset accepted");
+}
+}
 
 int main()
 {
+    admission();
+    batches();
+    composition();
     float output[]={.75f,-.5f,.5f};
     const float contribution[]={.75f,-.75f,-.25f};
     vortex::audio::addSaturated(output,contribution,3);

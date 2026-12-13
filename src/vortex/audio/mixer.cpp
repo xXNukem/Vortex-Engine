@@ -2,9 +2,33 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace vortex::audio {
+
+MonoTrack::MonoTrack(int rate,double seconds) : rate_(rate)
+{
+    if (rate <= 0) throw std::invalid_argument("Invalid PCM rate");
+    pcm_.resize(frames(seconds));
+}
+
+std::size_t MonoTrack::frames(double seconds) const
+{
+    if (!std::isfinite(seconds) || seconds < 0) throw std::invalid_argument("Invalid PCM interval");
+    const double count = seconds * rate_;
+    if (count >= std::ldexp(1.0, std::numeric_limits<std::size_t>::digits))
+        throw std::length_error("PCM interval too long");
+    return static_cast<std::size_t>(count);
+}
+
+std::vector<float> MonoTrack::finish(float limit)
+{
+    if (!(limit >= 0 && limit <= 1)) throw std::invalid_argument("Invalid PCM peak limit");
+    for (auto& sample : pcm_) sample = std::clamp(sample, -limit, limit);
+    return std::exchange(pcm_, {});
+}
 
 Mixer::Mixer(MixerConfig config)
     : voices_(config.voiceCount),
@@ -17,19 +41,45 @@ Mixer::Mixer(MixerConfig config)
 
 void Mixer::setSamples(std::vector<Sample> samples)
 {
-    std::vector<PlaybackStats> statistics(samples.size());
-    for (std::size_t id = 0; id < samples.size(); ++id)
-        statistics[id].decodedFrames = samples[id].pcm.size();
+    setBank(samples.empty() ? Bank{} : std::make_shared<const std::vector<Sample>>(std::move(samples)));
+}
+
+void Mixer::setBank(Bank samples)
+{
+    const auto count = samples ? samples->size() : 0;
+    std::vector<PlaybackStats> statistics(count);
+    std::vector<bool> requested(count);
+    for (std::size_t id = 0; id < count; ++id)
+        statistics[id].decodedFrames = (*samples)[id].pcm.size();
     clear();
     samples_ = std::move(samples);
     statistics_ = std::move(statistics);
+    requested_ = std::move(requested);
+}
+
+bool Mixer::trigger(std::size_t id, Trigger mode, bool active, PlayOptions options)
+{
+    if (id >= sampleCount()) return false;
+    if (mode == Trigger::ifIdle) return active && !playing(id) && play(id, options);
+    if (!active) {
+        if (mode == Trigger::sustain && requested_[id]) stop(id);
+        requested_[id] = false;
+        return false;
+    }
+    if (mode == Trigger::sustain) {
+        requested_[id] = true;
+        return !playing(id) && play(id, options);
+    }
+    if (requested_[id] || !play(id, options)) return false;
+    requested_[id] = true;
+    return true;
 }
 
 bool Mixer::play(std::size_t id, PlayOptions options)
 {
-    if (id >= samples_.size() || samples_[id].pcm.empty()) return false;
+    if (id >= sampleCount() || (*samples_)[id].pcm.empty()) return false;
     ++statistics_[id].requests;
-    const auto& sample = samples_[id];
+    const auto& sample = (*samples_)[id];
     const auto* loop = sample.loop ? &*sample.loop : nullptr;
     if (loop && (loop->begin >= loop->end || loop->end > sample.pcm.size() ||
                  !loop->firstEnd || loop->firstEnd > sample.pcm.size())) return false;
@@ -51,17 +101,28 @@ bool Mixer::play(std::size_t id, PlayOptions options)
 
 void Mixer::stop(std::size_t id)
 {
+    if (id < requested_.size()) requested_[id] = false;
     for (auto& voice : voices_) if (voice.pcm && voice.id == id) voice.releasing = true;
 }
 
-void Mixer::clear() { std::fill(voices_.begin(), voices_.end(), Voice{}); }
+void Mixer::stopAll()
+{
+    std::fill(requested_.begin(), requested_.end(), false);
+    for (auto& voice : voices_) if (voice.pcm) voice.releasing = true;
+}
+
+void Mixer::clear()
+{
+    std::fill(requested_.begin(), requested_.end(), false);
+    std::fill(voices_.begin(), voices_.end(), Voice{});
+}
 
 void Mixer::setVolume(float volume)
 {
     if (std::isfinite(volume)) volume_ = std::clamp(volume, 0.0f, 1.0f);
 }
 
-std::size_t Mixer::sampleCount() const { return samples_.size(); }
+std::size_t Mixer::sampleCount() const { return statistics_.size(); }
 
 std::size_t Mixer::active() const
 {

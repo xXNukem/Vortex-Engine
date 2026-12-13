@@ -28,7 +28,7 @@ struct CoverageBlock {
 template <bool CheckCoverage>
 void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row,
                 const Texture& texture, const plane_material::Sampling& sampling,
-                const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,const CellLight* light,
+                const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,unsigned gain,
                 std::uint64_t u, std::uint64_t v, std::uint64_t du, std::uint64_t dv)
 {
     // Unsigned arithmetic reproduces one accumulator addition for every skipped column.
@@ -48,7 +48,7 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
                                              texture.width, texture.height, sampling);
         }
         auto rgb = source[uv.y * std::size_t(texture.width) + uv.x];
-        if (light) rgb=scaleLight(rgb,light->sample(row.x+x*row.stepX,row.y+x*row.stepY));
+        if (gain!=255) rgb=scaleLight(rgb,gain);
         pixels[x] = (std::uint32_t(rgb.r) << 24) | (std::uint32_t(rgb.g) << 16) |
                     (std::uint32_t(rgb.b) << 8) | 255;
     }
@@ -56,7 +56,7 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
 
 void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
                const Texture& texture, const plane_material::Sampling& sampling,
-               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,const CellLight* light)
+               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,SceneLighting lighting)
 {
     // A 32.32 texel accumulator leaves
     // less than one low bit of truncation error per column (including origin).
@@ -82,9 +82,18 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
     // In low-word units, width + 1 covers accumulated truncation.
     // Another 16 covers double rounding and the sampler's 1e-9 texel guard.
     const unsigned guard = unsigned(width) + 16;
+    const auto draw=[&](int begin,int end,bool check) {
+        visitLightSpans(row,begin,end,lighting,[&](int first,int past,unsigned gain) {
+            if (check)
+                renderSpan<true>(pixels,first,past,y,row,texture,sampling,coverage,
+                                 fixedPoint,guard,gain,u,v,du,dv);
+            else
+                renderSpan<false>(pixels,first,past,y,row,texture,sampling,coverage,
+                                  fixedPoint,guard,gain,u,v,du,dv);
+        });
+    };
     if (blocks.empty()) {
-        renderSpan<false>(pixels, 0, width, y, row, texture, sampling, coverage,
-                          fixedPoint, guard, light, u, v, du, dv);
+        draw(0,width,false);
         return;
     }
     int begin = 0;
@@ -95,13 +104,7 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
             ++i;
         } while (i < blocks.size() && blocks[i].visibility(y) == visibility);
         const int end = i == blocks.size() ? width : int(i) * blockWidth;
-        if (visibility == Visibility::Visible) {
-            renderSpan<false>(pixels, begin, end, y, row, texture, sampling, coverage,
-                              fixedPoint, guard, light, u, v, du, dv);
-        } else if (visibility == Visibility::Mixed) {
-            renderSpan<true>(pixels, begin, end, y, row, texture, sampling, coverage,
-                             fixedPoint, guard, light, u, v, du, dv);
-        }
+        if (visibility!=Visibility::Hidden) draw(begin,end,visibility==Visibility::Mixed);
         begin = end;
     }
 }
@@ -164,7 +167,7 @@ void renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
             const auto& texture = plane_material::select(materials, row->ceiling);
             if (validTexture(texture))
                 renderRow(pixels.data() + std::size_t(y) * p.width,
-                          p.width, y, *row, texture, sampling, coverage, blocks,p.light);
+                          p.width, y, *row, texture, sampling, coverage, blocks,p.lighting());
         }
     });
 }

@@ -2,8 +2,41 @@
 #include "vortex/core/graphics/texture.h"
 #include <atomic>
 #include <cstring>
+#include <map>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace vortex {
+// Synchronous reads. Publish only after all edits complete. Slot loading and
+// replacement tests are in tests/vortex/scene_resources.cpp.
+// Build an independent, sparse slot table. keyAt(slot,previous) returns
+// an optional ordered resource key. A cached key must identify immutable
+// content across both tables. Reuse the first populated previous slot and
+// load each remaining key once in new slot order. An absent key or empty
+// load result leaves a hole. Missing data can be retried on the next build.
+// Borrow previous only through return. Exceptions leave it untouched.
+template<class T,class KeyAt,class Load>
+std::vector<std::optional<T>> prepareTextureSlots(std::size_t count,KeyAt keyAt,Load load,
+                                                 const std::vector<std::optional<T>>* previous=nullptr) {
+    using Key=typename std::decay_t<decltype(keyAt(std::size_t{},false))>::value_type;
+    std::map<Key,const std::optional<T>*> cache;
+    if (previous) for (std::size_t i=0;i<previous->size();++i) {
+        const auto& slot=(*previous)[i];
+        if (!slot) continue;
+        if (const auto key=keyAt(i,true)) cache.try_emplace(*key,&slot);
+    }
+    std::vector<std::optional<T>> slots(count);
+    for (std::size_t i=0;i<count;++i) {
+        const auto key=keyAt(i,false);
+        if (!key) continue;
+        const auto entry=cache.try_emplace(*key,&slots[i]);
+        if (entry.second) slots[i]=load(*key);
+        else slots[i]=*entry.first->second;
+    }
+    return slots;
+}
+
 struct TexturePatch {
     std::size_t destination;
     const Texture* source;
@@ -46,6 +79,20 @@ struct TextureBank {
     CatalogGeneration generation;
     TextureRevision stamp(std::size_t slot) const {
         return {generation.value(),slot,textureRevision(slot)};
+    }
+    // Decode the new catalog in slot order. Copy each borrowed source before
+    // requesting the next. An absent source reserves a hole. Invalid storage
+    // or a decoding error throws without replacing the live catalog. Success
+    // publishes a new generation, invalidating all prior slot addresses.
+    template<class Decode>
+    void replaceIndexed(std::size_t count,const std::array<Rgb,256>& palette,Decode decode) {
+        TextureBank next;
+        next.textures.reserve(count);
+        for (std::size_t i=0;i<count;++i) {
+            const std::optional<IndexedTextureSource> src=decode(i);
+            next.textures.push_back(src ? src->expand(palette) : Texture{});
+        }
+        *this=std::move(next);
     }
     // Validate the entire batch before writing. Patches are applied in order
     // and may target the same region. Source textures belong to a separate bank.

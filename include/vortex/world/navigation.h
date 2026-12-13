@@ -117,4 +117,53 @@ std::optional<Waypoint<Point>> nextWaypoint(std::size_t count,std::size_t from,s
     return Waypoint<Point>{from,{}};
 }
 
+// A count and two synchronous accessors. links(node) returns the ordered
+// adjacency list. decode(edge) returns a PositionedLink in world coordinates.
+template<class Links,class Decode>
+struct PositionedGraph {
+    std::size_t count;
+    Links links;
+    Decode decode;
+};
+template<class Links,class Decode>
+PositionedGraph(std::size_t,Links,Decode)->PositionedGraph<Links,Decode>;
+
+enum class UnlocatedPortal { reject, direct };
+
+// Route across sectors, then polygons inside the reached sector. Location
+// has sector and polygon indices. locate(point, preferred sector) returns
+// an optional Location. local(sector) supplies that sector's PositionedGraph.
+// Near crossings must resolve in the destination. A far portal outside the
+// current polygons may be used directly if the caller selects that policy.
+// Missing routes return empty. All data is borrowed, stable through return.
+// See tests/vortex/actor_system.cpp for boundary and missing-route cases.
+template<class Location,class Point,class Graph,class Local,class Locate,class Cost>
+std::optional<Point> hierarchicalWaypoint(Location from,Point start,Location target,Point goal,
+        double nearDistance,const Graph& regions,Local local,Locate locate,Cost cost,
+        UnlocatedPortal outside=UnlocatedPortal::reject) {
+    const auto region=nextWaypoint(regions.count,from.sector,target.sector,start,nearDistance,
+        regions.links,regions.decode,cost,[&](const auto& link) {
+            const auto next=locate(link.exit,link.next);
+            if (!next || next->sector!=link.next) return false;
+            from=*next;
+            return true;
+        });
+    if (!region) return {};
+    if (region->point) {
+        goal=*region->point;
+        const auto entrance=locate(goal,from.sector);
+        if (!entrance || entrance->sector!=from.sector) {
+            if (outside==UnlocatedPortal::direct) return goal;
+            return {};
+        }
+        target=*entrance;
+    }
+    if (from.sector!=target.sector) return {};
+    if (from.polygon==target.polygon) return goal;
+    const auto polygons=local(from.sector);
+    const auto waypoint=nextWaypoint(polygons.count,from.polygon,target.polygon,start,nearDistance,
+        polygons.links,polygons.decode,cost,[](const auto&){return true;});
+    if (!waypoint) return {};
+    return waypoint->point.value_or(goal);
+}
 }

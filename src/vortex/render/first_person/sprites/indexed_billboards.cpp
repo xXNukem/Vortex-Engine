@@ -105,7 +105,8 @@ void prepareIndexedBillboards(
         const auto& object = placements[i];
         const auto dx = object.x - view.x;
         const auto dy = object.y - view.y;
-        const auto depth = math::fixedFloor<65536>(dx * view.dx) + math::fixedFloor<65536>(dy * view.dy);
+        const auto projected = math::projectFixed16(dx, dy, view.dx, view.dy);
+        const auto depth = projected.depth;
         if (depth < view.nearDepth || depth >= UINT32_MAX) continue;
         const int k = int(view.sizeNumerator / depth);
         if (view.scale == 1 && !k && !retainEmpty) continue;
@@ -121,8 +122,7 @@ void prepareIndexedBillboards(
         sprite.depth = std::uint32_t(depth);
         sprite.half_size = k;
         sprite.style = style ? style(i, k) : IndexedSpriteStyle{};
-        const auto lateral = math::fixedFloor<65536>(dx * view.dy) - math::fixedFloor<65536>(dy * view.dx);
-        const auto scaled = lateral * view.focalPixels;
+        const auto scaled = projected.lateral * view.focalPixels;
         // Keep the truncation at 16 fractional bits before flooring to an
         // integer center. Splitting the quotient avoids an oversized product.
         const auto offset = scaled / depth + math::fixedFloor<65536>((scaled % depth) * 65536 / depth);
@@ -141,6 +141,19 @@ void prepareIndexedBillboards(
     std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.depth > b.depth;
     });
+}
+
+void prepareIndexedSprites(const IndexedProjection& view,const Bank& bank,
+        const std::vector<IndexedPlacement>& placements,const std::vector<std::uint32_t>& primaryDepth,
+        const IndexedLighting& lighting,std::vector<IndexedBillboard>& scratch,
+        IndexedSpriteSpans& output,const SpriteStyleResolver& resolve) {
+    prepareIndexedBillboards(view,bank,placements,primaryDepth,[&](std::size_t i,int size) {
+        if (resolve) return resolve(i,size);
+        const auto& p=placements[i];
+        return IndexedSpriteStyle::shaded(lighting.at(int(math::fixedFloor<65536>(p.x)),
+                                                     int(math::fixedFloor<65536>(p.y)),size));
+    },scratch);
+    prepareIndexedSpriteSpans(view,bank,scratch,output);
 }
 
 void prepareIndexedSpriteSpans(const IndexedProjection& view, const Bank& bank,
@@ -187,6 +200,8 @@ const std::uint8_t* splitColumn(const std::uint8_t* image,int u,IndexedSplit64 s
     if (u < 0 || u >= 64 || split.horizontal < 0 || split.horizontal > 32 ||
         split.vertical < 0 || split.vertical > 32)
         throw std::invalid_argument("Indexed split coordinates");
+    if (split.empty()) return nullptr;
+    if (!image) throw std::invalid_argument("Missing opening image");
 
     const bool low = u < 32;
     const int source = low ? u + split.horizontal : u - split.horizontal;
@@ -214,12 +229,31 @@ void sampleOpeningImage(Image& image,const std::uint8_t* source,const std::array
     image.texture.pixels.resize(4096);
     std::array<std::uint8_t,64> shifted;
     for (int u=0;u<64;++u) {
-        const auto* column=pose.passable ? nullptr : splitColumn(source,u,split,shifted);
+        const auto* column=splitColumn(source,u,split,shifted);
         for (int v=0;v<64;++v) {
             const auto id=column ? column[v] : 0;
             image.indices[v*64+u]=id;
             image.texture.pixels[v*64+u]=palette[id];
         }
+    }
+}
+
+void OpeningImage::appendGroup(Bank& bank,std::size_t image,const OpeningGroups& groups,
+                               std::size_t leaf,std::vector<Instance>& output,bool shareCenter,
+                               double z,double height) {
+    const auto& group=groups.at(leaf);
+    const auto offset=groups.cell(leaf).fullOffset;
+    for (auto id:group.leaves) if (groups.bound(id)) {
+        const auto other=groups.cell(id).fullOffset;
+        if (other.x!=offset.x || other.y!=offset.y)
+            throw std::invalid_argument("Incompatible shared opening displacements");
+    }
+    const auto pose=group.pose(offset);
+    present(bank,image,pose,shareCenter);
+    if (split_.empty()) return;
+    for (auto id:group.leaves) if (groups.bound(id)) {
+        const auto p=groups.cell(id).center();
+        output.push_back({p.x,p.y,z,height,image});
     }
 }
 

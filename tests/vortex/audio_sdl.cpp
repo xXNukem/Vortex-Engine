@@ -31,9 +31,28 @@ int main()
               queue.queuedFrames() == 1 && queue.clearQueue() && queue.queuedFrames() == 0, "Queue operations failed");
         queue.close();
         check(!queue.replace(pcm, 2), "Closed queue accepted samples");
+        check(queue.openQueue(16000,1,error) && !queue.startQueue(nullptr,1,error) &&
+              !error.empty() && !queue.ready(),"Invalid prime retained device");
+        check(queue.openQueue(16000,1,error) && queue.startQueue(pcm,2,error) &&
+              error.empty(),"Queue did not recover after bad input");
+        queue.close();
+        {
+            QueuedSounds<3> sounds(.5f);
+            check(sounds.load(0,48000,{1,-1,.5f},1,0,error) &&
+                  sounds.load(1,5000,{.5f,.5f},.25f,32,error) &&
+                  !sounds.load(2,5000,{},1,0,error) && !sounds.play(2) &&
+                  !sounds.ready(3),"Partial independent bank failed");
+            check(sounds.play(0) && sounds.play(1) && sounds.play(1) &&
+                  sounds.stop(0) && sounds.setGain(.25f) && !sounds.setGain(-1),
+                  "Independent queues or shared gain failed");
+            check(!sounds.load(1,0,{1},1,0,error) && !sounds.play(1) &&
+                  sounds.play(0) && sounds.load(1,8000,{1},1,0,error) && sounds.play(1),
+                  "Failed replacement invalidated another slot or prevented retry");
+        }
         open(player);
         player.pause(true);
-        check(player.play(0), "Could not queue PCM while paused");
+        check(player.trigger(0,Trigger::sustain) && !player.trigger(0,Trigger::sustain),
+              "Could not sustain PCM while paused");
         SDL_Delay(80);
         auto stats = player.statistics(0);
         check(stats && stats->started == 1 && stats->sourceFrames == 0, "Paused callback consumed PCM");
@@ -49,9 +68,31 @@ int main()
         const auto pausedFrames = player.statistics(0)->sourceFrames;
         SDL_Delay(80);
         check(player.statistics(0)->sourceFrames == pausedFrames, "Second pause did not freeze PCM");
-        player.stop(0);
+        player.stopAll();
         player.pause(false);
         waitFor([&] { return player.statistics(0)->stopped == 1; }, "Callback did not finish release");
+
+        {
+            ChannelPlayer<2> cues({1,0});
+            auto bank=samples;
+            bank.push_back({{.5f,.5f},1,std::nullopt});
+            const std::vector<ChannelCue> start{{0,0},{1,1}};
+            check(!cues.cues(start) && !cues.active(0) && cues.open(16000,.75f,bank,error),
+                  "Device cue initialization failed");
+            cues.pause(true);
+            check(cues.cues(start) && cues.active(0) && cues.active(1) && !cues.active(2),
+                  "Paused batch not applied");
+            cues.pause(false);
+            waitFor([&] { return !cues.active(1); },"Short cue did not finish");
+            check(cues.active(0) && cues.cues(std::array<int,1>{-1},[](int) {
+                return ChannelCue{0,std::nullopt};
+            }) && !cues.active(0),"Native stop cue failed");
+            check(cues.cues(start) && !cues.open(0,1,bank,error) && !cues.active(0) &&
+                  !cues.cues(start) && cues.open(8000,1,bank,error) && cues.cues(start),
+                  "Channel replacement or failure recovery failed");
+            cues.close();
+            check(!cues.active(0) && !cues.cues(start),"Closed channel player retained its bank");
+        }
 
         Player other({1, 0});
         open(other);

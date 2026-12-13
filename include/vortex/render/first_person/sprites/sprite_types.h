@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <atomic>
+#include <iterator>
 
 namespace vortex::sprites {
 struct Image {
@@ -12,16 +13,34 @@ struct Image {
     std::vector<std::uint8_t> indices; // Index 0 alone is transparent, regardless of RGB.
 };
 
+// Borrow a complete index plane. Anchor coordinates refer to the
+// final image. Zero output dimensions select the corresponding source size.
+struct IndexedImageSource {
+    IndexedTextureSource pixels;
+    int anchorX{},anchorY{},outputWidth{},outputHeight{};
+};
+
 // Copies and replacements receive distinct residency tokens. Call version.invalidate()
-// after modifying an already resident image in place; serialize with render.
+// after changing raw storage or layout outside the editing API. Serialize with render.
+// See scene_resources.cpp, opening_system.cpp and scene_residency.cpp.
 struct BankVersion {
     BankVersion() = default;
     BankVersion(const BankVersion&) : BankVersion() {}
     BankVersion& operator=(const BankVersion&) { invalidate(); return *this; }
-    void invalidate() { value = ++sequence; }
+    void invalidate() {
+        all_=value=++sequence;
+        edits_.clear();
+    }
     std::uint64_t value = ++sequence;
     const std::uint64_t identity = value;
 private:
+    friend struct Bank;
+    void edit(std::size_t index) {
+        if (index>=edits_.size()) edits_.resize(index+1,all_);
+        edits_[index]=value=++sequence;
+    }
+    std::uint64_t all_=value;
+    std::vector<std::uint64_t> edits_;
     inline static std::atomic<std::uint64_t> sequence{0};
 };
 
@@ -32,8 +51,51 @@ struct Bank {
     // remember a separate invalidation, even if its edit throws.
     Image& editImage(std::size_t index) {
         auto& image = images.at(index);
-        version.invalidate();
+        version.edit(index);
         return image;
+    }
+    // Changes only for this slot, a catalog replacement or a global
+    // invalidation. The same monotonic sequence backs version.value.
+    std::uint64_t imageRevision(std::size_t index) const {
+        if (index>=images.size()) throw std::out_of_range("Sprite image slot");
+        return index<version.edits_.size() ? version.edits_[index] : version.all_;
+    }
+
+    // Decode records in order, copying each borrowed plane before the next
+    // callback. With a palette, prepare RGB and the zero-key mask at the same
+    // nearest-neighbour coordinates. Without one, accept native row-major
+    // indexed data only. Return the first slot and publish one revision for
+    // a nonempty batch. Invalid input throws before modifying the bank.
+    // Do not edit the bank from decode(record,ordinal) or during a draw.
+    template<class Records,class Decode>
+    std::size_t appendIndexed(const Records& records,Decode decode,
+                              const std::array<Rgb,256>* palette=nullptr) {
+        std::vector<Image> pending;
+        pending.reserve(std::size(records));
+        for (const auto& record:records) {
+            const IndexedImageSource src=decode(record,pending.size());
+            const auto& pixels=src.pixels;
+            auto& image=pending.emplace_back();
+            image.anchorX=src.anchorX;
+            image.anchorY=src.anchorY;
+            if (palette)
+                image.texture=pixels.expand(*palette,src.outputWidth,src.outputHeight,&image.indices);
+            else {
+                if (!pixels.valid() || pixels.xStride!=1 || pixels.rowStride()!=std::size_t(pixels.width) ||
+                    (src.outputWidth && src.outputWidth!=pixels.width) ||
+                    (src.outputHeight && src.outputHeight!=pixels.height))
+                    throw std::invalid_argument("Invalid native indexed sprite source");
+                image.texture.width=pixels.width;
+                image.texture.height=pixels.height;
+                image.indices.assign(pixels.indices,pixels.indices+std::size_t(pixels.width)*pixels.height);
+            }
+        }
+        const auto first=images.size();
+        if (!pending.empty()) {
+            images.insert(images.end(),std::make_move_iterator(pending.begin()),std::make_move_iterator(pending.end()));
+            version.invalidate();
+        }
+        return first;
     }
 };
 

@@ -28,13 +28,11 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
         !bounded(view.rightSlope, 2 * unit) || !bounded(view.rightClipDivisorSlope, 2 * unit) ||
         view.leftSlope >= view.rightSlope)
         throw std::invalid_argument("Segment projection");
-    auto transform = [&](Wide x, Wide y) {
-        return Endpoint{fixedProduct(x, view.dx) + fixedProduct(y, view.dy),
-                        fixedProduct(x, view.dy) - fixedProduct(y, view.dx), 0, 0, 0};
-    };
-    Endpoint a = transform(Wide(segment.ax) - view.x, Wide(segment.ay) - view.y);
-    const auto delta = transform(Wide(segment.bx) - segment.ax, Wide(segment.by) - segment.ay);
-    const Wide depthDelta = delta.z, lateralDelta = delta.lateral;
+    const auto start = math::projectFixed16(Wide(segment.ax) - view.x, Wide(segment.ay) - view.y, view.dx, view.dy);
+    Endpoint a{start.depth, start.lateral, 0, 0, 0};
+    const auto delta =
+        math::projectFixed16(Wide(segment.bx) - segment.ax, Wide(segment.by) - segment.ay, view.dx, view.dy);
+    const Wide depthDelta = delta.depth, lateralDelta = delta.lateral;
     Endpoint b{a.z + depthDelta, a.lateral + lateralDelta, 0, last, 0};
     out.firstDepth = a.z;
     const Wide center = (view.width / 2) * unit;

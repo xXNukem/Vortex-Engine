@@ -27,6 +27,10 @@ bool traceGridCells(int x,int y,int endX,int endY,AxisSample sample,Accept accep
     return true;
 }
 
+// Half-extents in world units. The sample count spans the leading edge
+// according to the host's coverage convention.
+struct GridFootprint { int transverse,leading,samples; };
+
 // Each cell has Samples discrete positions separated by Units fixed-point units.
 // A footprint covers at most one cell width. Its signed spans visit the first
 // segment before its neighbour; rejection short circuits the query.
@@ -50,6 +54,16 @@ struct GridContact {
         if (available<width)
             return probe(edge,first,available) && probe(edge,last,available-width);
         return probe(edge,last,-width);
+    }
+    // Test the footprint at a tentative axis coordinate. Positive movement
+    // probes the upper edge, zero and negative movement the lower. The same
+    // side and signed-span contract as leadingEdge applies to the callback.
+    template<class Probe>
+    static bool passage(std::int64_t axis,std::int64_t cross,int delta,GridFootprint body,Probe probe) {
+        if (body.leading<0 || (delta>0 ? axis>std::numeric_limits<std::int64_t>::max()-body.leading
+                                      : axis<std::numeric_limits<std::int64_t>::min()+body.leading))
+            throw std::invalid_argument("Invalid leading edge");
+        return leadingEdge(axis+(delta>0 ? body.leading : -body.leading),cross,body.transverse,body.samples,probe);
     }
     static bool intersectsDiagonal(bool reflected,int edge,int side,int span) {
         const auto start=std::int64_t(sample(side)),end=start+span;

@@ -52,8 +52,8 @@ bool OutputStream::openDevice(int rate, float gain, Produce produce, void* conte
 {
     close();
     error.clear();
-    if (rate <= 0) {
-        error = "Audio output needs a positive source rate and producer";
+    if (rate <= 0 || !std::isfinite(gain) || gain < 0.f) {
+        error = "Audio output needs a positive source rate and nonnegative finite gain";
         return false;
     }
     produce_ = produce;
@@ -85,6 +85,20 @@ bool OutputStream::enqueue(const float* pcm, std::size_t frames)
 {
     return stream_ && !produce_ && validPCM(pcm, frames) &&
            (!frames || SDL_PutAudioStreamData(stream_, pcm, int(frames * sizeof(float))));
+}
+
+bool OutputStream::startQueue(const float* pcm, std::size_t frames, std::string& error)
+{
+    error.clear();
+    if (!stream_ || produce_) {
+        error = "No open audio queue";
+        return false;
+    }
+    if (!validPCM(pcm, frames)) error = "Invalid queued PCM";
+    else if (enqueue(pcm, frames) && resume()) return true;
+    else error = SDL_GetError();
+    close();
+    return false;
 }
 
 bool OutputStream::replace(const float* pcm, std::size_t frames)
@@ -155,12 +169,19 @@ bool Player::play(std::size_t id, PlayOptions options)
     output_.unlock();
     return result;
 }
+bool Player::trigger(std::size_t id, Trigger mode, bool active, PlayOptions options)
+{
+    bool started = false;
+    output_.withLock([&] { started = mixer_.trigger(id,mode,active,options); });
+    return started;
+}
 void Player::stop(std::size_t id)
 {
     if (!output_.lock()) return;
     mixer_.stop(id);
     output_.unlock();
 }
+void Player::stopAll() { output_.withLock([&] { mixer_.stopAll(); }); }
 void Player::setVolume(float volume)
 {
     if (!output_.lock()) return;

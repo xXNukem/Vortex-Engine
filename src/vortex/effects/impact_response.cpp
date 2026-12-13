@@ -1,3 +1,4 @@
+#include <vortex/core/math/random.h>
 #include "vortex/effects/impact_response.h"
 
 #include <algorithm>
@@ -9,12 +10,8 @@ namespace {
 constexpr double pi=3.14159265358979323846;
 double clamp01(double x) { return std::clamp(x,0.0,1.0); }
 double lerp(double a,double b,double t) { return a+(b-a)*t; }
-std::uint32_t next(std::uint32_t& s)
-{
-    if (!s) s=0x9e3779b9u;
-    s^=s<<13;s^=s>>17;s^=s<<5;return s;
-}
-double random01(std::uint32_t& s) { return (next(s)>>8)*(1.0/16777216.0); }
+using math::random01;
+using math::xorShift32;
 bool finite(Vec3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
 Vec3 normalized(Vec3 v)
 {
@@ -98,7 +95,7 @@ ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset
         burst.maxProjectedPixels=p.maxProjectedPixels;
         burst.material=p.firstMaterial;
         burst.materialVariants=p.materialVariants;
-        burst.seed=next(seed);
+        burst.seed=xorShift32(seed);
         result.emitted+=system.emit(burst);
     }
     return result;

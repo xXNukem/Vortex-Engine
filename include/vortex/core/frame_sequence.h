@@ -38,6 +38,31 @@ struct FrameSequence {
     }
 };
 
+// A one-shot sequence backed by a caller-owned time in seconds. Use the
+// same clip for frame selection during any number of draws. Advance reports
+// completion once, after the last interval, and clamps to the duration. Set
+// the clock to zero to restart. See tests/vortex/timeline.cpp for boundaries.
+struct TimedFrames {
+    unsigned length,ticksPerFrame,ticksPerSecond;
+    double duration() const {
+        if (!length || !ticksPerFrame || !ticksPerSecond)
+            throw std::invalid_argument("Invalid clip rate");
+        return double(length)*ticksPerFrame/ticksPerSecond;
+    }
+    FrameSample sample(double seconds) const {
+        if (!(seconds>=0)) throw std::invalid_argument("Invalid playback time");
+        if (seconds>=duration()) return {length-1,true};
+        return {unsigned(std::min(seconds*ticksPerSecond/ticksPerFrame,double(length-1))),false};
+    }
+    bool advance(double& seconds,double elapsed) const {
+        if (!(seconds>=0 && elapsed>=0)) throw std::invalid_argument("Invalid playback time");
+        const auto end=duration();
+        if (seconds>=end) return false;
+        seconds=std::min(seconds+elapsed,end);
+        return seconds==end;
+    }
+};
+
 // A frame cursor driven by a rational sub-frame tick. Consecutive stages
 // may rewind the frame while retaining fractional time. With a nonzero
 // length, sample emits the endpoint once per cycle and rewinds for the next.
@@ -66,11 +91,15 @@ inline unsigned stepLoop(unsigned frame,unsigned length,bool reverse=false) {
 
 // Move one display frame towards the inclusive endpoint. Return false after
 // the endpoint has occupied its full interval. Supports forward and reverse.
-inline bool advanceToFrame(unsigned& frame,unsigned endpoint) {
+inline bool advanceToFrame(unsigned& frame,unsigned endpoint,unsigned increment) {
+    if (!increment) throw std::invalid_argument("Zero frame increment");
     if (frame==endpoint) return false;
-    if (frame<endpoint) ++frame;
-    else --frame;
+    if (frame<endpoint) frame+=std::min(increment,endpoint-frame);
+    else frame-=std::min(increment,frame-endpoint);
     return true;
+}
+inline bool advanceToFrame(unsigned& frame,unsigned endpoint) {
+    return advanceToFrame(frame,endpoint,1);
 }
 
 // A sampled instance borrows its native unsigned ordinal. An absent length
@@ -147,14 +176,35 @@ public:
         remainder_=total-whole;
         return static_cast<unsigned>(std::min(whole,double(limit)));
     }
-    // Coalesce a delayed sample and discard its overshoot.
-    bool pulse(double frames) {
-        if (!(frames>=0)) throw std::invalid_argument("Invalid sampled interval");
-        remainder_+=frames;
-        if (remainder_<1) return false;
-        remainder_=0;
-        return true;
+    // A bounded batch with tolerance expressed in input ticks, applied
+    // before division. Preserve sub-tick debt on an early boundary. Once
+    // capped, discard overshoot. Positive infinity (e.g. overflow converting
+    // a finite duration to ticks) consumes the cap. Keep period and tolerance
+    // fixed per clock.
+    unsigned takeBounded(double elapsed,unsigned limit,double period,double tolerance) {
+        if (!(elapsed>=0 && period>0 && tolerance>=0 && tolerance<period) ||
+            !std::isfinite(period) || !std::isfinite(tolerance))
+            throw std::invalid_argument("Invalid bounded period");
+        const auto total=remainder_+elapsed;
+        const double count=std::floor((total+tolerance)/period);
+        if (count>=limit) { remainder_=0;return limit; }
+        const unsigned steps=unsigned(std::max(count,0.0));
+        remainder_=total-steps*period;
+        return steps;
     }
+    // A sampled interval coalesces all elapsed time into one pulse.
+    // Period may change between calls. A triggered pulse returns the full
+    // duration and restarts the interval, without retaining its overshoot.
+    double takePulse(double elapsed,double period) {
+        if (!(elapsed>=0 && period>0) || !std::isfinite(elapsed) || !std::isfinite(period))
+            throw std::invalid_argument("Invalid sampled interval");
+        const auto total=remainder_+elapsed;
+        if (!std::isfinite(total)) throw std::overflow_error("Sampled interval overflow");
+        if (total<period) { remainder_=total; return 0; }
+        remainder_=0;
+        return total;
+    }
+    bool pulse(double frames) { return takePulse(frames,1)!=0; }
     template<class Step>
     void run(double elapsed,double period,double tolerance,Step step) {
         auto count=take(elapsed,period,tolerance);
@@ -197,12 +247,31 @@ public:
             !std::isfinite(tolerance) || tolerance<0 || tolerance>=1)
             throw std::invalid_argument("Invalid looping clock");
     }
-    bool advance(double seconds) {
+    void reset() { phase_=0; }
+    bool advance(double seconds) { return advanceScaled(seconds,1); }
+    // Period and phase can use ticks at a positive finite rate. Reduce the
+    // input in seconds before conversion to retain the host's rounding order.
+    // Ignore nonpositive/nonfinite elapsed time. Invalid rates throw.
+    bool advanceScaled(double seconds,double ticksPerSecond) {
+        if (!(ticksPerSecond>0) || !std::isfinite(ticksPerSecond))
+            throw std::invalid_argument("Invalid clock rate");
         if (!std::isfinite(seconds) || seconds<=0) return false;
         const auto before=frame();
         const double cycle=length_*period_;
-        phase_=std::fmod(phase_+std::fmod(seconds,cycle),cycle);
+        const double secondsPerCycle=cycle/ticksPerSecond;
+        if (!(secondsPerCycle>0) || !std::isfinite(secondsPerCycle))
+            throw std::overflow_error("Unrepresentable clock cycle");
+        const double next=phase_+std::fmod(seconds,secondsPerCycle)*ticksPerSecond;
+        if (!std::isfinite(next)) throw std::overflow_error("Loop phase overflow");
+        phase_=std::fmod(next,cycle);
         return frame()!=before;
+    }
+    // A one-sided trigger inside the current cycle. Tolerance applies only
+    // to the requested frame, never to the wrap. See tests/vortex/timeline.cpp.
+    bool reached(unsigned index,double toleranceTicks=0) const {
+        if (index>=length_ || !(toleranceTicks>=0 && toleranceTicks<period_))
+            throw std::invalid_argument("Invalid loop threshold");
+        return phase_+toleranceTicks>=index*period_;
     }
     unsigned frame() const {
         return FrameSequence{length_,Playback::loop}.sample(

@@ -17,6 +17,8 @@ public:
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
 
+    unsigned threadCount() const { return 1u+static_cast<unsigned>(threads_.size()); }
+
     using Task = void (*)(const void*, std::size_t, std::size_t);
     void run(std::size_t count, std::size_t grain, Task task, const void* context);
 

@@ -2,6 +2,7 @@
 
 #include "vortex/core/graphics/texture.h"
 
+#include <cmath>
 #include <utility>
 
 namespace vortex {
@@ -30,6 +31,15 @@ inline int wallTextureRow(int y,double top,double height,int rows) {
 }
 
 std::uint32_t rgbaPixel(Rgb color, double shade = 1.0);
+
+// Fractional lighting combines attenuation with the byte gain in Q16.
+// A neutral attenuation therefore gives exactly channel * gain / 255.
+// The product fits a shader uint and the factor fits binary32 exactly.
+// Unit gain (and legacy gains outside [0,1]) retain the original shading.
+constexpr unsigned wallLightUnit=255u*65536u;
+inline int wallLightScale(double attenuation,double gain) {
+    return gain>=0 && gain<1 ? int(std::lround(attenuation*gain*wallLightUnit)) : -1;
+}
 
 // The caller resolves a valid texture column or supplies a flat base color.
 // A depth buffer, when present, receives the unclamped hit distance.

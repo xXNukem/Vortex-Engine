@@ -4,10 +4,24 @@
 #include <functional>
 #include <array>
 #include <tuple>
+#include <vector>
 #include <cstddef>
 #include <cstdint>
 
 namespace vortex {
+// Largest centred viewport in output pixels. Keep the two aspect factors
+// separate to preserve a caller's multiplication/division order. Empty on
+// invalid input. See presentation_sdl and core_geometry.
+struct FrameRect { float x{},y{},width{},height{}; };
+inline FrameRect centeredFrame(int width,int height,float aspectWidth,float aspectHeight=1.f) {
+    if (width<=0 || height<=0 || !(aspectWidth>0) || !(aspectHeight>0) ||
+        !std::isfinite(aspectWidth) || !std::isfinite(aspectHeight)) return {};
+    const float w=std::min(float(width),float(height)*aspectWidth/aspectHeight);
+    const float h=w*aspectHeight/aspectWidth;
+    if (!(w>0 && h>0 && std::isfinite(h))) return {};
+    return {(width-w)*.5f,(height-h)*.5f,w,h};
+}
+
 // Rotate one texel toward the first position along a strided image line.
 // Each disjoint plane starts at its first participating texel and has the
 // same stride in elements (negative for reverse traversal). All count texels

@@ -1,5 +1,6 @@
 #pragma once
 #include "vortex/core/geometry/opening_groups.h"
+#include "vortex/core/graphics/indexed_lighting.h"
 
 #include "vortex/render/first_person/sprites/sprite_types.h"
 #include "vortex/render/first_person/vertical_spans.h"
@@ -34,6 +35,10 @@ struct IndexedPlacement {
 struct IndexedSpriteStyle {
     const std::uint8_t* translation{}; // Optional borrowed 256-byte table.
     std::optional<std::uint8_t> oddCellColor; // Replace nonzero translated samples on odd logical cells.
+
+    static IndexedSpriteStyle shaded(IndexedShade shade,std::optional<std::uint8_t> odd={}) {
+        return {shade.translation,odd};
+    }
 
     // Source index zero always preserves the destination. Ordinary translated
     // zero is a visible palette entry. Coordinates are logical pixel indices.
@@ -87,6 +92,15 @@ struct IndexedSpriteSpans {
 void prepareIndexedSpriteSpans(const IndexedProjection&, const Bank&,
                                const std::vector<IndexedBillboard>&, IndexedSpriteSpans& output);
 
+// Project and compose the entire ordered batch. The default resolver uses
+// the placement's signed 16.16 cell and native projected height. The optional
+// resolver can instead supply a stored selector, live translation or mask.
+// Sources are borrowed through return. Reuse scratch and output between calls.
+void prepareIndexedSprites(const IndexedProjection&,const Bank&,const std::vector<IndexedPlacement>&,
+    const std::vector<std::uint32_t>& primaryDepth,const IndexedLighting&,
+    std::vector<IndexedBillboard>& scratch,IndexedSpriteSpans& output,
+    const SpriteStyleResolver& resolve={});
+
 // Append one prepared placement at its position in a mixed draw list. The caller
 // initializes output.columns to the physical width and keeps the bank immutable.
 void appendIndexedSpriteSpans(const IndexedProjection&, const Bank&, const IndexedBillboard&,
@@ -106,6 +120,8 @@ void appendIndexedColumn64(const std::uint8_t* indices, const IndexedSpriteStyle
 struct IndexedSplit64 {
     int horizontal{}, vertical{};
     bool shareCenterColumn{};
+    bool retracted{}; // Explicit endpoint, even for an unshifted/animated image.
+    bool empty() const { return retracted || horizontal==32 || vertical==32; }
 };
 
 // Convert a sampled opening to the 64-texel split used by both ordered
@@ -114,7 +130,7 @@ struct IndexedSplit64 {
 inline IndexedSplit64 openingSplit(const OpeningPose& pose,bool shareCenter=false) {
     if (!(pose.offset.x>=0 && pose.offset.x<=32 && pose.offset.y>=0 && pose.offset.y<=32))
         throw std::invalid_argument("Invalid indexed opening offset");
-    return {int(pose.offset.x),int(pose.offset.y),shareCenter && !pose.passable};
+    return {int(pose.offset.x),int(pose.offset.y),shareCenter && !pose.passable,pose.passable};
 }
 
 // Sample a column-major keyed panel into a row-major sprite image. The
@@ -125,7 +141,8 @@ void sampleOpeningImage(Image&,const std::uint8_t* source,const std::array<Rgb,2
 
 // A retained opening image for standard scenes. Configure once with a pinned
 // 64x64 source and palette. Present any number of times per simulation tick.
-// Call invalidate() after editing the source or palette. Bank revisions are detected.
+// Call invalidate() after editing the source or palette. Revisions are tracked
+// per slot, so multiple openings can share one bank without evicting each other.
 class OpeningImage {
 public:
     OpeningImage(const std::array<std::uint8_t,4096>& source,const std::array<Rgb,256>& palette)
@@ -133,22 +150,27 @@ public:
     void invalidate() { revision_=0; }
     void present(Bank& bank,std::size_t index,const OpeningPose& pose,bool shareCenter=false) {
         const auto split=openingSplit(pose,shareCenter);
-        if (revision_==bank.version.value && index==index_ && split.horizontal==split_.horizontal &&
+        if (revision_==bank.imageRevision(index) && index==index_ && split.horizontal==split_.horizontal &&
             split.vertical==split_.vertical && split.shareCenterColumn==split_.shareCenterColumn &&
-            pose.passable==open_) return;
+            split.retracted==split_.retracted) return;
         sampleOpeningImage(bank.editImage(index),source_.data(),palette_,pose,shareCenter);
         split_=split;
-        open_=pose.passable;
         index_=index;
-        revision_=bank.version.value;
+        revision_=bank.imageRevision(index);
     }
+    // Sample one shared image and append cell-centred billboards in link
+    // order, skipping passive links and retracted groups. All driven leaves
+    // must use the same displacement and a configured cell. Coordinates,
+    // elevation and height are in cells. As for present(), serialize changes
+    // to the borrowed bank and keep the sources alive through the last call.
+    void appendGroup(Bank& bank,std::size_t image,const OpeningGroups& groups,std::size_t leaf,
+                     std::vector<Instance>& output,bool shareCenter=false,double z=0,double height=1);
 private:
     const std::array<std::uint8_t,4096>& source_;
     const std::array<Rgb,256>& palette_;
     std::uint64_t revision_{};
     std::size_t index_{};
     IndexedSplit64 split_{};
-    bool open_{};
 };
 
 // As appendIndexedColumn64, sampling column u (0..63) of a borrowed,

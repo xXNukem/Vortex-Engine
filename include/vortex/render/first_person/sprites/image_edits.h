@@ -25,11 +25,11 @@ inline bool copyImageRegion(Bank& bank,std::size_t destination,std::size_t sourc
         const auto* colors=src.texture.pixels.data()+from;
         if (std::equal(indices,indices+width,dst.indices.data()+to) &&
             std::memcmp(colors,dst.texture.pixels.data()+to,width*sizeof(Rgb))==0) continue;
+        if (!changed) bank.editImage(destination);
         std::copy_n(indices,width,dst.indices.data()+to);
         std::copy_n(colors,width,dst.texture.pixels.data()+to);
         changed=true;
     }
-    if (changed) bank.version.invalidate();
     return true;
 }
 
@@ -41,8 +41,8 @@ inline bool rotateImageColumn(Bank& bank,std::size_t index,int x,int y,int lengt
         length<0 || length>image.texture.height || y>image.texture.height-length) return false;
     if (length<2) return true;
     const auto first=std::size_t(y)*image.texture.width+x;
+    bank.editImage(index);
     rotateTexelLine(length,image.texture.width,image.indices.data()+first,image.texture.pixels.data()+first);
-    bank.version.invalidate();
     return true;
 }
 

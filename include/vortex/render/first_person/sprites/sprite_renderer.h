@@ -15,7 +15,11 @@ struct Projection {
     // The array has width entries and is used only with DepthInput::NoNaN.
     const double* columnDepthLimit = nullptr;
     double referenceHeight = 150; // Positive logical height used by maxProjectedPixels.
+    // Borrow immutable inputs through return. The field, if supplied,
+    // overrides the single light. Neither changes material residency.
     const CellLight* light=nullptr;
+    const IndexedLightField* lightField=nullptr;
+    SceneLighting lighting() const { return {light,lightField}; }
 };
 
 struct Rectangle {

@@ -1,88 +1,93 @@
 #pragma once
-#include <vortex/core/graphics/cell_light.h>
-#include <vortex/render/first_person/indexed_columns.h>
-#include <vortex/render/first_person/sprites/indexed_billboards.h>
-#include <vortex/render/first_person/planes/grid_planes.h>
+#include <vortex/render/first_person/indexed_grid.h>
 
-// Four cell columns. The ceiling, floor, wall and two instances of one
-// billboard use the same source textures on both sides of the room.
+// Each family shares one source image. Author only the palette, the lookup
+// tables and the native projections. Lighting selects all resident variants.
 class IndexedLightScene {
 public:
-    using Surface=vortex::first_person::IndexedColumnSurface;
-    static constexpr int width=4,height=8;
+    const int width;
+    static constexpr int height=8;
     std::array<std::uint32_t,256> palette{};
-    std::array<std::array<std::uint8_t,256>,2> tables{};
-    std::array<std::uint8_t,4> texels{1,2,3,4};
-    vortex::CellLight light{1,3,2,0,10,210,90};
-    vortex::first_person::IndexedColumns columns;
+    vortex::first_person::IndexedGridFrame frame;
     vortex::first_person::RenderWorkers workers{2};
-    IndexedLightScene() {
+    explicit IndexedLightScene(int columns=4) : width(columns),view_{{},palette,{},this,
+        [](const void*,int,int) { return vortex::first_person::GridTiles{0,1}; },
+        [](const void* ctx,unsigned slot){return static_cast<const IndexedLightScene*>(ctx)->material(slot);}} {
+        if (width!=4 && width!=8) throw std::invalid_argument("No projection for this fixture");
+        for (unsigned i=0;i<texels_.size();++i) texels_[i].fill(std::uint8_t(i+1));
+        view_.panorama=material(0);
+        // Two fixed camera profiles use the same eight tabulated directions.
+        for (int i=4-width/2;i<4+width/2;++i) directions_.push_back({headings_[i],0,unit});
         auto& image=bank_.images.emplace_back();
         image.texture.width=image.texture.height=64;
         image.indices.assign(4096,0);
-        // Only the right half of the two-pixel-wide projected sprite is opaque.
-        for (int y=0;y<64;++y) std::fill_n(image.indices.begin()+64*y+32,32,4);
-        for (unsigned i=0;i<256;++i) {
-            tables[0][i]=i;
-            tables[1][i]=i;
-        }
-        for (unsigned bright=0;bright<2;++bright) {
-            const unsigned v=bright ? 210 : 10;
+        // Only the left half of the two-pixel-wide projected sprite is opaque.
+        for (int y=0;y<64;++y) std::fill_n(image.indices.begin()+64*y,32,4);
+        constexpr unsigned gains[]{10,90,210,147};
+        for (unsigned table=0;table<4;++table) {
+            const unsigned v=gains[table];
+            selectors_[v][0]=std::uint8_t(table);
             for (unsigned shape=1;shape<=4;++shape) {
-                const auto n=4*bright+shape;
-                tables[bright][shape]=n;
+                const auto n=4*table+shape;
+                tables_[table][shape]=std::uint8_t(n);
                 palette[n]=((shape==3 || shape==4 ? v : 0)<<24) |
                            ((shape==1 || shape==4 ? v : 0)<<16) |
                            ((shape==2 || shape==4 ? v : 0)<<8) | 255;
             }
         }
     }
-    vortex::IndexedMaterial material(unsigned shape,unsigned bright,const std::uint32_t* colors) const {
-        return {&texels[shape],1,1,colors,tables[bright].data()};
+    IndexedLightScene(const IndexedLightScene&)=delete;
+    vortex::IndexedLighting lighting() const { return {selectors_,tables_}; }
+    vortex::IndexedMaterial material(unsigned shape) const {
+        return {texels_.at(shape).data(),2,2,palette.data()};
     }
     void prepare(bool right) {
-        light.x=right ? 3 : 1;
-        // Projected native geometry. The two billboards stand in cells 1 and 3.
-        constexpr int unit=65536;
-        const vortex::sprites::IndexedProjection camera{7*unit/2,5*unit/2,0,unit,width,height,1,1,unit,unit};
-        const std::vector<vortex::sprites::IndexedPlacement> placements{
-            {3*unit/2,7*unit/2,0},{7*unit/2,7*unit/2,0}};
-        vortex::sprites::prepareIndexedBillboards(camera,bank_,placements,std::vector<std::uint32_t>(width,UINT32_MAX),
-            [&](auto index,int) {
-                const auto& p=placements[index];
-                return vortex::sprites::IndexedSpriteStyle{tables[zone(p.x/unit,p.y/unit)].data(),{}};
-            },billboards_);
-        vortex::sprites::prepareIndexedSpriteSpans(camera,bank_,billboards_,sprites_);
-        columns.prepare(width,height,[](int){return 0;},[](int,int)->std::optional<Surface>{return {};},
-            [&](int x)->std::optional<Surface> {
-                const auto variant=zone(x,3);
-                return Surface{{4u+variant,0,&texels[2],1,tables[variant].data()},{3,5,3,0,0,1,0},{}};
-            },sprites_.columns);
+        std::array<std::uint8_t,16> ambient;
+        ambient.fill(10);
+        const int x=right ? 2 : 0;
+        local_.publish({4,4,4},ambient.data(),
+                       std::array<vortex::LightEmitter,2>{{{x,3,0,210},{x+1,3,0,210}}});
+        prepare(local_,3,1,3);
     }
-    void planes(const vortex::first_person::GridPlaneTarget* target,
-                vortex::first_person::GridPlaneVisitor visitor=nullptr,void* context=nullptr) {
+    void prepare(const vortex::IndexedLightField& field,int row,int a,int b) {
         using namespace vortex::first_person;
-        const int distances[]{65536,65536,65536,65536};
-        const GridPlaneView view{4,5,width,height/2,1,2*65536,2*65536,0,65536,1,1,0,1,false,distances};
-        const GridPlanePolicy policy{this,[](void* data,int x,int y,int) {
-            auto& fixture=*static_cast<IndexedLightScene*>(data);
-            const auto v=fixture.zone(x,y);
-            return GridPlaneMaterials{0,1,v ? std::optional{0u} : std::nullopt,fixture.material(0,v,fixture.palette.data()),
-                                           fixture.material(1,v,fixture.palette.data()),0};
-        },nullptr};
-        renderGridPlanes(view,policy,scratch_,workers,target,visitor,context);
+        // Look north. The wall is two cells away, its near face samples
+        // the lit row. Both actors stand in that row in front of the wall.
+        const GridWallPolicy map{&row,[](const void* data,int,int y) {
+            return y==*static_cast<const int*>(data)+1 ?
+                GridWallCell{1,GridCellShape::full,false} : GridWallCell{};
+        },[](const void*,int,int,int,unsigned){return 2;},nullptr,lighting().withField(field)};
+        const GridWallProfile profile{width,row+2,height/2,1,unit,unit/2,2};
+        const GridTrace trace{profile,map,slopes_,9,directions_,seen_.data(),seen_.size(),hits_};
+        view_.planes={width,row+2,width,height/2,1,width/2*unit,(row-1)*unit,0,0,1,2,0,1,false,distances_};
+        const vortex::sprites::IndexedActorBatch actors{bank_,2,{0,4,4},[=](std::size_t i) {
+            return vortex::sprites::IndexedActor{{(i?b:a)*unit+unit/2,row*unit,0,0}};
+        }};
+        frame.prepare(workers,view_,trace,{},[&](const auto& scene)->const auto& {
+            return layer_.prepare(scene,actors);
+        });
     }
+    const vortex::first_person::IndexedGridView& view() const { return view_; }
     std::vector<std::uint32_t> cpu() {
-        std::vector<std::uint32_t> pixels(width*height);
-        const vortex::first_person::GridPlaneTarget target{pixels.data(),nullptr,material(0,0,palette.data())};
-        planes(&target);
-        if (!columns.compose(workers,palette,pixels)) throw std::runtime_error("Indexed composition failed");
+        std::vector<std::uint32_t> pixels;
+        if (!frame.render(workers,view(),pixels)) throw std::runtime_error("Indexed composition failed");
         return pixels;
     }
 private:
-    unsigned zone(int x,int y) const {return light.sample(x+.5,y+.5)==210;}
+    std::array<std::array<std::uint8_t,1>,256> selectors_{};
+    std::array<vortex::IndexTranslation,4> tables_{};
+    std::array<std::array<std::uint8_t,4>,3> texels_{};
+    static constexpr int unit=65536;
+    // Slopes at lateral offsets +/-0.5, 1.5, 2.5 and 3.5 over two cells.
+    inline static constexpr int slopes_[]{0,4*unit,4*unit/3,4*unit/5,4*unit/7,
+                                          7*unit/4,5*unit/4,3*unit/4,unit/4};
+    inline static constexpr std::uint16_t headings_[]{14,15,16,17,1,2,3,4};
+    inline static constexpr int distances_[]{unit,unit,unit,unit};
+    std::vector<vortex::first_person::FixedDirection> directions_;
+    std::vector<vortex::first_person::GridWallHit> hits_;
+    std::array<std::atomic_bool,40> seen_{};
+    vortex::first_person::IndexedGridView view_;
+    vortex::IndexedLightField local_;
     vortex::sprites::Bank bank_;
-    std::vector<vortex::sprites::IndexedBillboard> billboards_;
-    vortex::sprites::IndexedSpriteSpans sprites_;
-    vortex::first_person::GridPlaneScratch scratch_;
+    vortex::sprites::IndexedActorLayer layer_;
 };

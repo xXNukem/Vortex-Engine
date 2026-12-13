@@ -1,7 +1,6 @@
 #pragma once
 #include "vortex/core/graphics/indexed_light_grid.h"
 #include "vortex/core/graphics/texture.h"
-#include <array>
 
 namespace vortex {
 // One square emitter in world units. (x,y) is the centre of its cell. Inner
@@ -18,35 +17,60 @@ struct CellLight {
     unsigned centerGain() const { return enabled ? center : base; }
     unsigned neighborGain() const { return enabled ? neighbor : base; }
 
+    // Compare world coordinates directly. Subtracting the centre from the
+    // sample can round a point on the included side onto the excluded edge.
+    int band(double value,double origin) const {
+        const double inner=cellSize*.5,outer=cellSize*(radius+.5);
+        if (value<origin-outer) return -2;
+        if (value<origin-inner) return -1;
+        if (value<origin+inner) return 0;
+        return value<origin+outer ? 1 : 2;
+    }
     std::uint8_t sample(double worldX,double worldY) const {
         if (!enabled) return base;
-        const double dx=worldX-x,dy=worldY-y;
-        const auto inside=[&](double half){return dx>=-half && dx<half && dy>=-half && dy<half;};
-        if (inside(cellSize*.5)) return center;
-        return inside(cellSize*(radius+.5)) ? neighbor : base;
+        const int distance=std::max(std::abs(band(worldX,x)),std::abs(band(worldY,y)));
+        return distance==0 ? center : distance==1 ? neighbor : base;
     }
 
     // Grid origin denotes the lower edge of cell (0,0). The emitter centre
     // must coincide with a cell centre. The ambient image is pitched bytes.
+    // The single-emitter convention replaces ambient even when it darkens.
     void bake(std::vector<std::uint8_t>& output,const std::uint8_t* ambient,int width,int height,
               int pitch,double originX=0,double originY=0,bool apply=true) const {
-        if (!(cellSize>0) || radius<0) throw std::invalid_argument("Invalid light footprint");
+        if (radius<0) throw std::invalid_argument("Invalid light footprint");
+        detail::copyLightGrid(output,ambient,{width,height,pitch,cellSize,originX,originY});
         const auto col=std::floor((x-originX)/cellSize),row=std::floor((y-originY)/cellSize);
-        const bool active=enabled && apply && col>=0 && col<width && row>=0 && row<height;
-        const std::pair<int,int> cell=active ? std::pair{int(col),int(row)} : std::pair{-1,-1};
-        prepareIndexedLightGrid(output,ambient,width,height,pitch,radius,&cell,&cell+1,
-            [](auto p){return p;},[&](auto& value){value=center;return true;},[&](auto){return neighbor;});
-        // An external emitter can overlap border cells even without a center
-        // inside the published grid. Native indexed lists retain their skip policy.
-        if (enabled && apply && !active && col>=-double(radius) && col<double(width)+radius &&
-            row>=-double(radius) && row<double(height)+radius) {
-            anyNeighbor(width,height,std::int64_t(col),std::int64_t(row),radius,false,[&](int cx,int cy) {
-                output[std::size_t(cy)*width+cx]=neighbor;
-                return false;
-            });
-        }
+        if (enabled && apply && col>=-double(radius) && col<double(width)+radius &&
+            row>=-double(radius) && row<double(height)+radius)
+            detail::illuminate(output,width,height,std::int64_t(col),std::int64_t(row),radius,true,
+                [&](auto& value){value=center;return true;},[&](auto){return neighbor;});
     }
 };
+
+// Borrowed for one synchronous draw. A published field takes priority over
+// the optional single emitter. No source leaves historical rendering intact.
+struct SceneLighting {
+    const CellLight* light{};
+    const IndexedLightField* field{};
+
+    explicit operator bool() const { return field || light; }
+    std::uint8_t sample(double x,double y) const {
+        if (field) return field->sampleWorld(x,y);
+        return light ? light->sample(x,y) : 255;
+    }
+    // Monotonic coordinates identify constant-intensity rectangles. Used for
+    // exact plane intervals, including both sides of the exterior.
+    std::pair<int,int> region(double x,double y) const {
+        if (field) {
+            const auto& g=field->grid();
+            return {g.cell(x,g.originX,g.width),g.cell(y,g.originY,g.height)};
+        }
+        if (light && light->enabled) return {light->band(x,light->x),light->band(y,light->y)};
+        return {};
+    }
+};
+
+// Byte gain in [0,255]. Round once toward zero, including exact multiples.
 inline Rgb scaleLight(Rgb color,unsigned gain) {
     return {std::uint8_t(color.r*gain/255),std::uint8_t(color.g*gain/255),std::uint8_t(color.b*gain/255)};
 }

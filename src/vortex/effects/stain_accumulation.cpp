@@ -1,3 +1,4 @@
+#include <vortex/core/math/random.h>
 #include "vortex/effects/effect_system.h"
 
 #include <algorithm>
@@ -13,12 +14,8 @@ constexpr double tileWorld = 96.0;
 constexpr double pi = 3.14159265358979323846;
 constexpr int resolution=StainLayer::resolution;
 
-std::uint32_t randomWord(std::uint32_t& s)
-{
-    if (!s) s=0x9e3779b9u;
-    s^=s<<13;s^=s>>17;s^=s<<5;return s;
-}
-double random01(std::uint32_t& s) { return (randomWord(s)>>8)*(1.0/16777216.0); }
+using math::random01;
+using math::xorShift32;
 struct UV { double u=0,v=0; };
 UV coords(Vec3 p, Vec3 normal, Surface surface)
 {
@@ -117,9 +114,9 @@ void System::stamp(const Decal& mark)
     const double sy=std::clamp(mark.height/std::max(mark.width,mark.height),.32,1.0);
     const double c=std::cos(a),s=std::sin(a);
     const auto place=[&](unsigned slot,double x,double y,double rx,double ry,unsigned strength) {
-        const double shade=double(randomWord(rng)%8);
+        const double shade=double(xorShift32(rng)%8);
         strokes[slot]={hit.u+x*c-y*s,hit.v+x*s+y*c,rx*sx,ry*sy,a+pi*(random01(rng)-.5)*.24,
-            strength,std::uint8_t(shade),randomWord(rng)};
+            strength,std::uint8_t(shade),xorShift32(rng)};
     };
     // Outpost 33's one center, eight displaced lobes and twelve satellites.
     // Smaller center / stronger asymmetry prevents a dominant oval silhouette.

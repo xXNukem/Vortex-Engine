@@ -114,9 +114,17 @@ install(FILES
 
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vortex_room_isolation COMMAND "${Python3_EXECUTABLE}"
+        -B "${PROJECT_SOURCE_DIR}/tools/test_check_room.py")
+    set_tests_properties(vortex_room_isolation PROPERTIES LABELS portable)
     add_test(NAME vortex_installed_room COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/check_room.py" --engine-build "${PROJECT_BINARY_DIR}" --config "$<CONFIG>")
     set_tests_properties(vortex_installed_room PROPERTIES LABELS portable)
+    if(TARGET Vortex::InputSDL)
+        add_test(NAME vortex_installed_room_input COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/check_room.py" --engine-build "${PROJECT_BINARY_DIR}" --config "$<CONFIG>" --sdl)
+        set_tests_properties(vortex_installed_room_input PROPERTIES LABELS input)
+    endif()
     if(APPLE AND VORTEX_ENABLE_GPU)
         add_test(NAME vortex_installed_room_metal COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/tools/check_room.py" --engine-build "${PROJECT_BINARY_DIR}" --config "$<CONFIG>" --metal)

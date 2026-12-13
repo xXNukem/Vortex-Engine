@@ -101,7 +101,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
             const Instance& object, const Image& image, const Rectangle& rect,
             const Projection& projection, int y0, int y1, const Run* runs, std::size_t runCount)
 {
-    const auto gain=projection.light ? projection.light->sample(object.x,object.y) : 255;
+    const auto gain=projection.lighting().sample(object.x,object.y);
     const auto& texture = image.texture;
     const double objectDepth = rect.depth;
     const bool flipY = object.flipY;
@@ -193,7 +193,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 const Instance& object, const Image& image, const Rectangle& rect,
                 const Projection& projection, Bounds bounds, detail::WorkerPool* pool)
 {
-    const auto gain=projection.light ? projection.light->sample(object.x,object.y) : 255;
+    const auto gain=projection.lighting().sample(object.x,object.y);
     const auto& texture = image.texture;
     // At an oblique wall, a camera-facing impact billboard straddles the
     // wall's Z buffer. Estimate the struck wall surface from its inverse-depth

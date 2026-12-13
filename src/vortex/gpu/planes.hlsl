@@ -1,10 +1,25 @@
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    return float4(id==1 ? 3 : -1,id==2 ? 3 : -1,0,1);
+cbuffer Batch : register(b0,space1) {
+    float4 pixel;
+    uint4 spans[120];
+};
+struct Vertex { float4 pos : SV_Position; nointerpolation uint gain : TEXCOORD0; };
+Vertex vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
+    Vertex v;
+    if (pixel.x==0) {
+        v.pos=float4(id==1 ? 3 : -1,id==2 ? 3 : -1,0,1);
+        v.gain=255;
+    } else {
+        uint4 span=spans[instance];
+        float x=(id&1) ? span.y : span.x;
+        float y=span.z+(id>>1);
+        v.pos=float4(x*pixel.x-1,1-y*pixel.y,0,1);
+        v.gain=span.w;
+    }
+    return v;
 }
 cbuffer Frame : register(b0,space3) {
     float4 screen, camera, heights;
     uint4 floorTile, ceilingTile;
-    float4 light,gain;
 };
 #ifdef __spirv__
 [[vk::combinedImageSampler]]
@@ -15,7 +30,8 @@ Texture2D atlas : register(t0,space2);
 #endif
 SamplerState nearestSampler : register(s0,space2);
 struct Pixel { float4 color : SV_Target; float depth : SV_Depth; };
-Pixel fs(float4 pos : SV_Position) {
+Pixel fs(Vertex v) {
+    float4 pos=v.pos;
     float offset = pos.y-screen.y;
     float elevation = offset < 0 ? heights.y : heights.x;
     uint4 tile = offset < 0 ? ceilingTile : floorTile;
@@ -31,12 +47,7 @@ Pixel fs(float4 pos : SV_Position) {
     atlas.GetDimensions(w,h);
     Pixel p;
     p.color = atlas.SampleLevel(nearestSampler,(tile.xy+texel+0.5)/float2(w,h),0);
-    if (gain.w!=0) {
-        float2 delta=light.xy+ray*distance;
-        uint intensity=uint(all(delta>=-light.z) && all(delta<light.z) ? gain.y :
-                            all(delta>=-light.w) && all(delta<light.w) ? gain.z : gain.x);
-        p.color.rgb=float3(uint3(round(p.color.rgb*255))*intensity/255u)/255;
-    }
+    if (v.gain!=255) p.color.rgb=float3(uint3(round(p.color.rgb*255))*v.gain/255u)/255;
     p.depth = 1/(1+distance);
     return p;
 }

@@ -309,6 +309,15 @@ void renderScene()
 
     cpu::RenderWorkers workers{4};
     cpu::RenderWorkers single{1};
+    expect(workers.threadCount()==4 && single.threadCount()==1,"Worker count includes caller");
+    cpu::LayerCapture capture;
+    capture.bind(style,0);
+    expect(cpu::LayerCapture::projected(view,layers[0])>0 &&
+           workers.render(view,style,color,buffers) && capture.changed>0 &&
+           capture.before.size()==color.size(),"Worker layer coverage");
+    capture.bind(style,8);
+    expect(cpu::render(view,style,color,buffers) && capture.before.empty() && !capture.changed,
+           "Absent layer retained previous snapshot");
     std::vector<std::uint32_t> parallelColor;
     cpu::RenderBuffers parallelBuffers;
     for (int frame = 0; frame < 4; ++frame) {

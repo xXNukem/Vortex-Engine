@@ -2,6 +2,10 @@
 #include "vortex/effects/contact.h"
 #include "vortex/core/geometry/segment.h"
 #include <limits>
+#include <cmath>
+#include <functional>
+#include <stdexcept>
+#include <utility>
 #include "vortex/core/geometry/opening_geometry.h"
 namespace vortex::effects {
 // Segment parameter is inclusive at both endpoints. For equal times the
@@ -91,4 +95,94 @@ inline std::optional<SurfacePose> openingMarkPose(Vec3 rest,Segment edge,LeafTra
     return SurfacePose{point,{ey/length,-ex/length,0},visible};
 }
 
+// Bind moving faces once for both the contact and attachment queries. Group
+// and face order and the key stride must stay stable until a level is cleared.
+// The groups are borrowed. Travel is stored by value and returns an optional
+// LeafTravel for the current group, read on each query. A null group pointer,
+// absent pose or unrepresentable key omits the corresponding moving surface.
+// See tests/vortex/flight_system.cpp.
+template<class Groups,class Travel>
+class OpeningSurfaces {
+public:
+    OpeningSurfaces(const Groups* groups,std::uint32_t facesPerGroup,Travel travel)
+        : groups_(groups),stride_(facesPerGroup),travel_(std::move(travel)) {
+        if (!stride_) throw std::invalid_argument("Invalid opening face count");
+    }
+
+    template<class Contains>
+    std::optional<Impact> trace(Vec3 from,Vec3 to,double floor,double ceiling,
+            const std::vector<Segment>& walls,Contains contains) const {
+        return traceOpeningWorld(from,to,floor,ceiling,walls,groups_,contains,travel_,
+            [&](std::size_t group,std::size_t face)->std::optional<std::uint32_t> {
+                constexpr auto max=std::numeric_limits<std::uint32_t>::max();
+                if (face>=stride_ || group>(max-face)/stride_) return {};
+                return static_cast<std::uint32_t>(group*stride_+face);
+            });
+    }
+
+    std::optional<SurfacePose> resolve(std::uint32_t key,Vec3 rest) const {
+        const auto group=key/stride_,face=key%stride_;
+        if (!groups_ || group>=groups_->size()) return {};
+        const auto& opening=(*groups_)[group];
+        if (face>=opening.faces.size()) return {};
+        const auto travel=travel_(opening);
+        if (!travel) return {};
+        const auto& edge=opening.faces[face];
+        return openingMarkPose(rest,{edge.a,edge.b},*travel);
+    }
+private:
+    const Groups* groups_;
+    std::uint32_t stride_;
+    Travel travel_;
+};
+
+// Fixed floor, ceiling, walls and phased moving faces in one world. Contains
+// selects the footprint of plane contacts (world XY). Each moving group has
+// stateIndex and ordered faces. A null groups pointer omits moving contacts.
+// Keep the walls, groups and state vector alive, with stable group/face order.
+// Capture any additional policy data by value or borrow for that lifetime.
+// The returned callbacks borrow this object. Use synchronously, with updates
+// serialized between queries. See tests/vortex/flight_system.cpp.
+template<class Groups,class Contains>
+class ParticleWorld {
+    struct Travel {
+        OpeningStateView states;
+        template<class Group>
+        std::optional<LeafTravel> operator()(const Group& group) const {
+            const auto pose=states.sample(group.stateIndex);
+            if (!pose) return {};
+            return LeafTravel{pose->coverage.visibleFraction,pose->displacement};
+        }
+    };
+public:
+    ParticleWorld(const std::vector<Segment>& walls,double floor,double ceiling,Contains contains,
+                  const Groups* groups,std::uint32_t facesPerGroup,OpeningStateView states)
+        : walls_(walls),floor_(floor),ceiling_(ceiling),contains_(std::move(contains)),
+          surfaces_(groups,facesPerGroup,{states}) {
+        if (!std::isfinite(floor) || !std::isfinite(ceiling) || !(floor<ceiling))
+            throw std::invalid_argument("Invalid particle world heights");
+    }
+    std::optional<Impact> trace(Vec3 from,Vec3 to) const {
+        return surfaces_.trace(from,to,floor_,ceiling_,walls_,std::cref(contains_));
+    }
+    std::optional<SurfacePose> resolve(std::uint32_t key,Vec3 rest) const {
+        return surfaces_.resolve(key,rest);
+    }
+    CollisionQuery collision() & {
+        return {[](void* context,Vec3 a,Vec3 b) {
+            return static_cast<ParticleWorld*>(context)->trace(a,b);
+        },this};
+    }
+    SurfaceQuery attachments() const & {
+        return {[](const void* context,std::uint32_t key,Vec3 rest) {
+            return static_cast<const ParticleWorld*>(context)->resolve(key,rest);
+        },this};
+    }
+    SurfaceQuery attachments() const &&=delete;
+private:
+    const std::vector<Segment>& walls_;
+    double floor_,ceiling_;
+    Contains contains_;
+    OpeningSurfaces<Groups,Travel> surfaces_;
+};
 }

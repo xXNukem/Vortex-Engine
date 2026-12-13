@@ -1,3 +1,4 @@
+#include <vortex/core/math/random.h>
 #include "vortex/effects/effect_system.h"
 
 #include <algorithm>
@@ -19,13 +20,8 @@ Vec3 unit(Vec3 p)
     const double length=std::sqrt(dot(p,p));
     return std::isfinite(length) && length>1e-12 ? scale(p,1.0/length) : Vec3{1,0,0};
 }
-std::uint32_t randomWord(std::uint32_t& seed)
-{
-    if (!seed) seed=0x9e3779b9u;
-    seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
-    return seed;
-}
-double random01(std::uint32_t& state) { return (randomWord(state)>>8)*(1.0/16777216.0); }
+using math::random01;
+using math::xorShift32;
 bool finite(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 }
 
@@ -77,14 +73,32 @@ unsigned System::emit(const Burst& burst)
         const double sideLength=std::sqrt(std::max(0.0,1-h*h))*radius;
         const Vec3 origin=add(burst.origin,{sideLength*std::cos(az),sideLength*std::sin(az),h*radius});
         particles_.push_back({origin,scale(direction,speed),burst.lifetime,burst.gravity,
-            burst.markSizeMin,burst.markSizeMax,burst.decalChance,burst.material,randomWord(seed)});
+            burst.markSizeMin,burst.markSizeMax,burst.decalChance,burst.material,xorShift32(seed)});
         auto& particle=particles_.back();
-        particle.material=burst.material+randomWord(seed)%burst.materialVariants;
+        particle.material=burst.material+xorShift32(seed)%burst.materialVariants;
         particle.horizontalDamping=burst.horizontalDamping;
         particle.visualScale=burst.visualScale;
         particle.maxProjectedPixels=burst.maxProjectedPixels;
     }
     return count;
+}
+
+std::size_t System::emitJets(Vec3 origin,Point axis,double fallbackAngle,double tolerance,
+                             const Burst* jets,std::size_t count)
+{
+    const double length=std::hypot(axis.x,axis.y);
+    if (!jets || !(tolerance>=0) || !std::isfinite(length)) return 0;
+    if (length>tolerance) { axis.x/=length; axis.y/=length; }
+    else axis={std::cos(fallbackAngle),std::sin(fallbackAngle)};
+    std::size_t emitted=0;
+    for (std::size_t i=0;i<count && particles_.size()<limits_.maxParticles;++i) {
+        auto jet=jets[i];
+        const auto local=jet.direction;
+        jet.origin=origin;
+        jet.direction={axis.x*local.x-axis.y*local.y,axis.y*local.x+axis.x*local.y,local.z};
+        emitted+=emit(jet);
+    }
+    return emitted;
 }
 
 void System::deposit(const Particle& particle, const Impact& impact)
@@ -106,7 +120,7 @@ void System::deposit(const Particle& particle, const Impact& impact)
                          .78+random01(state)*.56;
     const double width=size*stretch;
     const double height=size/(shape==MarkShape::Streak ? (1.1+random01(state)*.45) : stretch);
-    Decal mark{impact.point,unit(impact.normal),impact.surfaceId,particle.material,randomWord(state),
+    Decal mark{impact.point,unit(impact.normal),impact.surfaceId,particle.material,xorShift32(state),
                impact.surface,shape,width,height,2*pi*random01(state),
                false,true,{},nullptr,0,0};
     if (impact.attached) { mark.attached=true; mark.restPoint=impact.restPoint; }

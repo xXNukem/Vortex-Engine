@@ -20,7 +20,8 @@ struct Texture {
 inline Texture expandIndexedTexture(const std::uint8_t* source,int sourceWidth,int sourceHeight,
     std::size_t xStride,std::size_t yStride,int width,int height,const std::array<Rgb,256>& palette,
     std::vector<std::uint8_t>* destinationIndices=nullptr) {
-    if (!source || width<=0 || height<=0 || sourceWidth<=0 || sourceHeight<=0)
+    if (!source || width<=0 || height<=0 || sourceWidth<=0 || sourceHeight<=0 ||
+        std::uint64_t(width)*height>SIZE_MAX)
         throw std::invalid_argument("Invalid indexed texture dimensions");
     Texture texture{width,height,{}};
     texture.pixels.resize(std::size_t(width)*height);
@@ -37,11 +38,40 @@ inline Texture expandIndexedTexture(const std::uint8_t* source,int sourceWidth,i
     return texture;
 }
 
+// A borrowed byte plane with checked addressing. Strides are in bytes,
+// measured from the first source texel. Zero yStride means width. Row-major,
+// column-major and interleaved records can share the same expansion path.
+// Keep indices immutable through expand(). See tests/vortex/scene_resources.cpp.
+struct IndexedTextureSource {
+    const std::uint8_t* indices;
+    std::size_t count;
+    int width,height;
+    std::size_t xStride=1,yStride{};
+
+    std::size_t rowStride() const { return yStride ? yStride : std::size_t(width); }
+    bool valid() const {
+        if (!indices || !count || width<=0 || height<=0 || !xStride) return false;
+        const auto x=std::size_t(width-1),y=std::size_t(height-1);
+        if (x && xStride>(count-1)/x) return false;
+        return !y || rowStride()<=(count-1-x*xStride)/y;
+    }
+
+    // Zero output dimensions retain the corresponding source dimension.
+    // Optional mask receives the selected indices, without applying a key.
+    // Its storage must not overlap the source.
+    Texture expand(const std::array<Rgb,256>& palette,int outputWidth=0,int outputHeight=0,
+                   std::vector<std::uint8_t>* mask=nullptr) const {
+        if (!valid()) throw std::invalid_argument("Invalid indexed texture storage");
+        return expandIndexedTexture(indices,width,height,xStride,rowStride(),
+            outputWidth ? outputWidth : width,outputHeight ? outputHeight : height,palette,mask);
+    }
+};
+
 // Preserve inlining at per-column material selection and row sampling.
 inline bool validTexture(const Texture& texture)
 {
     return texture.width > 0 && texture.height > 0 &&
-           texture.pixels.size() == std::size_t(texture.width) * texture.height;
+           texture.pixels.size() == std::uint64_t(texture.width) * texture.height;
 }
 // Copy a row-major RGB image into a destination at (x,y). Reject invalid
 // textures and out-of-bounds rectangles before writing. Caller owns both

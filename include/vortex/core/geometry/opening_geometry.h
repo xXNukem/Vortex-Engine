@@ -2,6 +2,7 @@
 #include "vortex/core/geometry/slide.h"
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 
 // Synchronous operations. Supply exclusive access to mutable state during a call.
 // Independent examples and edge cases: tests/vortex/simulation_mechanisms.cpp.
@@ -70,6 +71,82 @@ void requestApproachedOpenings(const Attempts& attempts,Approach approach,Apply 
     }
 }
 struct OpeningCoverage { bool blocked; double visibleFraction; };
+
+// An independently configurable retraction endpoint and passage threshold
+// for the byte cycle. A word is always borrowed. Requests preserve all flags,
+// while holding a passage sets the selected travel and retains only the given
+// high bits. Setting openingOnly disables passage on the return stroke.
+// The signed endpoint test requires travel limits in [1,127]. See the
+// sector traversal and two-sided rendering test in opening_system.cpp.
+class OpeningPhases {
+public:
+    constexpr OpeningPhases(ByteOpeningCycle cycle,std::uint8_t retractedAt,
+                            std::uint8_t passableAt,std::uint8_t holdAt,
+                            std::uint16_t keepFlags=0xff00,bool openingOnly=false)
+        : cycle_(cycle),retract_(retractedAt),pass_(passableAt),hold_(holdAt),
+          keep_(keepFlags),openingOnly_(openingOnly) {
+        if (!cycle.limit || cycle.limit>127 || !cycle.openingBit || (cycle.openingBit&255) ||
+            (cycle.openingBit&(cycle.openingBit-1)) || !retract_ || retract_>cycle.limit ||
+            !pass_ || pass_>hold_ || hold_>cycle.limit || (keep_&255))
+            throw std::invalid_argument("Invalid opening phases");
+    }
+    constexpr ByteOpeningCycle cycle() const { return cycle_; }
+    constexpr bool active(std::uint16_t word) const { return (word&(cycle_.openingBit|255))!=0; }
+    constexpr bool passable(std::uint16_t word) const {
+        return (!openingOnly_ || (word&cycle_.openingBit)) && std::uint8_t(word)>=pass_;
+    }
+    constexpr bool visible(std::uint16_t word) const { return std::uint8_t(word)<retract_; }
+    // Divide the two integer spans separately to retain the sampling phase
+    // on either side of a moving edge.
+    constexpr double travelFraction(std::uint16_t word) const {
+        return visible(word) ? double(std::uint8_t(word))/retract_ : 1.;
+    }
+    constexpr OpeningCoverage coverage(std::uint16_t word) const {
+        return {!passable(word),visible(word) ? double(retract_-std::uint8_t(word))/retract_ : 0.};
+    }
+    constexpr bool request(std::uint16_t& word,bool permitted,bool renewAtPeak=true) const {
+        if (!permitted || (!renewAtPeak && std::uint8_t(word)>=cycle_.limit)) return false;
+        word|=cycle_.openingBit;
+        return true;
+    }
+    constexpr void hold(std::uint16_t& word) const {
+        word=(word&keep_)|cycle_.openingBit|hold_;
+    }
+private:
+    ByteOpeningCycle cycle_;
+    std::uint8_t retract_,pass_,hold_;
+    std::uint16_t keep_;
+    bool openingOnly_;
+};
+
+// Shared read-only binding for contact geometry, rendering and surface marks.
+// Borrow the vector object, reading the current word on each sample. Replacing
+// its elements or reallocating its storage is safe between calls. Serialize
+// updates. Missing groups supply neither a barrier nor a visible surface.
+// Pass this view directly to a ray world's coverage selector. See
+// tests/vortex/opening_system.cpp and examples/room/sector_scene.h.
+class OpeningStateView {
+public:
+    OpeningStateView(OpeningPhases phases,const std::vector<std::uint16_t>& words)
+        : phases_(phases),words_(words) {}
+    OpeningStateView(OpeningPhases,const std::vector<std::uint16_t>&&)=delete;
+
+    struct Sample { OpeningCoverage coverage; double displacement; };
+    std::optional<Sample> sample(std::size_t id) const {
+        if (id>=words_.size()) return {};
+        const auto word=words_[id];
+        return Sample{phases_.coverage(word),phases_.travelFraction(word)};
+    }
+    template<class Group>
+    double operator()(const Group& group) const {
+        const auto pose=sample(group.stateIndex);
+        return pose ? pose->coverage.visibleFraction : 0.;
+    }
+private:
+    OpeningPhases phases_;
+    const std::vector<std::uint16_t>& words_;
+};
+
 class OpeningGeometry {
 public:
     // Rebuild two distinct contact layers from one snapshot. Groups provide
@@ -94,6 +171,19 @@ public:
                 const std::vector<Segment>& fixed,const Groups& groups,Coverage coverage) {
         if (delta) cycle.advance(states,*delta);
         publish(fixed,groups,coverage);
+    }
+    // Advance the borrowed state table once, then publish both layers using
+    // each group's stateIndex. Absent IDs contribute no geometry. An empty
+    // delta republishes without ticking, e.g. after a level replacement.
+    template<class Groups>
+    void update(OpeningPhases phases,std::vector<std::uint16_t>& states,std::optional<std::uint8_t> delta,
+                const std::vector<Segment>& fixed,const Groups& groups) {
+        const OpeningStateView view{phases,states};
+        update(phases.cycle(),states,delta,fixed,groups,[&](const auto& group)->std::optional<OpeningCoverage> {
+            const auto pose=view.sample(group.stateIndex);
+            if (!pose) return {};
+            return pose->coverage;
+        });
     }
     const auto& barriers() const { return barriers_; }
     const auto& leaves() const { return leaves_; }

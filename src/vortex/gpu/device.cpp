@@ -4,21 +4,25 @@ namespace vortex::gpu {
 bool Device::open(SDL_Window* window, SDL_GPUShaderFormat formats, const char* driver, bool debug) {
     if (device_ || !window)
         return SDL_SetError("GPU device already open or window missing");
-    if (!SDL_GPUSupportsShaderFormats(formats, driver))
-        return SDL_SetError("No compatible GPU driver for requested shader formats (driver %s)", driver ? driver : "auto");
-    auto* candidate = SDL_CreateGPUDevice(formats, debug, driver);
-    if (!candidate) return false;
-    if (!SDL_ClaimWindowForGPUDevice(candidate, window)) {
-        SDL_DestroyGPUDevice(candidate);
+    if (!openOffscreen(formats,driver,debug)) return false;
+    if (!SDL_ClaimWindowForGPUDevice(device_,window)) {
+        SDL_DestroyGPUDevice(device_);
+        device_=nullptr;
         return false;
     }
-    device_ = candidate;
-    window_ = window;
+    window_=window;
     return true;
+}
+bool Device::openOffscreen(SDL_GPUShaderFormat formats,const char* driver,bool debug) {
+    if (device_) return SDL_SetError("GPU device already open");
+    if (!SDL_GPUSupportsShaderFormats(formats, driver))
+        return SDL_SetError("No compatible GPU driver for requested shader formats (driver %s)", driver ? driver : "auto");
+    device_=SDL_CreateGPUDevice(formats,debug,driver);
+    return device_!=nullptr;
 }
 bool Device::present(Record record, void* context, Uint32& width, Uint32& height) {
     width = height = 0;
-    if (!device_ || !record) return SDL_SetError("Presentation needs a device and recording callback");
+    if (!window_ || !device_ || !record) return SDL_SetError("Presentation needs a window, device and callback");
     auto* commands = SDL_AcquireGPUCommandBuffer(device_);
     if (!commands) return false;
     SDL_GPUTexture* target = nullptr;
@@ -33,7 +37,7 @@ bool Device::present(Record record, void* context, Uint32& width, Uint32& height
 
 Device::~Device() {
     if (device_) {
-        SDL_ReleaseWindowFromGPUDevice(device_, window_);
+        if (window_) SDL_ReleaseWindowFromGPUDevice(device_, window_);
         SDL_DestroyGPUDevice(device_);
     }
 }

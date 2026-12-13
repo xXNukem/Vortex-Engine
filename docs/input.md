@@ -22,6 +22,8 @@ See [CMake integration](integration.md) for package installation and SDL3 discov
 
 `SDLInput` provides the generic device-facing operations extracted from Extremis RE: keyboard and relative-mouse state, window-focus handling, relative mouse capture, button press/hold/release tracking, and rejection of input left over from context changes.
 
+On macOS, `secondaryFunctionHeld()` reads Fn through CoreGraphics while the Cocoa video driver is active. It returns false for virtual displays and before video initialization. This lets a headless client process synthetic input independently of the desktop keyboard.
+
 The host remains responsible for mapping physical keys and mouse buttons to game actions. It also decides which interface owns an event (gameplay, menu, inventory, map, death screen, diagnostics, etc.), when input must be invalidated, and how the resulting actions affect gameplay.
 
 ## Transition behaviour

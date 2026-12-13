@@ -1,4 +1,5 @@
 #pragma once
+#include <vortex/core/math/random.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,14 +15,8 @@ constexpr unsigned maskShapes = 3;
 struct Pixel { std::uint8_t coverage = 0, contrast = 0; };
 using Mask = std::array<Pixel, maskSize * maskSize>;
 
-inline std::uint32_t mixHash(std::uint32_t n)
-{
-    n ^= n >> 16; n *= 0x7feb352du; n ^= n >> 15;
-    n *= 0x846ca68bu; n ^= n >> 16;
-    return n;
-}
-
-inline double unit(std::uint32_t seed) { return (mixHash(seed) >> 8) * (1.0 / 16777216.0); }
+using math::hash32;
+inline double unit(std::uint32_t seed) { return (hash32(seed) >> 8) * (1.0 / 16777216.0); }
 
 inline const std::vector<Mask>& masks()
 {
@@ -38,10 +33,10 @@ inline const std::vector<Mask>& masks()
                 const double phase1=2*pi*unit(seed+23);
                 const double phase2=2*pi*unit(seed+43);
                 const double phase3=2*pi*unit(seed+61);
-                const unsigned arms=5+mixHash(seed+127)%5;
+                const unsigned arms=5+hash32(seed+127)%5;
                 std::array<Satellite,9> droplets{};
-                const unsigned count=shape==1 ? 5+mixHash(seed+71)%5 :
-                                     shape==2 ? 3+mixHash(seed+71)%3 : 2+mixHash(seed+71)%3;
+                const unsigned count=shape==1 ? 5+hash32(seed+71)%5 :
+                                     shape==2 ? 3+hash32(seed+71)%3 : 2+hash32(seed+71)%3;
                 for (unsigned i=0;i<count;++i) {
                     const double angle=2*pi*unit(seed+i*149+101);
                     const double radius=.52+unit(seed+i*149+113)*.42;
@@ -100,7 +95,7 @@ inline const std::vector<Mask>& masks()
                     const auto alpha=static_cast<std::uint8_t>(
                         std::clamp(int(std::lround(coverage*255)),0,255));
                     const auto contrast=static_cast<std::uint8_t>(
-                        60+mixHash(salt+991)%176);
+                        60+hash32(salt+991)%176);
                     mask[std::size_t(y)*maskSize+x]={alpha,contrast};
                 }
             }

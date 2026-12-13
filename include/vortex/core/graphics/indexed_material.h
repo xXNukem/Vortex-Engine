@@ -2,6 +2,8 @@
 #include "vortex/core/graphics/frame_operations.h"
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <limits>
 namespace vortex {
 // Borrowed row-major image, 256 packed RGBA colors and optional 256-byte LUT.
 // A negative key disables transparency. The caller keeps all tables immutable
@@ -29,6 +31,25 @@ struct IndexedMaterial {
     void write(std::uint32_t* dst,std::size_t stride) const {
         for(int y=0;y<height;++y)
             for(int x=0;x<width;++x) dst[y*stride+x]=rgba(indices[std::size_t(y)*width+x]);
+    }
+    // Publish a scrolling page. The selected source row becomes the first
+    // output row, wrapping once at height. Padded output is allowed. As with
+    // write(), source, destination and tables must not overlap.
+    void writeScrolled(std::uint32_t* dst,std::size_t stride,int firstRow) const {
+        if (!dst || !indices || !palette || width<=0 || height<=0 || firstRow<0 ||
+            firstRow>=height || stride<std::size_t(width) ||
+            stride>std::numeric_limits<std::size_t>::max()/sizeof(*dst)/std::size_t(height))
+            throw std::invalid_argument("Invalid scrolling indexed material");
+        auto page=*this;
+        page.indices+=std::size_t(firstRow)*width;
+        page.height-=firstRow;
+        page.write(dst,stride);
+        if (firstRow) {
+            dst+=std::size_t(page.height)*stride;
+            page.indices=indices;
+            page.height=firstRow;
+            page.write(dst,stride);
+        }
     }
     // Map the palette once, then render the indexed material with its usual
     // translation and source-key semantics. Transform returns a byte for each

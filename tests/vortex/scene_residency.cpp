@@ -8,6 +8,8 @@
 #include <vortex/gpu/prepared_span_scene.h>
 #include <vortex/gpu/copy_pass.h>
 #include "vortex/gpu/scene_renderer.h"
+#include <vortex/gpu/scene_materials.h>
+#include <vortex/core/graphics/texture_animation.h>
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <string_view>
@@ -149,6 +151,13 @@ bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     // Retry initialization and verify the completed pipeline on the same instance.
     if (!overlay.initialize()) return false;
     if (!frame(expected)) return false;
+    const OverlayBorder border{margins,edges};
+    auto prepared=layers;
+    prepared.edgeColors=nullptr;
+    const OverlayBorder absent;
+    if (overlay.drawLayers(source.colorTarget(),target.colorTarget(),layout,prepared,&absent) ||
+        !overlay.drawLayers(source.colorTarget(),target.colorTarget(),layout,prepared,&border) ||
+        !compareFrame(device,target.colorTarget(),transfer,6,5,expected)) return false;
 #ifdef VORTEX_TEST_OVERLAY_FAULTS
     // Changing only the row margins stages the coordinate buffer first.
     const std::vector<int> centeredMargins{0,0};
@@ -432,6 +441,56 @@ bool materialPatches(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     return matches(1,0xff0000ff);
 }
 
+bool catalogPlayback(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    // At depth four a centered 8x8 leaf fills the 8x8 view. Its original
+    // 16-unit span is half retracted, selecting columns 0,0,1,1,2,2,3,3.
+    struct Face { Point a,b; std::uint16_t material; };
+    struct Group { std::array<Face,1> faces; };
+    const std::vector<Group> groups{{{{{{4,12},{4,-4},0}}}}};
+    PreparedRayScene scene;
+    prepareOpeningSurfaces(scene,{0,0},groups,[](const auto&){return .5;});
+    first_person::View view{{},{8,8,1,0,1,4,4},8,4,scene};
+    view.wallAttenuation.ambient=1;
+    first_person::SceneStyle style;
+    TextureBank bank,images;
+    bank.textures={{8,1,{{40,0,0},{80,0,0},{120,0,0},{160,0,0},{},{},{},{}}},
+                   {},{1,1,{{0,255,0}}}};
+    images.textures={{1,1,{{0,0,255}}},{1,1,{{255,255,0}}}};
+    first_person::WallCatalog walls{&bank,nullptr,{},Rgb{42,43,44}};
+    walls.bind(style);
+    gpu::SceneMaterials materials(device,{});
+    gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    const auto frame=[&](std::array<Uint32,4> row) {
+        std::vector<Uint32> expected(64),cpu;
+        first_person::RenderBuffers buffers;
+        for (unsigned i=0;i<64;++i) expected[i]=row[i%8/2];
+        if (!first_person::render(view,style,cpu,buffers) || cpu!=expected)
+            return SDL_SetError("CPU catalog geometry or revision changed");
+        return materials.renderCatalog(renderer,view,style,walls,{1,0}) &&
+               compareFrame(device,renderer.colorTarget(),transfer,8,8,expected);
+    };
+    const auto flat=[&](Uint32 pixel){return frame({pixel,pixel,pixel,pixel});};
+    if (!frame({0x280000ff,0x500000ff,0x780000ff,0xa00000ff})) return false;
+    const auto initial=materials.atlasGeneration();
+    TextureAnimation clock(2,.125);
+    const auto patches=[](unsigned tick){return std::array<TexturePlacement,1>{{{0,tick,1,0}}};};
+    if (!clock.update(0,bank,images,patches) || !frame({0x280000ff,0x0000ffff,0x780000ff,0xa00000ff}) ||
+        !clock.update(.125,bank,images,patches) || !frame({0x280000ff,0xffff00ff,0x780000ff,0xa00000ff}))
+        return false;
+    walls.overrideTexture=&bank.textures[2];
+    if (!flat(0x00ff00ff)) return false;
+    walls.overrideTexture=&bank.textures[1]; // Invalid override, automatic fallback.
+    if (!flat(0x2a2b2cff) || materials.atlasGeneration()!=initial) return false;
+    walls.overrideTexture=nullptr;
+    TextureBank replacement;
+    replacement.textures={{1,1,{{255,0,255}}}};
+    bank=replacement; // Same address, new generation, different layout.
+    if (!flat(0xff00ffff) || materials.atlasGeneration()!=initial+1) return false;
+    walls.bank=nullptr;
+    return flat(0x2a2b2cff);
+}
+
 bool exercise(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
@@ -531,11 +590,12 @@ int main(int argc,char** argv) {
     if(!SDL_Init(SDL_INIT_VIDEO)) return 77;
     auto* device=SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL|SDL_GPU_SHADERFORMAT_SPIRV|SDL_GPU_SHADERFORMAT_DXIL,false,nullptr);
     if(!device) { SDL_Quit(); return 77; }
-    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,32*32*4};
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,32*32*4,0};
     auto* transfer=SDL_CreateGPUTransferBuffer(device,&info);
     const bool ok=transfer && indexedResolution(device,transfer) && overlayComposition(device,transfer) &&
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
-         gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) && materialPatches(device,transfer) && wallBoundary(device,transfer) && exercise(device,transfer)));
+         gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) && materialPatches(device,transfer) &&
+         catalogPlayback(device,transfer) && wallBoundary(device,transfer) && exercise(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

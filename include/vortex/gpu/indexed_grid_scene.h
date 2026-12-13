@@ -1,5 +1,6 @@
 #pragma once
 #include <vortex/gpu/prepared_span_scene.h>
+#include <vortex/render/first_person/indexed_grid.h>
 #include <vortex/core/graphics/color.h>
 #include <array>
 #include <limits>
@@ -13,9 +14,21 @@ namespace vortex::gpu {
 class IndexedGridScene {
 public:
     explicit IndexedGridScene(SDL_GPUDevice* device) : spans_(device) {}
+    // A raw material resolver returns one optional image per slot. Prepare
+    // the identity image and all resident translations as a single catalog.
+    template<class Material>
+    bool replace(std::size_t slots,const IndexedLighting& lights,Material material,IndexedMaterial sky,
+                 std::uint8_t fill,int ceilingKey=0) {
+        return replace(slots,lights.variants(),[&](auto slot,unsigned variant) {
+            auto image=material(slot);
+            if (image) *image=lights.material(*image,variant);
+            return image;
+        },sky,fill,ceilingKey);
+    }
     template<class Material>
     bool replace(std::size_t slots,unsigned variants,Material material,IndexedMaterial sky,std::uint8_t fill,
                  int ceilingKey=0) {
+        if (ceilingKey< -1 || ceilingKey>255) return SDL_SetError("Invalid grid ceiling key");
         if (!variants || slots>(std::numeric_limits<std::size_t>::max()-4)/3/variants)
             return SDL_SetError("Invalid grid material count");
         std::array<std::uint32_t,256> indices;
@@ -27,6 +40,7 @@ public:
             if (!image) continue;
             const auto first=(slot*variants+v)*3;
             image->palette=indices.data();
+            image->key=-1;
             catalog[first]=IndexedBlock{*image};
             catalog[first+1]=IndexedTile{*image};
             image->key=ceilingKey;
@@ -40,6 +54,19 @@ public:
         variants_=variants;
         extras_=extras;
         return true;
+    }
+    // Render a complete prepared frame to a borrowed matching color target.
+    // The catalog must correspond to this view's slots, translations, key,
+    // panorama and fill. Replacing the palette alone needs no upload of the
+    // original images. A failed submission may be retried on the next call.
+    bool render(SDL_GPUTexture* target,first_person::IndexedGridFrame& frame,
+                first_person::RenderWorkers& workers,const first_person::IndexedGridView& view) {
+        const int width=view.width(),height=view.height();
+        if (!target || frame.columns.width()!=width || frame.columns.height()!=height)
+            return SDL_SetError("Indexed grid frame dimensions disagree");
+        if (!beginFrame(width,height)) return false;
+        frame.planes(workers,view,nullptr,planeInterval,this);
+        return submit(target,frame.columns,view.palette);
     }
     bool beginFrame(int width,int height) {
         if (!variants_ || height%2) return SDL_SetError("Indexed grid requires a catalog and paired rows");

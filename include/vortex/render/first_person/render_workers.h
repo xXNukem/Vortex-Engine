@@ -18,6 +18,7 @@ public:
     // Includes the calling thread. Zero selects a bounded hardware-based default.
     explicit RenderWorkers(unsigned threadCount = 0);
     ~RenderWorkers();
+    unsigned threadCount() const; // Actual count, including the calling thread.
 
     // Calls on this instance must be serialized. Wall materials must support
     // concurrent calls and return textures that stay immutable during the wall pass.

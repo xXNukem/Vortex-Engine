@@ -1,6 +1,6 @@
 #pragma once
 
-#include <vortex/core/graphics/indexed_material.h>
+#include <vortex/core/graphics/indexed_lighting.h>
 #include <vortex/render/first_person/planes/horizontal_span.h>
 #include <vortex/render/first_person/render_workers.h>
 #include <optional>
@@ -39,6 +39,9 @@ struct GridPlanePolicy {
     // selects the panorama before/after translation as specified by material.
     GridPlaneMaterials (*resolve)(void*, int cellX, int cellY, int nativeRow);
     bool (*covered)(void*, int x, int physicalRow);
+    // If bound, resolve a single table per cell and native row for both
+    // planes. Material keys and sky keep their existing interpretation.
+    IndexedLighting lighting{};
 };
 struct GridPlaneTarget {
     std::uint32_t* pixels; // Tightly packed, full physical viewport.

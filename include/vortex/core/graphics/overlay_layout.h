@@ -27,6 +27,20 @@ struct OverlayLayout {
     OverlayInset insetWorld{};
     double scale() const { return double(height)/viewRows; }
     double base() const { return width/scale(); }
+    // Preserve logical pixel aspect when the world extends to the sides.
+    float displayAspect(float logicalAspect) const {
+        return logicalAspect*(width/(logicalWidth*float(scale())));
+    }
+    struct Output { int width,height; float aspect; };
+    // Target size before centering. A logical target includes the complete
+    // overlay, a bare world fills its drawable. An aspect of zero disables
+    // centering. Invalid layouts have no output.
+    Output output(bool withOverlay,bool logical=false,float aspect=0) const {
+        if (!valid() || (logical && !withOverlay) || (insetWorld.zoom && logical)) return {};
+        if (logical) return {logicalWidth,logicalRows,aspect};
+        if (!withOverlay) return {width,height,0};
+        return {width,rows(),displayAspect(aspect)};
+    }
     double inset() const { const double x=(base()-logicalWidth)*.5; return fractionalCenter ? x : std::floor(x); }
     int rows() const { return int(std::lround(scale()*logicalRows)); }
     int margin(int requested) const {
@@ -49,6 +63,33 @@ struct OverlayLayout {
                viewRows==o.viewRows && logicalRows==o.logicalRows && fractionalCenter==o.fractionalCenter && insetWorld==o.insetWorld;
     }
 };
+
+// Capture the centred logical viewport before drawing over it. The HUD
+// panel below the view is left untouched. Same pixel centres as composeOverlay.
+// Frames use tightly packed rows. With a shorter 1:1 view, copy only present
+// rows. Zoom zero uses the layout. A positive zoom selects an explicit
+// integer source step for clipped frames (one below 1x, fractional if
+// requested above 1x). Insets use separate key-only semantics. Invalid
+// sizes, aliases or negative zoom leave the destination unchanged.
+inline bool captureOverlay(const OverlayLayout& layout,const std::vector<std::uint32_t>& world,
+                           std::vector<std::uint32_t>& logical,int zoom=0) {
+    if (zoom<0 || &world==&logical || !layout.valid() || layout.insetWorld.zoom ||
+        std::uint64_t(layout.width)*layout.height!=world.size() ||
+        std::uint64_t(layout.logicalWidth)*layout.logicalRows!=logical.size()) return false;
+    if (layout.width==layout.logicalWidth && layout.height<=layout.viewRows) {
+        std::copy(world.begin(),world.end(),logical.begin());
+        return true;
+    }
+    double scale=layout.scale(),inset=layout.inset();
+    if (zoom && (!layout.fractionalCenter || layout.height<=layout.viewRows)) {
+        const int step=layout.height<=layout.viewRows ? 1 : zoom;
+        scale=step;
+        inset=(layout.width/step-layout.logicalWidth)/2;
+    }
+    blitNearest(world.data(),layout.width,layout.height,layout.width,logical.data(),layout.logicalWidth,
+                layout.logicalWidth,layout.viewRows,inset,0,scale,scale);
+    return true;
+}
 
 // Per-view, reusable logical-to-physical mapping. Columns have three possible
 // placements in order: centered, attached left, attached right. Both backends
@@ -91,14 +132,18 @@ private:
     std::vector<int> panelColumns_,panelRows_;
 };
 
-// Physical half-open edges are rounded; sample centres truncate after scaling.
+// A captured logical framebuffer compares each texel with the original
+// world sample. A sparse overlay reserves zero for transparency. Insets
+// always use zero transparency. Physical half-open edges are rounded; sample centres truncate after scaling.
 // With an inset world, zero overlay pixels preserve the magnified source and
 // every other overlay pixel covers it. Uncovered space outside the source is black.
 // EdgeWidth(y) gives the anchored margin in logical pixels for that row.
+enum class OverlayKey { capturedWorld, zero };
 template<class EdgeWidth,class PanelEdge>
 bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& world,
                     const std::vector<std::uint32_t>& overlay,std::vector<std::uint32_t>& output,
-                    EdgeWidth edgeWidth,PanelEdge panelEdge,OverlayCoordinates* prepared=nullptr) {
+                    EdgeWidth edgeWidth,PanelEdge panelEdge,OverlayCoordinates* prepared,
+                    OverlayKey key) {
     const auto& view=l.insetWorld;
     const int sourceWidth=view.zoom ? view.width : l.width;
     const int sourceHeight=view.zoom ? view.height : l.height;
@@ -119,7 +164,8 @@ bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& wor
     for (int y=0;y<l.viewRows;++y) {
         const int corner=l.margin(edgeWidth(y));
         const auto& row=coords.row(y);
-        const auto* source=view.zoom ? nullptr : world.data()+std::size_t(row.sample)*l.width;
+        const auto* source=view.zoom || key==OverlayKey::zero ? nullptr
+            : world.data()+std::size_t(row.sample)*l.width;
         const auto* ink=overlay.data()+std::size_t(y)*l.logicalWidth;
         if (direct) {
             auto* target=output.data()+std::size_t(y)*l.width;
@@ -157,5 +203,23 @@ bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& wor
         }
     }
     return true;
+}
+
+template<class EdgeWidth,class PanelEdge>
+bool composeOverlay(const OverlayLayout& layout,const std::vector<std::uint32_t>& world,
+                    const std::vector<std::uint32_t>& overlay,std::vector<std::uint32_t>& output,
+                    EdgeWidth edgeWidth,PanelEdge panelEdge,OverlayCoordinates* prepared=nullptr) {
+    return composeOverlay(layout,world,overlay,output,edgeWidth,panelEdge,prepared,OverlayKey::capturedWorld);
+}
+
+// Compose a zero-transparent overlay with no side anchors and black panel
+// extensions. Sizes the caller-owned output, keeping the input frames intact.
+inline bool composeOverlay(const OverlayLayout& layout,const std::vector<std::uint32_t>& world,
+                           const std::vector<std::uint32_t>& overlay,std::vector<std::uint32_t>& output,
+                           OverlayCoordinates* prepared=nullptr) {
+    if (&world==&output || &overlay==&output || !layout.valid() || layout.rows()<=0 ||
+        std::size_t(layout.width)>output.max_size()/layout.rows()) return false;
+    output.resize(std::size_t(layout.width)*layout.rows());
+    return composeOverlay(layout,world,overlay,output,[](int){return 0;},[](int,bool){return 0u;},prepared,OverlayKey::zero);
 }
 }

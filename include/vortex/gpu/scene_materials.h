@@ -1,5 +1,7 @@
 #pragma once
 #include "vortex/gpu/scene_renderer.h"
+#include "vortex/render/first_person/walls/wall_catalog.h"
+#include <algorithm>
 #include <unordered_map>
 
 namespace vortex::gpu {
@@ -9,19 +11,44 @@ namespace vortex::gpu {
 // backends. A bank publishes its own generation/revisions. Plane and extra
 // texture data stay immutable at a given address until invalidate().
 // Use on the device thread. After failure the next draw can retry.
+// See catalogPlayback in tests/vortex/scene_residency.cpp.
 class SceneMaterials {
 public:
     SceneMaterials(SDL_GPUDevice* device,std::initializer_list<Rgb> colors,bool fillMissingPlanes=false)
         : device_(device),colors_(colors),fillMissingPlanes_(fillMissingPlanes) {}
     void invalidate() { dirty_=true; }
+    // Changes only after replacing the resident atlas. Editing texels or
+    // selecting another resident slot does not change this counter.
+    std::uint64_t atlasGeneration() const { return replacements_; }
+
+    // Bind one catalog for this draw. Its flat fallback is automatic. Declare
+    // colors emitted by a custom policy at construction. A preview of an
+    // existing slot reuses that slot. An invalid override uses the fallback.
+    bool renderCatalog(SceneRenderer& renderer,const first_person::View& view,first_person::SceneStyle style,
+                       const first_person::WallCatalog& walls,FisheyeEffect::Settings post) {
+        walls.bind(style);
+        auto* extra=walls.overrideTexture;
+        if (extra && (!validTexture(*extra) || (walls.bank &&
+            std::any_of(walls.bank->textures.begin(),walls.bank->textures.end(),
+                        [&](const auto& texture){return &texture==extra;})))) extra=nullptr;
+        return draw(renderer,view,style,walls.bank,extra,post,walls.policy.color ? Rgb{} : walls.fallback);
+    }
+
     bool render(SceneRenderer& renderer,const first_person::View& view,const first_person::SceneStyle& style,
                 const TextureBank* bank,const Texture* extra,FisheyeEffect::Settings post) {
+        return draw(renderer,view,style,bank,extra,post,{});
+    }
+private:
+    bool draw(SceneRenderer& renderer,const first_person::View& view,const first_person::SceneStyle& style,
+              const TextureBank* bank,const Texture* extra,FisheyeEffect::Settings post,Rgb fallback) {
         const auto generation=bank ? bank->generation.value() : 0;
         const bool changed=dirty_ || bank!=bank_ || generation!=generation_ || extra!=extra_ ||
+            !flats_.count(packOpaqueRgb(fallback.r,fallback.g,fallback.b)) ||
             style.planes!=planes_ || (fillMissingPlanes_ &&
             (style.floorColor!=floorColor_ || style.ceilingColor!=ceilingColor_));
         if (changed) {
-            if (!replace(style,bank,extra)) return false;
+            if (!replace(style,bank,extra,fallback)) return false;
+            ++replacements_;
             bank_=bank;
             extra_=extra;
             planes_=style.planes;
@@ -46,8 +73,7 @@ public:
         };
         return renderer.render(view,style,*atlas_,resolve,&context,floor_,ceiling_,post);
     }
-private:
-    bool replace(const first_person::SceneStyle& style,const TextureBank* bank,const Texture* extra) {
+    bool replace(const first_person::SceneStyle& style,const TextureBank* bank,const Texture* extra,Rgb fallback) {
         std::vector<SurfaceMaterial> sources;
         decltype(textures_) textures;
         decltype(flats_) flats;
@@ -79,6 +105,8 @@ private:
         const auto ceiling=plane(style.planes ? &style.planes->ceiling : nullptr,style.ceilingColor);
         // SceneStyle's default wall material is opaque black.
         if (flats.emplace(packOpaqueRgb(0,0,0),sources.size()).second) sources.push_back({nullptr,{}});
+        if (flats.emplace(packOpaqueRgb(fallback.r,fallback.g,fallback.b),sources.size()).second)
+            sources.push_back({nullptr,fallback});
         if (!Materials::replace(atlas_,device_,sources)) return false;
         floor_=floor ? atlas_->tile(*floor) : PlaneTile{};
         ceiling_=ceiling ? atlas_->tile(*ceiling) : PlaneTile{};
@@ -97,7 +125,7 @@ private:
     const TextureBank* bank_{};
     const Texture* extra_{};
     const PlaneBank* planes_{};
-    std::uint64_t generation_{},revision_{};
+    std::uint64_t generation_{},revision_{},replacements_{};
     std::uint32_t floorColor_{},ceilingColor_{};
     PlaneTile floor_{},ceiling_{};
 };

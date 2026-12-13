@@ -39,7 +39,7 @@ public:
     void draw(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, SDL_GPUTextureSamplerBinding) const;
     size_t uploadBytes() const;
 private:
-    struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows; };
+    struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows, lightScale; };
     struct BoundarySample { int y,row; };
     struct ColumnSampling {
         double top{},height{};

@@ -24,6 +24,16 @@ SDL_GPUDevice* presenterDevice(SDL_Renderer* renderer) {
 #endif
 }
 
+bool requiresSoftwareWindow(SDL_Renderer* renderer) {
+#ifdef SDL_PLATFORM_WINDOWS
+    const auto* api=presenterApi(renderer);
+    return api && std::string_view(api)=="D3D12";
+#else
+    (void)renderer;
+    return false;
+#endif
+}
+
 SDL_Window* createSoftwarePresentationWindow(SDL_Window* old, SDL_Renderer** software) {
     if (!old || !software) {
         SDL_SetError("A source window and renderer output are required");

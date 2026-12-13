@@ -13,7 +13,7 @@ PreparedRaySurface prepareRaySurface(Point a, Point b, Point camera,
     const Point edge{b.x - a.x, b.y - a.y};
     const Point delta{a.x - camera.x, a.y - camera.y};
     return {delta, edge, cross(delta, edge), material, textureSpan,
-            cross(edge, {camera.x - a.x, camera.y - a.y}) < 0};
+            cross(edge, {camera.x - a.x, camera.y - a.y}) < 0,a,b};
 }
 
 std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface,
@@ -30,6 +30,15 @@ std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface
     return std::nullopt;
 }
 
+static Point surfacePoint(const PreparedRaySurface& wall,double position) {
+    // Use the nearest anchor. In particular, a clamped endpoint must
+    // reproduce its authored value even if finish - start rounded.
+    const auto anchor=position>.5 ? wall.finish : wall.start;
+    const auto offset=position>.5 ? position-1 : position;
+    return {std::fma(wall.edge.x,offset,anchor.x),
+            std::fma(wall.edge.y,offset,anchor.y)};
+}
+
 void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface& wall,
                      const SegmentHit& intersection)
 {
@@ -38,7 +47,8 @@ void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface
             rayTieTolerance * std::max(1.0, std::abs(hit.distance));
     if (coincident ? (wall.facesCamera && !hitFacesCamera)
                    : intersection.distance < hit.distance) {
-        hit = {intersection.distance, wall.material, intersection.position};
+        hit = {intersection.distance, wall.material, intersection.position, 1.,
+               surfacePoint(wall,intersection.position)};
         hitFacesCamera = wall.facesCamera;
     }
 }
@@ -50,7 +60,7 @@ RayHit castDynamicSurfaces(const PreparedRayScene& scene, Point direction, RayHi
         const auto intersection = intersectPreparedRay(surface, direction);
         if (intersection && intersection->distance < hit.distance)
             hit = {intersection->distance, surface.material, intersection->position,
-                   surface.textureSpan};
+                   surface.textureSpan,surfacePoint(surface,intersection->position)};
     }
     return hit;
 }

@@ -14,6 +14,84 @@
 // Synchronous operations. Supply exclusive access to mutable state during a call.
 // Independent examples and edge cases: tests/vortex/simulation_mechanisms.cpp.
 namespace vortex::effects {
+// Optional acquisition from ordered, projected candidates. The game supplies
+// the sample order and eligibility for each operation. Later eligible samples
+// have priority. All distances in this window are logical screen columns.
+enum class LockMode { fixed, track, snap, multiple };
+struct TargetWindow { int width,center,cellWidth,phase,step; };
+struct TargetColumn { int column; bool align=true,track=true,multiple=true; };
+
+// Copies candidate records. Pointers inside them remain host-owned. Keep the
+// targets alive until the next acquisition or until the lock set is discarded.
+// Access from a single simulation thread. See tests/vortex/flight_system.cpp.
+template<class Candidate,unsigned Slots>
+class TargetLocks {
+    static_assert(Slots>0);
+public:
+    explicit TargetLocks(int initialColumn=0) : column(initialColumn) {}
+    int column;
+    std::optional<Candidate> candidate;
+    std::array<std::optional<Candidate>,Slots> locks{};
+
+    // Aligned candidates are shifted by phase, wrapped at width, then binned.
+    // Fixed selects the last alignment at the old column before recentering.
+    // Track closes by one step per pulse, snapping when within one step,
+    // aligned, or retaining a previous selection. Snap takes the focus at
+    // once. Multiple cycles through slots and keeps the most recent records.
+    template<class Range,class Select>
+    void acquire(TargetWindow window,LockMode mode,bool retain,bool pulse,
+                 const Range& samples,Select select) {
+        if (window.center<0 || window.center>=window.width || window.cellWidth<=0 ||
+            window.step<=0 || window.phase<0)
+            throw std::invalid_argument("Invalid target window");
+        const bool held=retain && locks[0].has_value();
+        if (column<0 || column>=window.width) column=window.center;
+        candidate.reset();
+        locks={};
+        latest_=0;
+        unsigned slot=0;
+        std::optional<Candidate> aligned;
+        int goal=window.center;
+        for (const auto& sample:samples) {
+            const TargetColumn entry=select(sample);
+            if (entry.column<0 || entry.column>=window.width) continue;
+            if (mode==LockMode::multiple) {
+                if (!entry.multiple) continue;
+                latest_=slot;
+                locks[slot]=sample;
+                slot=(slot+1)%Slots;
+                continue;
+            }
+            const auto shifted=(std::int64_t(entry.column)+window.phase)%window.width;
+            if (entry.align && shifted/window.cellWidth==column/window.cellWidth) aligned=sample;
+            if (entry.track) { candidate=sample; goal=entry.column; }
+        }
+        if (mode==LockMode::multiple) { column=window.center; return; }
+        if (mode==LockMode::fixed) { column=window.center; locks[0]=aligned; return; }
+        if (mode==LockMode::snap || (candidate && (aligned || held)) || std::abs(goal-column)<=window.step) {
+            column=goal;
+            locks[0]=candidate;
+        } else if (pulse) column+=goal>column ? window.step : -window.step;
+    }
+
+    // Display order is newest first. Launch order uses occupied slot indices.
+    unsigned recentSlot(unsigned index) const { return (latest_+Slots-index%Slots)%Slots; }
+    unsigned count() const {
+        return static_cast<unsigned>(std::count_if(locks.begin(),locks.end(),
+            [](const auto& slot){return slot.has_value();}));
+    }
+    const Candidate& locked(unsigned index) const {
+        for (const auto& slot:locks) {
+            if (!slot) continue;
+            if (!index) return *slot;
+            --index;
+        }
+        throw std::out_of_range("Unoccupied target index");
+    }
+private:
+    unsigned latest_{};
+};
+
 // Directed integral flight in unsigned world coordinates. Contact receives
 // signed proposals before an axis commits. Life and impact duration are substeps.
 struct DirectedFlight {
