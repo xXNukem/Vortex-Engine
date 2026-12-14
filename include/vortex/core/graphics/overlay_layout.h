@@ -15,12 +15,15 @@ struct OverlayInset {
     // The inset uses a full logical canvas (viewRows == logicalRows).
     // Zoom zero selects the original full-view, center-sample comparison.
     int x{},y{},width{},height{},zoom{};
+    // Skip source rows before magnification (e.g. asymmetric horizons).
+    int cropTop{};
     bool fits(int w,int h) const {
-        return !zoom || (zoom>0 && x>=0 && x<w && y>=0 && y<h && width>0 && height>0 &&
-                         width<=(w-x)/zoom && height<=(h-y)/zoom);
+        if (!zoom) return cropTop==0;
+        return zoom>0 && cropTop>=0 && cropTop<height && height<=std::numeric_limits<int>::max()/zoom &&
+               x>=0 && x<w && y>=0 && y<h && width>0 && width<=(w-x)/zoom && height-cropTop<=(h-y)/zoom;
     }
     bool operator==(const OverlayInset& o) const {
-        return x==o.x && y==o.y && width==o.width && height==o.height && zoom==o.zoom;
+        return x==o.x && y==o.y && width==o.width && height==o.height && zoom==o.zoom && cropTop==o.cropTop;
     }
 };
 // The top portion is an overlay on a world view. Row-specific left and right
@@ -165,9 +168,10 @@ bool composeOverlay(const OverlayLayout& l,const std::vector<std::uint32_t>& wor
     const int inset=direct ? int(l.inset()) : 0;
     if (view.zoom) {
         std::fill_n(output.begin(),std::size_t(l.width)*l.height,255u);
-        blitNearest(world.data(),view.width,view.height,view.width,
+        blitNearest(world.data()+std::size_t(view.cropTop)*view.width,
+                    view.width,view.height-view.cropTop,view.width,
                     output.data()+std::size_t(view.y)*l.width+view.x,l.width,
-                    view.width*view.zoom,view.height*view.zoom,0,0,1.0/view.zoom,1.0/view.zoom);
+                    view.width*view.zoom,(view.height-view.cropTop)*view.zoom,0,0,1.0/view.zoom,1.0/view.zoom);
     } else std::copy(world.begin(),world.end(),output.begin());
     for (int y=0;y<l.viewRows;++y) {
         const int corner=l.margin(edgeWidth(y));

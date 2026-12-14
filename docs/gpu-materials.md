@@ -28,6 +28,42 @@ Hosts own any mapping from a game palette to Texture RGB. Sprite masks remain
 in the separately owned GPU-004 bank. There is no lighting buffer, extra draw
 or per-frame atlas upload.
 
+## Prepared sample atlases
+
+[PreparedSpanScene](../include/vortex/gpu/prepared_span_scene.h) packs repeating tiles and
+linear blocks on the device thread. Adjacent tiles can share a rectangle when
+dimensions, index storage, palette and translation are identical and either
+the key rules match or the sole raw key is absent from every source pixel.
+This covers paired opaque and masked materials in an indexed grid. A key
+tested after translation cannot use the raw-index shortcut. Blocks retain
+their own linear offsets. Logical handles survive packing, including empty
+slots. A new replacement evaluates the source again. A failed transfer leaves
+the previous catalog intact.
+
+[IndexedGridScene::replace](../include/vortex/gpu/indexed_grid_scene.h)
+accepts an optional changed slot. Supply the entire catalog as usual and
+only give a slot when all other images and mapping policies are unchanged.
+The scene expands the slot into the corresponding range of blocks, tiles and
+resident translations. For a known range, `PreparedSpanScene::replaceMaterials`
+checks the new layout against every current rectangle and linear offset.
+A range crossing an alias boundary or a layout change triggers a full
+replacement. Otherwise, a single copy pass uploads the affected samples,
+splitting linear runs at atlas rows and writing shared tiles once. On error
+retry from the last successful catalog. Draw descriptors remain valid after
+a successful in-place update.
+
+[Materials](../src/vortex/gpu/materials.cpp) uploads packed `0xRRGGBBAA`
+words in RGBA byte order directly into the SDL transfer buffer. Only the
+original packed vector and mapped upload storage coexist. The extra full
+byte vector is unnecessary. The byte-oriented upload path still accepts
+strided destinations with a tightly packed source rectangle.
+
+With GPU enabled, `ctest -R vortex_scene_residency --output-on-failure`
+exercises repetition, translated keying, palette changes, slot edits across
+row boundaries, splitting and rejoining aliases and Metal readback.
+The native shared-SDL fixture also checks the physical allocation and
+retries a failed map after mutating the source.
+
 ## Fidelity
 
 Tested on Apple M5, macOS, Metal, at 8, 32 and 128 sprites per size. The

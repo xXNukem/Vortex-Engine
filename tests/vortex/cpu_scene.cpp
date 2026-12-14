@@ -516,10 +516,13 @@ void verifySpriteWorkers(unsigned threads)
 
 }
 
+void checkRegionalScenes();
+
 int main()
 {
     try {
         renderScene();
+        checkRegionalScenes();
         checkSpriteLighting();
         checkSpriteAnchors();
         auto otherInstance = std::async(std::launch::async, verifySpriteWorkers, 2);

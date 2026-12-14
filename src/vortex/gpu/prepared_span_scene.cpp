@@ -1,6 +1,7 @@
 #include <vortex/gpu/prepared_span_scene.h>
 #include <vortex/gpu/render_pass.h>
 #include "submit_commands.h"
+#include "upload_packed.h"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,18 @@ bool sameDescriptors(const std::vector<T>& left,const std::vector<T>& right) {
            std::memcmp(left.data(),right.data(),left.size()*sizeof(T))==0);
 }
 
+// A catalog can pair an opaque tile with a keyed view of the same pixels.
+// Only reuse a rectangle when the key cannot change any alpha. A translated
+// key can be present without an equal source byte, so keep it independent.
+bool sameTile(const IndexedMaterial& a,const IndexedMaterial& b,std::size_t count) {
+    if (a.indices!=b.indices || a.width!=b.width || a.height!=b.height ||
+        a.palette!=b.palette || a.translation!=b.translation) return false;
+    if (a.key==b.key && a.keyAfterTranslation==b.keyAfterTranslation) return true;
+    if (a.keyAfterTranslation || b.keyAfterTranslation || (a.key>=0 && b.key>=0)) return false;
+    const auto key=std::max(a.key,b.key);
+    return key<0 || (key<=255 && !std::memchr(a.indices,key,count));
+}
+
 const IndexedMaterial* indexedImage(const SpanMaterial& source) {
     if (auto* tile=std::get_if<IndexedTile>(&source)) return &tile->image;
     if (auto* block=std::get_if<IndexedBlock>(&source)) return &block->image;
@@ -31,18 +44,32 @@ const IndexedMaterial* indexedImage(const SpanMaterial& source) {
 }
 
 bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& sources) {
+    return replaceMaterials(sources,0,0);
+}
+
+bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& sources,
+                                         MaterialHandle first,std::size_t changed) {
+    if (first>sources.size() || changed>sources.size()-first) return SDL_SetError("Invalid material range");
     // Limit equals the byte count accepted by the SDL transfer buffer.
     constexpr Uint64 maxPixels=UINT32_MAX/4;
     Uint64 area=0;
     Uint32 widest=1;
-    for (const auto& source : sources) {
+    std::vector<bool> shared(sources.size());
+    for (std::size_t i=0;i<sources.size();++i) {
+        const auto& source=sources[i];
         Uint64 count=0;
         if (auto* image=indexedImage(source)) {
             if (!image->indices || !image->palette || image->width<=0 || image->height<=0)
                 return SDL_SetError("Invalid indexed span material");
             count=Uint64(image->width)*image->height;
-            if (std::holds_alternative<IndexedTile>(source))
+            if (std::holds_alternative<IndexedTile>(source)) {
                 widest=std::max(widest,Uint32(image->width));
+                const auto* previous=i ? std::get_if<IndexedTile>(&sources[i-1]) : nullptr;
+                if (previous && count<=maxPixels && sameTile(previous->image,*image,std::size_t(count))) {
+                    shared[i]=true;
+                    continue;
+                }
+            }
         } else if (auto* colors=std::get_if<ColorBlock>(&source)) {
             if (!colors->pixels || !colors->count) return SDL_SetError("Invalid packed sample block");
             count=colors->count;
@@ -57,6 +84,10 @@ bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& source
     for (std::size_t i=0;i<sources.size();++i) {
         const auto* tile=std::get_if<IndexedTile>(&sources[i]);
         if (!tile) continue;
+        if (shared[i]) {
+            regions[i].tile=regions[i-1].tile;
+            continue;
+        }
         const auto w=Uint32(tile->image.width),h=Uint32(tile->image.height);
         if (w>width-x) { y+=shelfHeight; x=0; shelfHeight=0; }
         regions[i].tile={x,y,w,h};
@@ -78,8 +109,13 @@ bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& source
     }
     const Uint64 height=std::max<Uint64>(1,(next+width-1)/width);
     if (height*width>maxPixels) return SDL_SetError("Prepared atlas exceeds transfer limit");
+    const auto end=first+changed;
+    if (changed && atlas_ && atlasWidth_==width && atlas_->sampleCount()==width*height &&
+        !shared[first] && (end==shared.size() || !shared[end]) && sameDescriptors(regions_,regions))
+        return updateSamples(sources,shared,first,end);
     std::vector<Uint32> pixels(width*height);
     for (std::size_t i=0;i<sources.size();++i) {
+        if (shared[i]) continue;
         const Region& region=regions[i];
         if (auto* tile=std::get_if<IndexedTile>(&sources[i])) {
             tile->image.write(pixels.data()+region.tile.y*width+region.tile.x,width);
@@ -101,8 +137,41 @@ bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& source
     }
     rowsUploaded_=columnsUploaded_=false;
     atlas_=std::move(atlas);
+    atlasWidth_=width;
     regions_=std::move(regions);
     return true;
+}
+
+bool PreparedSpanScene::updateSamples(const std::vector<SpanMaterial>& sources,const std::vector<bool>& shared,
+                                      MaterialHandle first,MaterialHandle end) {
+    std::vector<SDL_GPUTextureRegion> copies;
+    std::vector<Uint32> pixels;
+    auto* texture=atlas_->binding().texture;
+    for (auto i=first;i<end;++i) {
+        if (shared[i]) continue;
+        const auto& region=regions_[i];
+        const auto& tile=region.tile;
+        const auto offset=pixels.size();
+        if (tile.width) {
+            copies.push_back({texture,0,0,tile.x,tile.y,0,tile.width,tile.height,1});
+            pixels.resize(offset+tile.width*tile.height);
+        } else if (region.count) {
+            // A linear sample block can begin and end in the middle of a row.
+            Uint32 base=region.base;
+            for (Uint32 left=region.count;left;) {
+                const auto x=base%atlasWidth_;
+                const auto width=std::min(left,atlasWidth_-x);
+                const auto rows=width==atlasWidth_ ? left/width : 1;
+                copies.push_back({texture,0,0,x,base/atlasWidth_,0,width,rows,1});
+                base+=width*rows;
+                left-=width*rows;
+            }
+            pixels.resize(offset+region.count);
+        } else continue;
+        if (const auto* image=indexedImage(sources[i])) image->write(pixels.data()+offset,image->width);
+        else std::copy_n(std::get<ColorBlock>(sources[i]).pixels,region.count,pixels.data()+offset);
+    }
+    return copies.empty() || detail::uploadPacked(device_,copies.data(),copies.size(),pixels.data(),pixels.size());
 }
 
 bool PreparedSpanScene::beginFrame(int width,int height) {

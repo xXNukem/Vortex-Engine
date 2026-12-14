@@ -220,7 +220,7 @@ bool OverlayPass::draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const Overl
         Uint32(l.logicalWidth),Uint32(l.viewRows),Uint32(l.logicalRows),0,
         layers.logicalTarget,layers.channels!=nullptr,Uint32(channels),Uint32(l.insetWorld.zoom),
         Uint32(map),layers.backdrop!=nullptr,layers.backdropKey,layers.channelMaximum,
-        Uint32(l.insetWorld.x),Uint32(l.insetWorld.y),Uint32(l.insetWorld.width),Uint32(l.insetWorld.height)};
+        Uint32(l.insetWorld.x),Uint32(l.insetWorld.y-l.insetWorld.cropTop*l.insetWorld.zoom),Uint32(l.insetWorld.width),Uint32(l.insetWorld.height)};
     SDL_GPUColorTargetInfo color{};
     color.texture=target; color.load_op=SDL_GPU_LOADOP_DONT_CARE; color.store_op=SDL_GPU_STOREOP_STORE;
     if (!detail::submitCommands(s.device,[&](SDL_GPUCommandBuffer* cmd) {

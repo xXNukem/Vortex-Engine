@@ -24,10 +24,10 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
     for (int p : {segment.ax, segment.ay, segment.bx, segment.by, view.x, view.y})
         if (!bounded(p, 8192 * 65536))
             throw std::invalid_argument("Segment coordinate");
-    if (view.width < 2 || view.width > 4096 || view.scale < 1 || view.scale > 16 || view.focalPixels < 1 ||
+    if (view.width < 2 || view.width > 12288 || view.scale < 1 || view.scale > 24 || view.focalPixels < 1 ||
         view.focalPixels > 4096 || view.heightNumerator < 1 || !bounded(view.dx, unit) ||
-        !bounded(view.dy, unit) || !bounded(view.leftSlope, 2 * unit) ||
-        !bounded(view.rightSlope, 2 * unit) || !bounded(view.rightClipDivisorSlope, 2 * unit) ||
+        !bounded(view.dy, unit) || !bounded(view.leftSlope, 8 * unit) ||
+        !bounded(view.rightSlope, 8 * unit) || !bounded(view.rightClipDivisorSlope, 8 * unit) ||
         view.leftSlope >= view.rightSlope)
         throw std::invalid_argument("Segment projection");
     const auto start = math::projectFixed16(Wide(segment.ax) - view.x, Wide(segment.ay) - view.y, view.dx, view.dy);

@@ -21,6 +21,8 @@
 
 namespace vortex::first_person {
 
+struct RegionLayer;
+
 struct ColumnProjection {
     int width, height;
     double forwardX, forwardY;
@@ -116,6 +118,17 @@ struct SpriteLayer {
     const std::vector<sprites::Instance>* objects;
 };
 
+// Optional full-height cutouts. Prepare these surfaces at View::camera, outside
+// the opaque scene/grid. The regular wall resolver supplies the texture and U.
+// mask(context, material) returns a row-major byte per texel (zero is a hole).
+// Borrow immutable surfaces, textures and masks through render. Callbacks must
+// be deterministic and safe for concurrent calls. See tests/vortex/masked_walls.cpp.
+struct MaskedWallLayer {
+    const std::vector<PreparedRaySurface>& surfaces;
+    const std::vector<std::uint8_t>* (*mask)(const void*, std::uint16_t);
+    const void* context = nullptr;
+};
+
 struct SceneStyle {
     WallMaterial wallMaterial = nullptr;
     const void* wallContext = nullptr;
@@ -132,6 +145,9 @@ struct SceneStyle {
     // Optional observation before and after each active sprite layer.
     void (*observeLayer)(void*, std::size_t, bool after, const std::vector<std::uint32_t>&) = nullptr;
     void* layerContext = nullptr;
+    // Composited over opaque scenery and before sprites. Invalid visible samples
+    // fail the frame. Discard its outputs and retry with corrected inputs.
+    const MaskedWallLayer* maskedWalls = nullptr;
 };
 
 // Optional CPU layer diagnostics. Bind before each draw. The caller keeps
@@ -163,8 +179,8 @@ struct PreparedStain {
 };
 using StainCache=std::map<std::weak_ptr<const effects::StainLayer>,std::map<const effects::StainLayer*,PreparedStain>,std::owner_less<>>;
 struct RenderBuffers {
-    // Sprite layers populate depth. Planes or active decals populate coverage.
-    // Decals or sprite layers populate column depths. All use framebuffer coordinates.
+    // Sprites and masked walls request pixel depth. Planes or decals request coverage.
+    // Column depths and coverage describe opaque walls only. Coordinates are physical.
     std::vector<double> depth;
     std::vector<std::pair<int, int>> wallCoverage;
     std::vector<double> wallDepthColumns;
@@ -179,5 +195,15 @@ void fillBackground(std::vector<std::uint32_t>& pixels, int width, int height,
 // enabled, warps color only after the ordered sprite layers have been drawn.
 bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
             RenderBuffers& buffers, Timing timing = {});
+
+// Shared input checks before either backend starts regional scene preparation.
+bool validRegionalInputs(const View&, const SceneStyle&, const RegionLayer&);
+
+// Borrow regions and textures read-only through return. Set style.planes to null
+// and planeRepeat to a positive finite world period. Exterior keeps background.
+// Active floor/ceiling decals are unsupported. On false discard frame and scratch
+// contents before retrying. See docs/rendering.md and tests/vortex/region_scene.cpp.
+bool renderWithRegions(const View& view, const SceneStyle& style, const RegionLayer& regions,
+                       std::vector<std::uint32_t>& pixels, RenderBuffers& buffers, Timing timing = {});
 
 } // namespace vortex::first_person

@@ -40,6 +40,13 @@ int main() {
     vortex_test::reject([&] { projectFixed16(0, 0, 0, one + 1); }, "Projected segment fixture");
     SegmentView view{0, 0, one, 0, 256, 1, 176, 91 * one, -0xba2f, 0xb8ba, 0xba2f};
     ProjectedSegment p;
+    SegmentView wide{0,0,one,0,560,24,74,38*one,-248000,247000,248000};
+    require(projectTexturedSegment(wide,{one,3*one,one,2*one},p));
+    require(!p.columns.empty() && p.columns.front().x<100*24);
+    wide.leftSlope=-8*one-1;
+    require(vortex_test::throws<std::invalid_argument>([&]{
+        projectTexturedSegment(wide,{one,3*one,one,2*one},p);
+    }));
     // Horizontal depth, traversed right to left; endpoints included at native scale.
     require(projectTexturedSegment(view, {4 * one, 0, 4 * one, one}, p));
     require(p.firstDepth == 4 * one && p.firstHeight == 22 && p.columns.size() == 45);

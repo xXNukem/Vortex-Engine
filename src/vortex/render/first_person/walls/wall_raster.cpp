@@ -1,5 +1,6 @@
 #include "vortex/render/first_person/walls/wall_raster.h"
 
+#include "wall_rows.h"
 #include "vortex/core/graphics/color.h"
 
 #include <algorithm>
@@ -62,6 +63,21 @@ std::pair<int, int> rasterizeWallColumn(
     double wallDistance, const ProjectedColumn& projected, const Texture* texture,
     int textureX, Rgb baseColor, std::vector<double>* depth, WallAttenuation attenuation,double lightGain)
 {
+    const int begin = int(wall_detail::coverageEdge(projected.unclippedTop, height));
+    const int end = int(wall_detail::coverageEdge(projected.unclippedBottom, height));
+    // Full-height walls hide billboard overhang above or below the raster bounds.
+    if (depth) {
+        for (int y = 0; y < height; ++y)
+            (*depth)[std::size_t(y) * width + column] = wallDistance;
+    }
+    wall_detail::rasterizeRows(pixels, width, column, begin, end, projected, texture, textureX,
+                               baseColor, attenuation, lightGain);
+    return {begin, end};
+}
+
+void wall_detail::rasterizeRows(std::vector<std::uint32_t>& pixels, int width, int column, int begin, int end,
+                                const ProjectedColumn& projected, const Texture* texture, int textureX,
+                                Rgb baseColor, WallAttenuation attenuation, double lightGain) {
     const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
     const double shade=distanceShade(projected.depth,attenuation);
     const int scale=wallLightScale(shade,lightGain);
@@ -70,8 +86,6 @@ std::pair<int, int> rasterizeWallColumn(
         const auto channel=[&](unsigned c){ return c*unsigned(scale)/wallLightUnit; };
         return packOpaqueRgb(channel(color.r), channel(color.g), channel(color.b));
     };
-    const int begin = int(wall_detail::coverageEdge(projected.unclippedTop, height));
-    const int end = int(wall_detail::coverageEdge(projected.unclippedBottom, height));
     const auto flatPixel = pixel(baseColor);
     // VORTEX_WALL_RASTER_FASTPATH_V1: a column reuses the same 74 source texels
     // many times at high resolution. Shade each texel once, not each output pixel.
@@ -84,11 +98,6 @@ std::pair<int, int> rasterizeWallColumn(
             const auto color = texture->pixels[std::size_t(texelY) * texture->width + textureX];
             shadedTexels[texelY] = pixel(color);
         }
-    }
-    // Full-height walls hide billboard overhang above or below the raster bounds.
-    if (depth) {
-        for (int y = 0; y < height; ++y)
-            (*depth)[std::size_t(y) * width + column] = wallDistance;
     }
     // For tall adjacent columns, start the next column at the end just written
     // so it can reuse framebuffer cache lines before they are evicted.
@@ -125,6 +134,5 @@ std::pair<int, int> rasterizeWallColumn(
     } else {
         drawRows([&](int) { return flatPixel; });
     }
-    return {begin, end};
 }
 } // namespace vortex

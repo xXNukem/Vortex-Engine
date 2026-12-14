@@ -36,10 +36,12 @@ public:
     bool synchronize(const TextureBank&,const std::vector<BankBinding>&);
     // Material ID must be valid; textureX is a column in the source material.
     WallTexels wall(size_t id,int textureX) const;
+    size_t tileCount() const { return tiles_.size(); }
     PlaneTile tile(size_t id) const { return tiles_.at(id); }
     SDL_GPUTextureSamplerBinding binding() const { return {atlas_,sampler_}; }
 private:
-    bool uploadAtlas(Uint32 width, Uint32 height, const Uint8* rgba);
+    template<class Pixel>
+    bool uploadAtlas(Uint32 width, Uint32 height, const Pixel* pixels);
     Uint32 width_{}, height_{};
     size_t sampleCount_{};
     SDL_GPUDevice* device_;

@@ -1,8 +1,10 @@
 #pragma once
 #include "vortex/gpu/materials.h"
+#include "vortex/render/first_person/planes/plane_regions.h"
 #include "vortex/gpu/sprites.h"
 #include "vortex/gpu/postprocess.h"
 #include "vortex/gpu/surface_effects.h"
+#include "vortex/gpu/walls.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -27,11 +29,19 @@ public:
     bool render(const first_person::View&, const first_person::SceneStyle&, const Materials&,
                 ResolveWall, const void* context, PlaneTile floor, PlaneTile ceiling,
                 FisheyeEffect::Settings);
+    // One resident material ID pair per published region, in publication order.
+    struct RegionSlots { std::size_t floor, ceiling; };
+    bool renderWithRegions(const first_person::View&, const first_person::SceneStyle&, const Materials&,
+                           ResolveWall, const void* context, const planes::RegionLayer&,
+                           const std::vector<RegionSlots>&, FisheyeEffect::Settings);
     // Changes only after replacing the resident sprite bank set.
     std::uint64_t spriteAtlasGeneration() const { return atlasGeneration_; }
     void clearPaint() { paint.clear(); }
     SDL_GPUTexture* colorTarget() const { return worldColor; }
 private:
+    bool renderScene(const first_person::View&, const first_person::SceneStyle&, const Materials&,
+                     ResolveWall, const void*, PlaneTile, PlaneTile, FisheyeEffect::Settings,
+                     const std::vector<Planes::Group>*);
     std::unique_ptr<Materials> flatFloor;
     std::uint32_t flatFloorColor{};
     void collectBanks(const first_person::SceneStyle&);
@@ -52,6 +62,7 @@ private:
     std::vector<const sprites::Bank*> sources;
     std::vector<sprites::Instance> objects;
     std::vector<double> depths;
+    std::vector<WallDepthRun> maskedDepths;
     std::vector<decals::Material> palette;
     SDL_GPUTexture *worldColor{}, *depth{};
     std::uint64_t atlasGeneration_{};

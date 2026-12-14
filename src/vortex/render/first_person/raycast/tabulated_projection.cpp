@@ -2,6 +2,7 @@
 
 #include "../grid_arithmetic.h"
 
+#include <vortex/core/math/constants.h>
 #include <vortex/render/first_person/raycast/raycast_geometry.h>
 #include <vortex/render/first_person/render_workers.h>
 
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -30,6 +32,25 @@ CrossingAxis axis(unsigned pos, unsigned along, int sign, int alongSign, int bas
     return {int(pos >> 16), sign, first(step), step,
             gridMath.narrow(int(along & 65535) + std::int64_t(alongSign)*first(slope)), alongSign*slope};
 }
+}
+
+int perspectiveFocal(int referenceWidth,double horizontalDegrees) {
+    if (referenceWidth<=0 || !(horizontalDegrees>0 && horizontalDegrees<180))
+        throw std::invalid_argument("Invalid field of view");
+    const double focal=std::round(referenceWidth*.5/std::tan(horizontalDegrees*math::pi/360.));
+    if (!(focal>=1 && focal<=std::numeric_limits<int>::max()))
+        throw std::out_of_range("Unrepresentable focal length");
+    return int(focal);
+}
+
+std::vector<int> perspectiveOffsets(int width,int focalPixels,int quarterTurn) {
+    if (width<4 || width%2 || focalPixels<1 || quarterTurn<1 || quarterTurn>16384)
+        throw std::invalid_argument("Invalid perspective table dimensions");
+    std::vector<int> offsets(width);
+    const double units=2.*quarterTurn/math::pi;
+    for (int i=0;i<width;++i)
+        offsets[i]=int(std::lround(units*std::atan2(width*.5-i,double(focalPixels))));
+    return offsets;
 }
 
 FixedDirection tableDirection(const std::int32_t* quarter, std::size_t count, int heading) {

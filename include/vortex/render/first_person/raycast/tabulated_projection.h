@@ -12,6 +12,10 @@ namespace vortex::first_person {
 // equal quadrants. Tables are borrowed only during each synchronous call.
 struct FixedDirection { std::uint16_t heading; std::int32_t dx, dy; };
 FixedDirection tableDirection(const std::int32_t* quarter, std::size_t count, int heading);
+// Rectilinear lens. Offsets in signed heading units, positive to the left.
+// The central interval may be replaced by an authored table before interpolation.
+std::vector<int> perspectiveOffsets(int width,int focalPixels,int quarterTurn);
+int perspectiveFocal(int referenceWidth,double horizontalDegrees);
 // Even native width, integer enlargement. Interpolation anchors both edges
 // and the forward column. Half-way signed offsets round away from zero.
 std::vector<FixedDirection> tableColumns(const std::int32_t* quarter, std::size_t count,

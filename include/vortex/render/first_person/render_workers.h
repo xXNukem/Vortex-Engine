@@ -27,6 +27,16 @@ public:
     bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
                 RenderBuffers& buffers);
 
+    // Same inputs and failure rules as first_person::renderWithRegions.
+    // Serialize pool calls and keep all region data immutable until return.
+    bool renderWithRegions(const View& view, const SceneStyle& style, const RegionLayer& regions,
+                           std::vector<std::uint32_t>& pixels, RenderBuffers& buffers);
+
+    // For staged draws only. Use after the opaque scene and planes, before
+    // sprites. Requires depth and wallDepthColumns initialized for this view.
+    // Same borrowing, serialization and failure rules as render().
+    bool composeMaskedWalls(const View&, const SceneStyle&, std::vector<std::uint32_t>&, RenderBuffers&);
+
     bool applyFisheye(FisheyeEffect&,std::vector<std::uint32_t>&,int width,int height);
     // Compose onto an existing frame using the caller's prepared wall
     // depths/coverage and view-local stain cache. Mutates only these outputs.

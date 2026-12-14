@@ -25,6 +25,7 @@ add_library(vortex_cpu STATIC
     render/first_person/walls/vertical_spans.cpp
     render/first_person/postprocess/fisheye_effect.cpp
     render/first_person/planes/plane_renderer.cpp
+    render/first_person/planes/plane_regions.cpp
     render/first_person/planes/grid_planes.cpp
     render/first_person/planes/plane_material.cpp
     render/first_person/sprites/indexed_actors.cpp
@@ -43,6 +44,27 @@ target_include_directories(vortex_audio PUBLIC
     "$<INSTALL_INTERFACE:include>")
 target_compile_features(vortex_audio PUBLIC cxx_std_17)
 set_target_properties(vortex_audio PROPERTIES CXX_EXTENSIONS NO)
+
+if(VORTEX_ENABLE_FM)
+    include(FetchContent)
+    # Only the OPL translation unit and its link dependencies. Keep the
+    # upstream objects inside the existing Audio archive, including installs.
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(ymfm
+        URL https://codeload.github.com/aaronsgiles/ymfm/tar.gz/7c14828549bcfc0fde5347aa32518eb25386d68b
+        URL_HASH SHA256=d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460)
+    FetchContent_MakeAvailable(ymfm)
+    set(ymfm_sources
+        "${ymfm_SOURCE_DIR}/src/ymfm_opl.cpp"
+        "${ymfm_SOURCE_DIR}/src/ymfm_adpcm.cpp"
+        "${ymfm_SOURCE_DIR}/src/ymfm_pcm.cpp")
+    target_sources(vortex_audio PRIVATE audio/fm.cpp ${ymfm_sources})
+    target_include_directories(vortex_audio SYSTEM PRIVATE "${ymfm_SOURCE_DIR}/src")
+    target_compile_definitions(vortex_audio PUBLIC VORTEX_HAS_FM=1)
+    target_link_libraries(vortex_audio PUBLIC Vortex::Core)
+endif()
 
 if(VORTEX_ENABLE_SDL3 AND TARGET SDL3::SDL3)
     add_library(vortex_presentation_sdl STATIC platform/sdl_presentation.cpp)

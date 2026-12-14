@@ -19,6 +19,9 @@ using vortex_test::check;
 using vortex_test::throws;
 
 void projection() {
+    check(perspectiveFocal(16,90)==8 && perspectiveOffsets(8,4,1024).front()==512 &&
+          perspectiveOffsets(8,4,1024)[4]==0,"rectilinear projection");
+    check(throws<std::invalid_argument>([]{perspectiveFocal(8,180);}),"invalid lens");
     std::int32_t quarter[]{0,65536};
     const int offsets[]{-1,0,0,1};
     const auto columns=tableColumns(quarter,2,offsets,4,2,0);
@@ -86,6 +89,16 @@ void planes() {
     renderGridPlanes(view,policy,scratch,workers,&target);
     check(pixels[0]==1279 && pixels[1]==0 && pixels[2]==777 && pixels[3]==777 &&
             pixels[4]==1023 && pixels[5]==0 && mask[0]==1,"native paired coverage/key");
+    const std::vector<int> cols{-1,0},ys{0};
+    view.panoramaColumns=&cols;
+    view.panoramaRows=&ys;
+    view.panoramaPeriod=2;
+    renderGridPlanes(view,policy,scratch,workers,&target);
+    check(pixels[0]==1535,"wrapped sky");
+    view.panoramaColumns=&ys;
+    check(throws<std::invalid_argument>([&]{renderGridPlanes(view,policy,scratch,workers,&target);}),"short sky table");
+    view.panoramaColumns=view.panoramaRows=nullptr;
+    view.panoramaPeriod=0;
     view.scale=2;
     pixels.fill(0);
     renderGridPlanes(view,policy,scratch,workers,&target);

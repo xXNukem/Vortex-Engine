@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -21,18 +22,22 @@ public:
     explicit IndexedGridScene(SDL_GPUDevice* device) : spans_(device) {}
     // A raw material resolver returns one optional image per slot. Prepare
     // the identity image and all resident translations as a single catalog.
+    // changedSlot optionally guarantees that only this zero-based slot has
+    // changed since the last successful replacement. All other images, maps,
+    // keys, fill and sky must still agree. Both overloads borrow during the
+    // call and preserve the resident catalog on failure. See scene_residency.
     template<class Material>
     bool replace(std::size_t slots,const IndexedLighting& lights,Material material,IndexedMaterial sky,
-                 std::uint8_t fill,int ceilingKey=0) {
+                 std::uint8_t fill,int ceilingKey=0,std::optional<std::size_t> changedSlot={}) {
         return replace(slots,lights.variants(),[&](auto slot,unsigned variant) {
             auto image=material(slot);
             if (image) *image=lights.material(*image,variant);
             return image;
-        },sky,fill,ceilingKey);
+        },sky,fill,ceilingKey,changedSlot);
     }
     template<class Material>
     bool replace(std::size_t slots,unsigned variants,Material material,IndexedMaterial sky,std::uint8_t fill,
-                 int ceilingKey=0) {
+                 int ceilingKey=0,std::optional<std::size_t> changedSlot={}) {
         if (ceilingKey< -1 || ceilingKey>255) return SDL_SetError("Invalid grid ceiling key");
         if (!variants || slots>(std::numeric_limits<std::size_t>::max()-4)/3/variants)
             return SDL_SetError("Invalid grid material count");
@@ -55,7 +60,11 @@ public:
         catalog[extras]=IndexedTile{sky};
         catalog[extras+1]=IndexedTile{{&fill,1,1,indices.data()}};
         catalog[extras+2]=ColorBlock{indices.data(),indices.size()};
-        if (!spans_.replaceMaterials(catalog)) return false;
+        if (changedSlot && *changedSlot>=slots) return SDL_SetError("Invalid changed grid slot");
+        if (changedSlot && variants_==variants && extras_==extras) {
+            const auto group=std::size_t(variants)*3;
+            if (!spans_.replaceMaterials(catalog,*changedSlot*group,group)) return false;
+        } else if (!spans_.replaceMaterials(catalog)) return false;
         variants_=variants;
         extras_=extras;
         return true;

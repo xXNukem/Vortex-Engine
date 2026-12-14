@@ -1,0 +1,103 @@
+#pragma once
+
+#include "vortex/core/geometry/point.h"
+#include "vortex/core/graphics/texture.h"
+#include "vortex/render/first_person/planes/plane_renderer.h"
+
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <vector>
+
+namespace vortex {
+struct PlanarSubdivision;
+struct PlanarFaces;
+}
+
+namespace vortex::planes {
+
+using Contour = std::vector<Point>;
+
+enum class RegionError { none, nonFinite, degenerate, selfContact, partialEdge, overlap, numericRange };
+
+// Zero-based input indices. Edge i starts at vertex i and wraps at the last vertex.
+struct RegionIssue {
+    RegionError reason = RegionError::none;
+    std::optional<std::size_t> region, edge, otherRegion, otherEdge;
+};
+
+struct RegionInterval {
+    int begin, end;
+    std::size_t region;
+};
+
+enum class FaceRegionError {
+    none, invalidFace, duplicateFace, invalidGeometry, invalidBoundary, invalidIncidence, capacity, allocation
+};
+
+struct FaceRegionIssue {
+    FaceRegionError reason = FaceRegionError::none;
+    std::optional<std::size_t> face, edge; // Local Core indices when available.
+};
+
+// Owns an initially empty snapshot of bounded XY surfaces.
+// Read concurrently with distinct outputs. Exclude all readers during replacement.
+// See docs/rendering.md and tests/vortex/plane_regions.cpp for limits and examples.
+class RegionSet {
+public:
+    // Copy and validate in input order. On failure retain the previous snapshot.
+    // Shared vertices and whole edges are allowed. Clear issue on success.
+    bool replace(const std::vector<Contour>& contours, RegionIssue* issue = nullptr);
+
+    // Publish bounded faces from the same certified Core drawing in material order.
+    // Copy XY only. Limit selected boundary uses before closing copies. On false
+    // preserve the snapshot. See docs/rendering.md and tests/vortex/plane_regions.cpp.
+    bool replaceFaces(const PlanarSubdivision& graph, const PlanarFaces& faces,
+                      const std::vector<std::size_t>& order, FaceRegionIssue* issue = nullptr,
+                      std::size_t maxUses = std::numeric_limits<std::size_t>::max());
+
+    std::size_t size() const noexcept { return regions_.size(); }
+
+    // First closed surface containing world, or nullopt for exterior/nonfinite points.
+    std::optional<std::size_t> locate(Point world) const;
+
+private:
+    struct Region {
+        Contour vertices;
+        Point low, high;
+        int winding;
+    };
+    std::vector<Region> regions_;
+    friend struct RegionScratch;
+};
+
+// Immutable loans through a synchronous first_person::renderWithRegions call.
+// A null texture selects the solid RGB value. A non-null texture must be valid.
+struct Surface {
+    const Texture* texture = nullptr;
+    Rgb fallback{};
+};
+
+struct RegionMaterials {
+    Surface floor, ceiling;
+};
+
+// Projected pixel centers use fma(column, step, origin) per axis. Replace output
+// with sorted disjoint [begin,end) runs clipped to [0,width), before occlusion.
+// Invalid row, width or numeric range returns false and clears output.
+bool regionIntervals(const RegionSet& regions, const Row& row, int width,
+                     std::vector<RegionInterval>& output);
+
+} // namespace vortex::planes
+
+namespace vortex::first_person {
+// Exactly one pair per region, in the same order. Images may be shared freely.
+struct RegionLayer {
+    const planes::RegionSet& geometry;
+    const std::vector<planes::RegionMaterials>& materials;
+};
+} // namespace vortex::first_person
+
+namespace vortex::planes {
+using first_person::RegionLayer;
+}

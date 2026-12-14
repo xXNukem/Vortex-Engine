@@ -41,7 +41,7 @@ Vortex is **not a complete game framework** or a replacement for the original lo
 |:--|:--|:--|
 | `Vortex::CPU` | CPU first-person renderer: raycasting, textured walls, floors and ceilings, sprite rendering, depth/occlusion and optional fisheye processing. | C++17 |
 | `Vortex::GPU` | Optional SDL3 GPU rendering, textured geometry, sprites, persistent surface effects and postprocessing. | SDL3 GPU |
-| `Vortex::Audio` | PCM audio mixer with multiple voices, gain control, looping and volume ramps. | C++17 |
+| `Vortex::Audio` | PCM mixer with multiple voices, looping and ramps. Optional [YM3812 synthesis](docs/audio.md#optional-fm-synthesis). | C++17, [ymfm](licenses/ymfm.txt) only with FM enabled |
 | `Vortex::AudioSDL` | SDL3 output backend for audio produced by the mixer. | `Vortex::Audio`, SDL3 |
 | `Vortex::InputSDL` | Keyboard and relative mouse input for an SDL window. | SDL3 |
 
@@ -72,7 +72,7 @@ ctest --test-dir build/gpu --output-on-failure
 
 The CPU-only configuration remains fully supported.
 
-The audio mixer operates on decoded samples. Original game sound formats and gameplay sound events are handled outside Vortex.
+Enable FM with `-DVORTEX_ENABLE_FM=ON`. The default mixer operates on decoded samples. Original game sound formats and gameplay sound events are handled outside Vortex.
 
 ### Optional multicore CPU rendering
 

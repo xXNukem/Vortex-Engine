@@ -7,6 +7,8 @@ project(VortexEngine
 
 option(VORTEX_ENABLE_SDL3 "Build the SDL3 audio, input and presentation backends" ON)
 
+option(VORTEX_ENABLE_FM "Include YM3812 synthesis in Audio" OFF)
+
 option(VORTEX_ENABLE_GPU "Build the SDL3 GPU backend and prototype" OFF)
 
 if(VORTEX_ENABLE_SDL3)
@@ -66,6 +68,10 @@ if(TARGET vortex_presentation_sdl)
 endif()
 if(TARGET vortex_input_sdl)
     set(VORTEX_HAS_INPUT_SDL ON)
+endif()
+
+if(VORTEX_ENABLE_FM)
+    install(FILES licenses/ymfm.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/Vortex/licenses")
 endif()
 
 install(DIRECTORY include/vortex/

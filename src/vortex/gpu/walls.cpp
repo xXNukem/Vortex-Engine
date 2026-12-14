@@ -1,5 +1,6 @@
 #include <vortex/gpu/walls.h>
 
+#include "../render/first_person/walls/masked_walls.h"
 #include "prepared_shaders.h"
 #include "shader_setup.h"
 #include "upload_instances.h"
@@ -157,15 +158,44 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
         const auto first = float(wall_detail::coverageEdge(p.unclippedTop, s.height));
         const auto end = float(wall_detail::coverageEdge(p.unclippedBottom, s.height));
         if (first >= end) return true;
-        auto t = s.resolve(s.context,hit);
-        if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
-        const double shade=distanceShade(p.depth,s.view.wallAttenuation);
-        const int lightScale=wallLightScale(shade,first_person::wallLightGain(s.view,x,hit));
-        s.walls.appendColumn({float(x),first,end,float(1/(1+hit.distance)),float(p.unclippedTop),
-            float(t.rows/(p.unclippedBottom-p.unclippedTop)),float(shade),
-            float(t.x),float(t.firstRow),float(t.rows),float(lightScale)},p);
-        return true;
+        return s.walls.appendWall(s.view, x, hit, p, s.resolve(s.context, hit), int(first), int(end));
     }, &state);
+}
+
+bool Walls::appendWall(const first_person::View& view, int x, const RayHit& hit,
+                       const ProjectedColumn& p, WallTexels t, int begin, int end) {
+    if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
+    const double shade = distanceShade(p.depth, view.wallAttenuation);
+    const int lightScale = wallLightScale(shade, first_person::wallLightGain(view, x, hit));
+    appendColumn({float(x), float(begin), float(end), float(1 / (1 + hit.distance)), float(p.unclippedTop),
+                  float(t.rows / (p.unclippedBottom - p.unclippedTop)), float(shade),
+                  float(t.x), float(t.firstRow), float(t.rows), float(lightScale)}, p);
+    return true;
+}
+
+bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const void* context,
+                    std::vector<double>& opaque, const first_person::SceneStyle& style,
+                    std::vector<WallDepthRun>& coverage) {
+    coverage.clear();
+    if (!prepare(view, resolve, context, &opaque)) return false;
+    const auto opaqueCount = columns_.size();
+    const auto emit = [&](int x, const RayHit& hit, const ProjectedColumn& p,
+                          const first_person::WallSample& sample, const std::vector<first_person::VerticalSpan>& runs) {
+        const auto texels = resolve(context, hit);
+        if (texels.rows != sample.texture->height) return false;
+        for (const auto& run : runs) {
+            if (!appendWall(view, x, hit, p, texels, run.begin, run.end)) return false;
+            coverage.push_back({x, run.begin, run.end, hit.distance});
+        }
+        return true;
+    };
+    if (!wall_detail::visitMasked(view, style, opaque, 0, view.projection.width, emit))
+        return SDL_SetError("Invalid masked wall material or atlas column");
+
+    // Visible runs are strictly nearer in double precision. Draw them first
+    // so a D32 rounding tie cannot give the opaque background precedence.
+    if (!coverage.empty()) std::rotate(columns_.begin(), columns_.begin() + opaqueCount, columns_.end());
+    return true;
 }
 
 bool Walls::prepareVerticalSpans(int width, int height, const first_person::ColumnSpans* columns,

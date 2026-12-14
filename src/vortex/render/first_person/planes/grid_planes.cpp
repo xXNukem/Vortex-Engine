@@ -70,13 +70,21 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
         if (paired) limit=std::min(limit,sample+2);
         int past=x+1;
         while (past<limit && covered(past)) ++past;
+        const int group=x/b.group;
+        const int skyRow=top/view.scale;
+        auto u=std::int64_t(view.panoramaOrigin)+(view.panoramaColumns ? (*view.panoramaColumns)[group] : group);
+        if (view.panoramaPeriod) {
+            u%=view.panoramaPeriod;
+            if (u<0) u+=view.panoramaPeriod;
+        }
+        const int v=view.panoramaRows ? (*view.panoramaRows)[skyRow] : skyRow;
         const GridPlaneInterval span{row,x,past,
             {std::uint16_t(line.x+std::int64_t(sample)*line.dx)*view.texelsPerCell,
              std::uint16_t(line.y+std::int64_t(sample)*line.dy)*view.texelsPerCell,
              paired ? 0 : gridMath.narrow(std::int64_t(line.dx)*view.texelsPerCell),
              paired ? 0 : gridMath.narrow(std::int64_t(line.dy)*view.texelsPerCell)},
-            {gridMath.narrow((std::int64_t(view.panoramaOrigin)+x/b.group)*65536),
-             gridMath.narrow(std::int64_t(top/view.scale)*65536),0,0},
+            {gridMath.narrow(u*65536),
+             gridMath.narrow(std::int64_t(v)*65536),0,0},
             m.floorSlot,m.ceilingSlot,m.shadeTable};
         if (b.visitor) b.visitor(b.visitorContext,span);
         else compose(b,span,m);
@@ -101,6 +109,9 @@ void renderGridPlanes(const GridPlaneView& v,const GridPlanePolicy& policy,GridP
     if (!v.distances || !policy.resolve || v.gridWidth<=0 || v.gridHeight<=0 ||
         v.scale<=0 || v.nativeWidth<=0 || v.nativeWidth%2 || v.nativeHalfHeight<=0 ||
         v.texelsPerCell<=0 || v.texelsPerCell>32768 || v.focalLength<=0 || v.panoramaGroup<=0 ||
+        v.panoramaPeriod<0 ||
+        (v.panoramaColumns && v.panoramaColumns->size()<=std::size_t((v.nativeWidth-1)/v.panoramaGroup)) ||
+        (v.panoramaRows && v.panoramaRows->size()<std::size_t(v.nativeHalfHeight)) ||
         bool(target)==bool(visitor) || (target && (!target->pixels || !target->panorama.indices ||
         !target->panorama.palette || target->panorama.width<=0 || target->panorama.height<=0)))
         throw std::invalid_argument("Invalid grid plane inputs");

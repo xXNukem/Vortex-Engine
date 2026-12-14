@@ -69,3 +69,40 @@ these measured views.
 Initialize a separate gpu::Planes owner with initializeHorizontalSpans. Submit HorizontalSpan records in painter's order using prepareHorizontalSpans. Rectangle coordinates address a persistent gpu::Materials atlas. Signed 16.16 UVs are relative to the supplied screen origin and wrap modulo 2^32 before extracting the integer texel and repeating within the tile. Clipping preserves this origin. An optional alternate rectangle uses its own UV progression when the primary texel has zero alpha. To retain an indexed mask through palette conversion, encode it explicitly in the atlas alpha channel. An empty alternate leaves all four primary channels intact.
 
 Upload outside the render pass, then call drawHorizontalSpans with the same atlas binding. Use a matching viewport and a linear RGBA8 target without depth; load existing color to preserve untouched pixels. Upload buffers persist across frames. The native GPU equivalence test is vortex_gpu_horizontal_spans.
+
+## Bounded RGB planes
+
+Pass the same prepared `planes::RegionLayer` used by CPU to
+`SceneMaterials::renderCatalogWithRegions(scene, view, style, walls, layer, post)`.
+Use a null global plane bank and a finite positive repeat period. Each selected
+face has one floor and ceiling pair in publication order, including faces with
+interior components. Empty selections preserve the two background colors,
+walls and sprites. See [regional rendering](rendering.md) for geometry,
+boundary ownership, heights and incompatible horizontal decals.
+
+For a custom wall resolver use `SceneMaterials::renderWithRegions(scene, view,
+style, layer, post, sources)`. The optional vector of `planes::Surface`
+declares additional resident wall and spare plane images or flat colors.
+`renderSurfaces` accepts a single borrowed material pair for global planes.
+At the lower level `SceneRenderer::renderWithRegions` takes the resident atlas,
+wall resolver and context, layer and one validated pair of atlas slot indices
+per face. The caller must match the slots to the published surfaces.
+See `tests/vortex/scene_residency.cpp` for Metal readback cases.
+
+Use on the device thread. Layer and view data are synchronous loans.
+Unbanked images are keyed by address, flat colors by RGB. Keep their contents
+stable and invalidate before reusing a key for changed data or retiring a
+catalog. Bank slots retain generation and patch tracking. A missing slot
+triggers transactional atlas replacement. On failure check SDL_GetError,
+discard the frame and retry after correcting the source. Device resources
+survive submission through SDL's deferred release. Destroy consumers of the
+borrowed color target before resize or destruction and retire scene and atlas
+before the device.
+
+Render computes pixel-center intervals once per projected row, splitting
+them at lighting changes. Disjoint spans can be grouped by resident tile
+across faces and rows. The same RGB pipeline consumes at most 120 runs per
+draw, including a partial final batch. It samples absolute screen positions
+with the global UV phase and D32 depth convention. There is no region ID
+texture, polygon shader or extra scene pass. The existing float UV and depth
+precision limits still apply. The linear atlas must fit device dimensions.

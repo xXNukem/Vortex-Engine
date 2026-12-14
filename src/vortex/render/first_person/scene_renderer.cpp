@@ -6,9 +6,14 @@
 #include "postprocess/fisheye_pass.h"
 #include "raycast/grid_query.h"
 #include "sprites/sprite_pass.h"
+#include "walls/masked_walls.h"
+#include "walls/wall_rows.h"
+#include "vortex/core/graphics/texture.h"
+#include "vortex/render/first_person/planes/plane_regions.h"
 #include "vortex/render/first_person/render_workers.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -80,18 +85,89 @@ bool walkColumns(const View& view, Visitor visit, const Timing& timing, int begi
     return true;
 }
 
+bool drawMaskedWalls(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
+                     RenderBuffers& buffers, detail::WorkerPool* pool) {
+    const auto& p = view.projection;
+    if (p.width <= 0 || p.height <= 0 || pixels.size() != std::size_t(p.width) * p.height ||
+        buffers.depth.size() != pixels.size() || buffers.wallDepthColumns.size() != std::size_t(p.width))
+        return false;
+
+    std::atomic<bool> valid{true};
+    detail::forRanges(pool, p.width, 32, [&](std::size_t begin, std::size_t end) {
+        const auto draw = [&](int x, const RayHit& hit, const ProjectedColumn& projection,
+                              const WallSample& sample, const std::vector<VerticalSpan>& runs) {
+            const double gain = wallLightGain(view, x, hit);
+            for (const auto& run : runs) {
+                wall_detail::rasterizeRows(pixels, p.width, x, run.begin, run.end, projection, sample.texture,
+                                           sample.textureX, sample.color, view.wallAttenuation, gain);
+                for (int y = run.begin; y < run.end; ++y)
+                    buffers.depth[std::size_t(y) * p.width + x] = hit.distance;
+            }
+            return true;
+        };
+        if (!wall_detail::visitMasked(view, style, buffers.wallDepthColumns, int(begin), int(end), draw))
+            valid.store(false, std::memory_order_relaxed);
+    });
+    return valid.load(std::memory_order_relaxed);
+}
+
+} // namespace
+
+bool validRegionalInputs(const View& view, const SceneStyle& style, const planes::RegionLayer& regions) {
+    const auto& p = view.projection;
+    const auto positive = [](double value) { return value > 0 && std::isfinite(value); };
+    if (p.width <= 0 || p.height <= 0 || (style.layerCount && !style.layers) ||
+        !std::isfinite(view.camera.x) || !std::isfinite(view.camera.y) || !std::isfinite(view.camera.angle) ||
+        !std::isfinite(p.forwardX) || !std::isfinite(p.forwardY) ||
+        std::abs(std::hypot(p.forwardX, p.forwardY) - 1) > 8 * std::numeric_limits<double>::epsilon() ||
+        !positive(p.plane) || !positive(p.focal) || !positive(view.planeAndSpriteFocal) ||
+        !positive(p.eyeHeight) || !positive(view.wallHeight) || p.eyeHeight >= view.wallHeight ||
+        !positive(view.spriteReferenceHeight) ||
+        style.planes || !positive(style.planeRepeat) || regions.geometry.size() != regions.materials.size())
+        return false;
+
+    // Test the nearest possible wall with the rasterizer's own depth clamp.
+    const auto nearest = projectWall(p.height, p.focal, p.eyeHeight, view.wallHeight, 0);
+    if (!std::isfinite(nearest.unclippedBottom - nearest.unclippedTop)) return false;
+    for (const auto& pair : regions.materials) {
+        if ((pair.floor.texture && !validTexture(*pair.floor.texture)) ||
+            (pair.ceiling.texture && !validTexture(*pair.ceiling.texture))) return false;
+    }
+    if (style.maskedWalls && !style.maskedWalls->surfaces.empty() &&
+        (!style.maskedWalls->mask || !style.wallMaterial)) return false;
+    for (std::size_t i = 0; i < style.layerCount; ++i) {
+        const auto& layer = style.layers[i];
+        if (bool(layer.bank) != bool(layer.objects)) return false;
+    }
+    if (style.decals && style.decalMaterialCount) {
+        for (const auto& mark : *style.decals) {
+            if (mark.visible && mark.material < style.decalMaterialCount &&
+                (mark.surface == effects::Surface::Floor || mark.surface == effects::Surface::Ceiling))
+                return false;
+        }
+    }
+    return true;
+}
+
+namespace {
 template <bool Timed>
 bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uint32_t>& pixels,
-                 RenderBuffers& buffers, const Timing& timing, detail::WorkerPool* pool = nullptr)
+                 RenderBuffers& buffers, const Timing& timing, detail::WorkerPool* pool = nullptr,
+                 const planes::RegionLayer* regions = nullptr)
 {
     const auto& p = view.projection;
     if (p.width <= 0 || p.height <= 0) return false;
 
-    const bool requiresDepth = style.layerCount != 0;
+    const bool requiresDepth = style.layerCount != 0 || style.maskedWalls;
     const bool requiresDecals = style.decals && !style.decals->empty() && style.decalMaterialCount;
     if (requiresDecals && !style.decalMaterials) return false;
-    if (requiresDepth && !style.layers) return false;
-    const bool requiresCoverage = style.planes || requiresDecals;
+    if (style.layerCount && !style.layers) return false;
+    if (regions) {
+        const auto limit = requiresDepth ? std::min(pixels.max_size(), buffers.depth.max_size())
+                                         : pixels.max_size();
+        if (std::size_t(p.width) > limit / std::size_t(p.height) || !validRegionalInputs(view, style, *regions)) return false;
+    }
+    const bool requiresCoverage = style.planes || regions || requiresDecals;
     auto& depth = buffers.depth;
     {
         VORTEX_MEASURE(Setup);
@@ -154,12 +230,14 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         });
     }
 
-    if (style.planes) {
+    if (style.planes || regions) {
         VORTEX_MEASURE(Planes);
         const Sample<Timed> sample(timing, Stage::Planes);
-        planes::renderPass(pixels, view.camera,
-                           {p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight, view.wallHeight,view.light,view.lightField},
-                           *style.planes, style.planeRepeat, &buffers.wallCoverage, pool);
+        const planes::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
+                                            view.wallHeight, view.light, view.lightField};
+        const bool ok = planes::renderPass(pixels, view.camera, projection, style.planes, regions,
+                                           style.planeRepeat, &buffers.wallCoverage, pool);
+        if (regions && !ok) return false;
     }
 
     const Sample<Timed> sample(timing, Stage::Sprites);
@@ -175,6 +253,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
             VORTEX_MEASURE(DepthColumns);
             buffers.wallDepthColumns.assign(depth.data(), depth.data() + p.width);
         }
+        if (style.maskedWalls && !drawMaskedWalls(view, style, pixels, buffers, pool)) return false;
         VORTEX_MEASURE(Sprites);
         const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
                                              buffers.wallDepthColumns.data(), view.spriteReferenceHeight,
@@ -226,6 +305,13 @@ bool render(const View& view, const SceneStyle& style, std::vector<std::uint32_t
     return renderScene<false>(view, style, pixels, buffers, timing);
 }
 
+bool renderWithRegions(const View& view, const SceneStyle& style, const planes::RegionLayer& regions,
+                       std::vector<std::uint32_t>& pixels, RenderBuffers& buffers, Timing timing) {
+    if (timing.now && timing.sample)
+        return renderScene<true>(view, style, pixels, buffers, timing, nullptr, &regions);
+    return renderScene<false>(view, style, pixels, buffers, timing, nullptr, &regions);
+}
+
 std::size_t LayerCapture::differences(const std::vector<std::uint32_t>& a,const std::vector<std::uint32_t>& b) {
     if (a.size()!=b.size()) throw std::invalid_argument("Different frame sizes");
     std::size_t count=0;
@@ -273,6 +359,11 @@ unsigned RenderWorkers::threadCount() const {
     return pool_ ? pool_->threadCount() : 1;
 }
 
+bool RenderWorkers::composeMaskedWalls(const View& view, const SceneStyle& style,
+                                       std::vector<std::uint32_t>& pixels, RenderBuffers& buffers) {
+    return drawMaskedWalls(view, style, pixels, buffers, pool_.get());
+}
+
 bool RenderWorkers::applyFisheye(FisheyeEffect& effect,std::vector<std::uint32_t>& pixels,int width,int height) {
     return detail::FisheyePass::apply(effect,pixels,width,height,pool_.get());
 }
@@ -290,6 +381,17 @@ bool RenderWorkers::render(const View& view, const SceneStyle& style,
     return renderScene<false>(view, style, pixels, buffers, {});
 #else
     return renderScene<false>(view, style, pixels, buffers, {}, pool_.get());
+#endif
+}
+
+bool RenderWorkers::renderWithRegions(const View& view, const SceneStyle& style,
+                                      const planes::RegionLayer& regions,
+                                      std::vector<std::uint32_t>& pixels, RenderBuffers& buffers) {
+#ifdef VORTEX_RENDER_PROFILE
+    // As in render(), the standalone profiler owns process-wide counters.
+    return renderScene<false>(view, style, pixels, buffers, {}, nullptr, &regions);
+#else
+    return renderScene<false>(view, style, pixels, buffers, {}, pool_.get(), &regions);
 #endif
 }
 

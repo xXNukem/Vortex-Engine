@@ -50,7 +50,12 @@ foreach(test IN ITEMS vortex_particle_visuals vortex_effect_attachments vortex_p
     endif()
 endforeach()
 
-add_executable(vortex_cpu_scene cpu_scene.cpp)
+add_executable(vortex_masked_walls masked_walls.cpp)
+target_link_libraries(vortex_masked_walls PRIVATE Vortex::CPU)
+set_target_properties(vortex_masked_walls PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_masked_walls COMMAND vortex_masked_walls)
+
+add_executable(vortex_cpu_scene cpu_scene.cpp region_scene.cpp)
 target_link_libraries(vortex_cpu_scene PRIVATE Vortex::CPU)
 set_target_properties(vortex_cpu_scene PROPERTIES CXX_EXTENSIONS NO)
 add_test(NAME vortex_cpu_scene COMMAND vortex_cpu_scene)
@@ -59,6 +64,13 @@ add_executable(vortex_audio_consumer audio_consumer.cpp)
 target_link_libraries(vortex_audio_consumer PRIVATE Vortex::Audio)
 set_target_properties(vortex_audio_consumer PROPERTIES CXX_EXTENSIONS NO)
 add_test(NAME vortex_audio_consumer COMMAND vortex_audio_consumer)
+
+if(VORTEX_ENABLE_FM)
+    add_executable(vortex_fm_test fm.cpp)
+    target_link_libraries(vortex_fm_test PRIVATE Vortex::Audio)
+    set_target_properties(vortex_fm_test PROPERTIES CXX_EXTENSIONS NO)
+    add_test(NAME vortex_fm COMMAND vortex_fm_test)
+endif()
 
 if(TARGET Vortex::AudioSDL)
     add_executable(vortex_audio_sdl_tests audio_sdl.cpp)
@@ -109,7 +121,7 @@ add_executable(vortex_sprite_sampling sprite_sampling.cpp)
 target_link_libraries(vortex_sprite_sampling PRIVATE Vortex::CPU)
 add_test(NAME vortex_sprite_sampling COMMAND vortex_sprite_sampling)
 
-add_executable(vortex_core_geometry core_geometry.cpp)
+add_executable(vortex_core_geometry core_geometry.cpp plane_regions.cpp subdivision.cpp planar_faces.cpp)
 target_link_libraries(vortex_core_geometry PRIVATE Vortex::CPU)
 add_test(NAME vortex_core_geometry COMMAND vortex_core_geometry)
 

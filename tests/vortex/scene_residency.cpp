@@ -3,8 +3,10 @@
 #endif
 
 #include <vortex/core/graphics/texture_animation.h>
+#include <vortex/core/geometry/planar_faces.h>
 #include <vortex/effects/particle_visuals.h>
 #include <vortex/gpu/copy_pass.h>
+#include <vortex/gpu/indexed_grid_scene.h>
 #include <vortex/gpu/overlay_pass.h>
 #include <vortex/gpu/postprocess.h>
 #include <vortex/gpu/prepared_span_scene.h>
@@ -22,13 +24,14 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace {
-constexpr Uint32 downloadPixels = 32 * 32;
+constexpr Uint32 downloadPixels = 8 * 2048;
 
 bool softwareWindow() {
     auto* original = SDL_CreateWindow("Software fallback", 80, 60, 0);
@@ -116,7 +119,8 @@ bool compareFrame(SDL_GPUDevice* device,SDL_GPUTexture* target,SDL_GPUTransferBu
     for(std::size_t i=0;i<reference.size() && ok;++i)
         for(unsigned c=0;c<4;++c)
             if(data[4*i+c]!=Uint8(reference[i]>>(24-8*c))) {
-                SDL_SetError("Scene mismatch at pixel %zu channel %u",i,c);
+                SDL_SetError("Scene mismatch at (%d,%d) channel %u GPU=%u CPU=%u",int(i%width),int(i/width),c,
+                             unsigned(data[4*i+c]),unsigned(Uint8(reference[i]>>(24-8*c))));
                 ok=false;
                 break;
             }
@@ -284,8 +288,13 @@ bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     if (!source.resize(4,2) || !target.resize(6,4) ||
         !fill.replaceMaterials({gpu::ColorBlock{stripes.data(),4}}) || !fill.beginFrame(4,2)) return false;
     for (unsigned x=0;x<4;++x) fill.appendColumnSpan(x,0,{0,2,0,0,0,1,x});
-    return fill.submit(source.colorTarget()) &&
-           overlay.draw(source.colorTarget(),target.colorTarget(),inset,std::vector<int>(2,0),{&mask}) &&
+    const OverlayLayout crop{6,4,3,2,2,false,{1,0,4,2,1,1}};
+    const std::vector<Uint32> empty(6);
+    if (!composeOverlay(crop,stripes,empty,cpu,[](int){return 0;},[](int,bool){return 0u;}) ||
+        cpu[1]!=red || cpu[7]!=black || !fill.submit(source.colorTarget()) ||
+        !overlay.draw(source.colorTarget(),target.colorTarget(),crop,std::vector<int>(2,0),{&empty}) ||
+        !compareFrame(device,target.colorTarget(),transfer,6,4,cpu)) return false;
+    return overlay.draw(source.colorTarget(),target.colorTarget(),inset,std::vector<int>(2,0),{&mask}) &&
            compareFrame(device,target.colorTarget(),transfer,6,4,insetExpected);
 }
 
@@ -385,6 +394,108 @@ bool preparedSpans(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
            compareFrame(device,target.colorTarget(),transfer,2,2,{black,black,black,black});
 }
 
+// The two handles select different rows and repeat once. An alpha-zero
+// sample must expose the alternate tile only on the keyed row.
+bool pairedTiles(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    gpu::SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::PreparedSpanScene scene(device);
+    if (!target.resize(4,2) || !scene.beginFrame(4,2)) return false;
+    constexpr Uint32 red=0x9b3311ff,green=0x12aa52ff,blue=0x1122c5ff;
+    Uint32 palette[256]={red,green,blue};
+    Uint8 indices[]={1,1},background[]={2};
+    IndexedMaterial opaque{indices,2,1,palette};
+    auto keyed=opaque;
+    keyed.key=0;
+    for (int y=0;y<2;++y)
+        scene.row(y).push_back({0,4,0,std::size_t(y),2,{0,0,65536,0},{}});
+    const auto replace=[&] {
+        return scene.replaceMaterials({gpu::IndexedTile{opaque},gpu::IndexedTile{keyed},
+                                       gpu::IndexedTile{{background,1,1,palette}}});
+    };
+    const auto verify=[&](Uint32 top,Uint32 bottom) {
+        return scene.submit(target.colorTarget()) &&
+               compareFrame(device,target.colorTarget(),transfer,4,2,
+                            {top,green,top,green,bottom,green,bottom,green});
+    };
+    if (!replace() || !verify(green,green)) return false;
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+    // A single 2x1 plus 1x1 (2x2 with padding), instead of 3x2.
+    if (overlay_faults::texturePixels()!=4) return SDL_SetError("Duplicate tile region");
+#endif
+    indices[0]=0;
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+    overlay_faults::arm(overlay_faults::Boundary::map);
+    if (replace() || !overlay_faults::consumed() || !verify(green,green))
+        return SDL_SetError("Failed tile replacement changed resident catalog");
+#endif
+    if (!replace() || !verify(red,blue)) return false;
+    Uint8 translation[256]={1,1,0};
+    indices[0]=2;
+    opaque.translation=keyed.translation=translation;
+    if (!replace() || !verify(red,red)) return false;
+    keyed.keyAfterTranslation=true;
+    if (!replace() || !verify(red,blue)) return false;
+    keyed.keyAfterTranslation=false;
+    keyed.translation=nullptr;
+    if (!replace() || !verify(red,blue)) return false;
+    Uint32 other[256]={red,green,0x457196ff};
+    opaque.translation=nullptr;
+    keyed.palette=other;
+    return replace() && verify(blue,other[2]);
+}
+
+// Unchanged tile at x=0, edited tile at x=1, edited linear block at x=2.
+// A 64-sample block spans several atlas rows. Sample both endpoints.
+bool editedGridSlot(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    using namespace first_person;
+    gpu::SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::IndexedGridScene scene(device);
+    if (!target.resize(3,2)) return false;
+    std::array<Uint8,64> indices;
+    indices.fill(1);
+    Uint8 fixed=1,sky=3;
+    constexpr Uint32 black=0x000000ff,red=0xc51315ff,green=0x11ac77ff,blue=0x1122c5ff;
+    const std::array<Uint32,256> palette{black,red,green,blue};
+    const auto replace=[&](std::optional<std::size_t> changed) {
+        return scene.replace(2,IndexedLighting{},[&](std::size_t slot) {
+            return std::optional{slot ? IndexedMaterial{indices.data(),8,8,nullptr} :
+                                       IndexedMaterial{&fixed,1,1,nullptr}};
+        },{&sky,1,1,nullptr},0,0,changed);
+    };
+    if (!replace({}) || !scene.beginFrame(3,2)) return false;
+    for (int x=0;x<2;++x)
+        gpu::IndexedGridScene::planeInterval(&scene,{0,x,x+1,{},{},x,x,{}});
+    IndexedColumns columns;
+    const IndexedColumnSurface edge{{1,0,indices.data(),64,nullptr},{0,2,0,0,63,1,0},{},false};
+    columns.prepare(3,2,[](int){return 0;},[](int,std::size_t){return std::nullopt;},
+                    [&](int x){return x==2 ? std::optional{edge} : std::nullopt;},
+                    std::vector<std::vector<VerticalSpan>>{});
+    const auto verify=[&](Uint32 top,Uint32 bottom,Uint32 last) {
+        return scene.submit(target.colorTarget(),columns,palette) &&
+               compareFrame(device,target.colorTarget(),transfer,3,2,{red,top,bottom,red,bottom,last});
+    };
+    if (!verify(red,red,red) || replace(2)) return false;
+    indices.front()=2;
+    indices.back()=3;
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+    const auto before=overlay_faults::texturePixels();
+    overlay_faults::arm(overlay_faults::Boundary::map);
+    if (replace(1) || !overlay_faults::consumed() || !verify(red,red,red))
+        return SDL_SetError("Failed grid edit changed resident samples");
+#endif
+    if (!replace(1) || !verify(green,green,blue)) return false;
+#ifdef VORTEX_TEST_OVERLAY_FAULTS
+    if (before!=overlay_faults::texturePixels()) return SDL_SetError("Grid edit recreated atlas");
+#endif
+    // Divergent transparency requires distinct regions, then can merge again.
+    indices.front()=0;
+    if (!replace(1) || !verify(blue,black,blue)) return false;
+    indices.front()=1;
+    return replace(1) && verify(red,red,blue);
+}
+
 bool particleResidency(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
@@ -438,6 +549,190 @@ bool absentSpriteSlot(SDL_GPUDevice* device) {
     if (!pass.initialize(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,bank)) return false;
     if (pass.updateImage(0,present)) return SDL_SetError("Updated an unallocated sprite slot");
     return pass.updateImage(1,present);
+}
+
+bool regionalPlanes(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    namespace fp=first_person;
+    gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::SceneMaterials atlas(device,{});
+    PreparedRayScene scene;
+    fp::View view{{0,5,0},{13,3,1,0,1.3,5,1},2,5,scene};
+    fp::SceneStyle style;
+    style.planeRepeat=4;
+    style.ceilingColor=0x121212ff;
+    style.floorColor=0x343434ff;
+    planes::RegionSet set;
+    std::vector<planes::RegionMaterials> pairs{
+        {{nullptr,{1,2,3}},{nullptr,{4,5,6}}},{{nullptr,{7,8,9}},{nullptr,{10,11,12}}}};
+    const planes::RegionLayer layer{set,pairs};
+    fp::RenderBuffers buffers;
+    std::vector<Uint32> pixels;
+    const auto frame=[&](double strength=0) {
+        FisheyeEffect post({1,strength});
+        auto reference=style;
+        if (strength) reference.fisheye=&post;
+        return fp::renderWithRegions(view,reference,layer,pixels,buffers) &&
+               atlas.renderWithRegions(renderer,view,style,layer,{1,strength}) &&
+               compareFrame(device,renderer.colorTarget(),transfer,view.projection.width,view.projection.height,pixels);
+    };
+    PlanarSubdivision graph;
+    PlanarFaces faces;
+    if (!buildPlanarSubdivision({{0,0},{10,0},{10,10},{0,10},{3,3},{7,3},{7,7},{3,7}},
+                                {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4}},graph) ||
+        !extractPlanarFaces(graph,faces)) return false;
+    const auto a=faces.sides.at(graph.fragments[0][0].edge).left;
+    const auto b=faces.sides.at(graph.fragments[4][0].edge).left;
+    // X=5 and Y=11-column. The annulus owns both shared endpoints.
+    for (const auto& selection:std::vector<std::vector<std::size_t>>{{a,b},{a},{}}) {
+        pairs.resize(selection.size());
+        if (!set.replaceFaces(graph,faces,selection) || !frame()) return false;
+        for (int x=0;x<13;++x) {
+            const bool hole=x>=5 && x<8;
+            const bool ground=!pairs.empty() && x>0 && x<12 && (!hole || pairs.size()==2);
+            if (pixels[x]!=(!ground ? style.ceilingColor : hole ? 0x0a0b0cff : 0x040506ff) ||
+                pixels[x+13]!=style.ceilingColor ||
+                pixels[x+26]!=(!ground ? style.floorColor : hole ? 0x070809ff : 0x010203ff))
+                return SDL_SetError("Incorrect nested ownership at column %d",x);
+        }
+    }
+    // Two touching islands, one with an inner cycle. A branch is not a face.
+    if (!buildPlanarSubdivision({{0,0},{10,0},{10,10},{0,10},{1,1},{5,1},{5,5},{1,5},
+                                 {9,5},{9,9},{5,9},{2,2},{4,2},{4,4},{2,4},{0,6},{2,6}},
+                                {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},
+                                 {6,8},{8,9},{9,10},{10,6},{11,12},{12,13},{13,14},{14,11},{15,16}},
+                                graph) || !extractPlanarFaces(graph,faces) || faces.faces.size()!=5 ||
+        !set.replaceFaces(graph,faces,{4,2,1,3})) return false;
+    for (Uint8 tag:std::array<Uint8,4>{11,22,33,44})
+        pairs.push_back({{nullptr,{tag,0,0}},{nullptr,{0,tag,0}}});
+    view.projection.height=11;
+    for (double x:{-2.,0.,2.,5.,12.}) {
+        view.camera.x=x;
+        if (!frame()) return false;
+    }
+    pairs.resize(2);
+    if (!set.replace({{{0,0},{10,0},{10,5},{0,5}},{{0,5},{10,5},{10,10},{0,10}}})) return false;
+    view.camera.x=0;
+    if (!frame()) return false;
+    const auto generation=atlas.atlasGeneration();
+    pairs.pop_back();
+    if (atlas.renderWithRegions(renderer,view,style,layer,{1,0}) || atlas.atlasGeneration()!=generation)
+        return SDL_SetError("Invalid regional selection published");
+    if (!set.replace({{{1,-1},{3,-1},{3,-0.5},{1.5,-0.5},{1.5,0.5},{3,0.5},{3,1},{1,1}}})) return false;
+    view.camera={};
+    view.projection={9,9,1,0,1.125,4,1};
+    view.planeAndSpriteFocal=4;
+    const CellLight light{1,0,1,1,0,128,255};
+    view.light=&light;
+    pairs={{{nullptr,{255,0,0}},{nullptr,{100,50,20}}}};
+    if (!frame() || pixels[4]!=0x32190aff || pixels[2]!=0x643214ff || !frame(0.5)) return false;
+    view.light=nullptr;
+    if (!set.replace({{{-100,-100},{100,-100},{100,100},{-100,100}}})) return false;
+    Texture tile;
+    for (int size:{13,128}) {
+        tile={size,size==13 ? 11 : size,{}};
+        for (int y=0;y<tile.height;++y) for (int x=0;x<size;++x)
+            tile.pixels.push_back({Uint8(x),Uint8(y),150});
+        atlas.invalidate();
+        pairs[0]={{&tile},{&tile}};
+        if (!frame()) return false;
+        const auto generation=atlas.atlasGeneration();
+        view.camera.x=0.25;
+        if (!frame() || atlas.atlasGeneration()!=generation) return false;
+    }
+    Texture invalid;
+    pairs[0].floor.texture=&invalid;
+    if (atlas.renderWithRegions(renderer,view,style,layer,{1,0})) return false;
+    pairs[0].floor.texture=&tile;
+    if (!frame()) return false;
+    tile.pixels.assign(tile.pixels.size(),{24,118,221});
+    atlas.invalidate();
+    if (!frame() || pixels[0]!=0x1876ddff) return false;
+
+    // One full-width interval per row per side, distinct tiles on each side.
+    pairs[0]={{nullptr,{23,45,67}},{nullptr,{78,90,12}}};
+    for (int n:{119,120,121,1024}) {
+        view.projection={8,n*2,1,0,1,4,1};
+        if (!frame()) return false;
+        const auto generation=atlas.atlasGeneration();
+        std::swap(pairs[0].floor,pairs[0].ceiling);
+        if (!frame() || atlas.atlasGeneration()!=generation) return false;
+    }
+    return true;
+}
+
+bool maskedWalls(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    namespace fp = first_person;
+    TextureBank textures;
+    textures.textures = {{2, 4, std::vector<Rgb>(8, {255, 0, 0})}, {1, 1, {{0, 255, 0}}}};
+    fp::WallCatalog catalog{&textures};
+    PreparedRayScene scene;
+    scene.walls.push_back(prepareRaySurface({16, 16}, {16, -16}, {}, 1, 1));
+    std::vector<PreparedRaySurface> faces{prepareRaySurface({4, 4}, {4, -4}, {}, 0, 1)};
+    std::vector<std::uint8_t> mask{1, 0, 0, 1, 1, 0, 0, 1};
+    const fp::MaskedWallLayer walls{faces, [](const void* context, std::uint16_t) {
+        return static_cast<const std::vector<std::uint8_t>*>(context);
+    }, &mask};
+    sprites::Bank sprites;
+    sprites.images.push_back({{2, 2, std::vector<Rgb>(4, {0, 0, 255})}, 1, 2, {1, 1, 1, 1}});
+    std::vector<sprites::Instance> objects{{8, 0, 0, 8, 0}};
+    const fp::SpriteLayer layer{&sprites, &objects};
+    PlaneBank planes{{1, 1, {{21, 22, 23}}}, {1, 1, {{41, 42, 43}}}};
+    fp::SceneStyle style;
+    style.layers = &layer;
+    style.layerCount = 1;
+    style.planes = &planes;
+    style.planeRepeat = 8;
+    style.maskedWalls = &walls;
+    catalog.bind(style);
+    fp::View view{{}, {32, 32, 1, 0, 1, 16, 4}, 8, 16, scene};
+    view.wallAttenuation.ambient = 1;
+    gpu::SceneRenderer renderer(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::SceneMaterials atlas(device, {});
+    std::vector<Uint32> pixels;
+    fp::RenderBuffers buffers;
+    vortex::planes::RegionSet set;
+    if (!set.replace({{{0,-128},{128,-128},{128,128},{0,128}}})) return false;
+    const std::vector<vortex::planes::RegionMaterials> pairs{{{&planes.floor},{&planes.ceiling}}};
+    const fp::RegionLayer layerRegions{set,pairs};
+    const auto frame = [&] {
+        auto bounded=style;
+        bounded.planes=nullptr;
+        return fp::render(view, style, pixels, buffers) &&
+               atlas.renderCatalog(renderer, view, style, catalog, {1, 0}) &&
+               compareFrame(device, renderer.colorTarget(), transfer, 32, 32, pixels) &&
+               fp::renderWithRegions(view,bounded,layerRegions,pixels,buffers) &&
+               atlas.renderCatalogWithRegions(renderer,view,bounded,catalog,layerRegions,{1,0}) &&
+               compareFrame(device,renderer.colorTarget(),transfer,32,32,pixels);
+    };
+    if (!frame() || pixels[10 * 32 + 10] != 0x0000ffff || pixels[20 * 32 + 10] != 0xff0000ff ||
+        pixels[15 * 32 + 3] != 0x00ff00ff) return false;
+    objects.front().x = 4;
+    if (!frame() || pixels[20 * 32 + 10] != 0xff0000ff) return false;
+    objects.front().x = 3;
+    if (!frame() || pixels[20 * 32 + 10] != 0x0000ffff) return false;
+    objects.front().x = 8;
+    faces.push_back(prepareRaySurface({5, 6}, {11, -11}, {}, 0, 1));
+    if (!frame()) return false;
+    mask.clear();
+    if (atlas.renderCatalog(renderer, view, style, catalog, {1, 0})) return false;
+    mask.assign(8, 0);
+    if (!frame()) return false;
+
+    // Distinct ray distances can encode to the same D32 value. The double
+    // comparison must still win, including the opaque tie at exactly 16.
+    objects.clear();
+    mask.assign(8, 1);
+    faces = {prepareRaySurface({16, 16}, {16, -16}, {}, 0, 1)};
+    if (!frame() || pixels[16 * 32 + 16] != 0x00ff00ff) return false;
+    constexpr double nearer = 16 - 1e-8;
+    faces = {prepareRaySurface({nearer, 16}, {nearer, -16}, {}, 0, 1)};
+    if (!frame() || pixels[16 * 32 + 16] != 0xff0000ff) return false;
+    scene.walls.clear();
+    if (!frame()) return false;
+    style.maskedWalls = nullptr;
+    return frame();
 }
 
 bool wallBoundary(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
@@ -660,8 +955,9 @@ int main(int argc,char** argv) {
     auto* transfer=SDL_CreateGPUTransferBuffer(device,&info);
     const bool ok=transfer && indexedResolution(device,transfer) && overlayComposition(device,transfer) &&
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
-         gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) && materialPatches(device,transfer) &&
-         catalogPlayback(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
+         gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
+         pairedTiles(device,transfer) && editedGridSlot(device,transfer) && materialPatches(device,transfer) &&
+         catalogPlayback(device,transfer) && regionalPlanes(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

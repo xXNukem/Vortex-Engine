@@ -18,8 +18,38 @@ Supply a linear color attachment and a same-size D32_FLOAT depth attachment
 cleared to zero. A covered pixel stores 1/(1+perpendicular ray distance) and
 uses a strict greater comparison. Subsequent passes can load depth and use the
 same encoding. Pixels outside the projected wall retain the incoming depth.
-The CPU sprite path also uses wall distances outside the projected vertical span;
-future sprite integration needs its column occlusion rule in addition to surface depth.
+The [sprite pass](gpu-sprites.md) also uses opaque wall distances outside the
+projected vertical span.
+
+## Optional masked walls on CPU and GPU
+
+Prepare full-height cutout segments at the view origin, separately from the
+opaque scene and its grid. Set `first_person::SceneStyle::maskedWalls` to a
+borrowed `MaskedWallLayer`. Its callback supplies one row-major byte per RGB
+texel by material ID. Zero is a hole. Any other byte covers the pixel. The
+host chooses how to convert source opacity. Keep surfaces, textures and masks
+immutable until the synchronous call returns. Resolvers must be deterministic
+and safe for concurrent calls. Invalid visible bindings fail the frame.
+Discard failed outputs and retry with corrected inputs.
+
+Both routes test cutouts up to the nearest opaque hit. Exact ties favor the
+opaque wall, then earlier cutouts. The shared column pass uses the wall's
+original U and projected V to split visible rows with `appendMaskedSpan`.
+Only covered rows change color and depth. CPU rendering draws these runs
+after the base scene and before sprites. Staged CPU callers with initialized
+depth and opaque column limits can use `RenderWorkers::composeMaskedWalls`
+once at the same point. Ordinary `render` calls handle this automatically.
+
+On GPU, `SceneMaterials::renderCatalog` binds the regular wall resolver.
+Low-level callers must resolve the same texture column in the RGB image and
+the atlas. The extended `Walls::prepare` returns the opaque column limits
+and disjoint `WallDepthRun` intervals for `Sprites::prepare`. Cutout runs go
+first in the existing wall batch so D32 rounding ties preserve the nearer
+sample. Only affected sprite columns need per-row depth ranks. The optional
+layer defaults to null. Recompile consumers after the public layout change.
+
+See `vortex_masked_walls` for serial and worker rendering and
+`vortex_scene_residency` for CPU versus GPU readback.
 
 The verification draws the scene into a matching offscreen target, then loads
 both attachments and redraws distant walls behind the foreground wall. It reads

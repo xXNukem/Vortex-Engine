@@ -24,6 +24,12 @@ using vortex_test::reject;
 using vortex_test::throws;
 
 void shadeHandles() {
+    const std::array<std::array<std::uint8_t,3>,1> levels{{{0,1,2}}};
+    const std::array<IndexTranslation,3> translations{};
+    const IndexedLighting lights(levels,translations);
+    check(lights.withDepthScale(1,2).resolve(0,2).table==1 &&
+          lights.resolve(0,2).table==2,"projection-normalized lighting");
+    check(throws<std::invalid_argument>([&]{ lights.withDepthScale(1,0); }),"invalid depth ratio");
     check(IndexedShade{{}, nullptr, 3}.handle(4) == 12, "identity shade");
     check(IndexedShade{1, nullptr, 3}.handle(4) == 14, "last resident shade");
     const auto rejected = [](IndexedShade shade, std::size_t slot) {

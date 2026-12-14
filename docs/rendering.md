@@ -167,6 +167,157 @@ style.planeRepeat = 640.0;
 
 `PlaneBank` contains `floor` and `ceiling` textures. The plane renderer projects horizontal rows; its optional wall-coverage mask avoids drawing plane pixels hidden by opaque walls. A nonpositive or non-finite repeat period leaves the planes untouched. `RenderBuffers::wallCoverage` is populated when planes are provided.
 
+### Plane region queries
+
+Include [plane_regions.h](../include/vortex/render/first_person/planes/plane_regions.h) and link
+`Vortex::CPU`. These optional XY queries determine spatial ownership before visibility.
+They have no effect on existing drawing calls, wall coverage, motion or material selection.
+
+```cpp
+using namespace vortex::planes;
+RegionSet regions;
+RegionIssue issue;
+std::vector<RegionInterval> spans;
+if (regions.replace({{{-1, 0}, {1, 0}, {1, 2}, {-1, 2}},
+                     {{1, 0}, {4, 0}, {4, 2}, {1, 2}}}, &issue)) {
+    const auto owner = regions.locate({1, 1}); // 0, on the shared edge
+    const Row row{-2, 1, 1, 0, 1, false};
+    if (regionIntervals(regions, row, 9, spans)) {
+        // [1,4) belongs to region 0 and [4,7) to region 1.
+    }
+}
+```
+
+**Simple contours with `replace`.** Supply simple convex or concave rings of at least three ordered vertices in
+world units, in either winding. Omit the closing copy of the first vertex. Consecutive
+collinear edges must advance. Rings may touch at vertices or share complete edges with
+interiors on opposite sides. Split both sides at every junction before submission.
+Holes, self-contact, overlaps, nesting and implicit subdivisions are unsupported.
+
+`replace` copies vertices and prepares bounds in input order. An empty list clears the set.
+On failure the previous snapshot survives. The first detected error reports a reason and
+available zero-based region and edge indices, with edge i starting at vertex i. Invalid
+coordinates report their vertex index in the edge field. Success clears the diagnostic.
+Allocation exceptions propagate. Indices refer to one snapshot. Synchronize replacement
+and destruction with readers. Concurrent queries need separate output vectors.
+
+**Selected faces with `replaceFaces`.** Include
+[`planar_faces.h`](../include/vortex/core/geometry/planar_faces.h). Pass the unchanged
+[Core subdivision and faces](planar-subdivision.md) from the same extraction. The
+[installed example](../examples/room/cases.cpp) also exercises this route.
+
+```cpp
+vortex::PlanarSubdivision graph;
+vortex::PlanarFaces faces;
+vortex::planes::FaceRegionIssue error;
+if (vortex::buildPlanarSubdivision(points, segments, graph) &&
+    vortex::extractPlanarFaces(graph, faces) &&
+    regions.replaceFaces(graph, faces, order, &error)) {
+    // Material pair i and locate() result i refer to faces.faces[order[i]].
+}
+```
+
+Supply unique bounded face indices in a `std::vector<std::size_t>`. Exterior index zero
+is invalid. An empty selection clears the snapshot and leaves the regional background.
+Each selected face includes its outer and inner boundaries and excludes the strict
+interiors of its holes. Select enclosed faces separately to fill them. Contacts at
+vertices are valid. Bridges have no area. Membership and the row sweep combine rings
+within each face, with one material pair and one plane phase regardless of hole count.
+The first published face wins boundary ties. The same row spans are independent of
+the graphics backend. GPU regional composition remains pending.
+
+Preparation owns copies of selected coordinates and bounds. Release the Core inputs
+after return. Materials remain separate loans as described below. Keep the same
+snapshot across camera and material changes. Use the same synchronization as for
+`replace`. On failure the previous snapshot survives. `FaceRegionIssue` reports
+`invalidFace`, `duplicateFace`, `invalidGeometry`, `invalidBoundary`, `invalidIncidence`,
+`capacity` or `allocation` with local face and edge indices when available. Success
+clears it. The optional fifth argument limits selected directed edge uses, including
+both uses of a shared edge when both faces are selected. It defaults to `size_t` max.
+
+Checks cover canonical coordinates and indices, directed uses, closure, winding,
+side incidence and nesting witnesses. They cannot authenticate the input pair or
+certify manually edited geometry. Supply Core outputs without mutation. Preparation
+does not repeat intersections or extraction. Structural checks are linear in the
+published geometry. Additional containment checks compare inner boundaries to
+their outer ring and clockwise boundary witnesses to other selected face bounds,
+scanning candidate rings in the worst case.
+
+**Coordinates.** [Core contour predicates](../include/vortex/core/geometry/contour.h)
+use IEEE binary64 with round-to-nearest and gradual underflow. Disable fast math.
+Use zero or magnitudes from 2^-240 through 2^240 for each vertex coordinate.
+Outside this range finite nonzero coordinates report `numericRange`. These bounds leave
+room to scale both factors by 2^240 and retain the exact product residuals for ambiguous
+orientation tests, including a subnormal query coordinate. Points on a boundary belong
+to the earliest region in publication order. Exterior and nonfinite queries return `std::nullopt`.
+
+**Rows.** Pass a successful `projectRow` result and a positive physical width. Use finite
+origin and step components, a nonzero step vector and finite positive depth. Both endpoint
+centers must have magnitude at most 2^240 per axis. Each center uses
+`std::fma(double(column), step, origin)` on both axes, as in `visitLightSpans`.
+The operation replaces the caller's output with increasing, disjoint half-open column
+ranges, omitting exterior samples. An empty result is valid. Invalid inputs return
+`false` with empty output. Keep the vector to reuse its capacity.
+
+Simple contour preparation checks edge pairs and can take quadratic time. Row queries discard disjoint
+boxes, subdivide edge crossings in column space and sweep the sorted changes of parity
+and boundary ownership. Ambiguous near-collinear runs may require checking individual
+centers against that edge. There is no framebuffer allocation or full polygon search
+per column. See [geometry cases](../tests/vortex/plane_regions.cpp) and the
+[installed client](../examples/room/cases.cpp).
+
+### Rendering bounded planes on the CPU
+
+Include `plane_regions.h` and [render_workers.h](../include/vortex/render/first_person/render_workers.h).
+Given the prepared `regions` above, a valid `view` and a `Texture tile`, bind one pair per region
+in input order. The first pair below shares one image across both sides. The second uses a
+solid ceiling. The two calls illustrate alternative ways to draw the same frame.
+
+```cpp
+namespace fp = vortex::first_person;
+const std::vector<vortex::planes::RegionMaterials> materials{
+    {{&tile}, {&tile}}, {{&tile}, {nullptr, {80, 90, 110}}}};
+const vortex::planes::RegionLayer layer{regions, materials};
+fp::SceneStyle style;
+style.planeRepeat = 64;
+style.floorColor = 0x303030ff;
+style.ceilingColor = 0x202838ff;
+fp::RenderBuffers buffers;
+std::vector<std::uint32_t> pixels;
+fp::RenderWorkers workers;
+const bool serialOK = fp::renderWithRegions(view, style, layer, pixels, buffers);
+const bool poolOK = workers.renderWithRegions(view, style, layer, pixels, buffers);
+```
+
+Keep the set, table and images alive and immutable until the synchronous call returns.
+Reuse the pool and buffers across frames. Serialize calls on one pool. Independent views
+can share immutable inputs with separate outputs and scratch buffers. Material changes
+between calls require no geometry replacement. A null texture uses the surface's RGB
+fallback. A non-null texture must satisfy `validTexture`, even outside the view.
+
+Leave `style.planes` null. Use a positive finite `planeRepeat` shared by all surfaces.
+The floor is at Z = 0 and the ceiling at `view.wallHeight`, with the eye strictly between
+them. Use positive finite projection scales and a unit forward vector as supplied by
+`standardProjection`. The plane pass intersects region intervals with opaque wall
+coverage and lighting runs, retaining the global sampler's absolute world phase.
+The center rule above applies even when rounding puts a sample just outside an edge.
+Exterior centers and the odd-height horizon keep their respective background colors
+until covered by other layers. An empty set and empty table draw no plane surfaces.
+
+Planes leave depth untouched. Wall decals, masked walls, sprites and fisheye follow in
+that order. Visible floor or ceiling decals with a bound material are rejected because
+the decal pass does not clip them to regions. The global entries retain their original
+plane and decal behavior.
+
+Invalid bindings, incompatible layers and invalid view parameters detected at entry
+return `false` before updating the outputs. A projected row outside the supported
+coordinate range, a bad visible cutout or a failed postprocess can fail after writing.
+Discard the failed frame and reuse the buffers on retry. Worker ranges finish before
+return or exception propagation. The sequential entry accepts the usual optional
+`Timing` argument and includes interval generation in `Stage::Planes`.
+See [regional scenes](../tests/vortex/region_scene.cpp) and
+[masked wall composition](../tests/vortex/masked_walls.cpp).
+
 ## Sprite layers and occlusion
 
 A sprite bank contains `sprites::Image` entries with a texture, image anchors and per-pixel `indices`. The index **0** is transparent, regardless of the stored RGB value. Each `sprites::Instance` supplies a world position, vertical placement (`z`, `height`), image index and optional horizontal/vertical flips.
@@ -211,6 +362,7 @@ Applications needing finer control can use the individual APIs:
 | [`static_ray_grid.h`](../include/vortex/render/first_person/raycast/static_ray_grid.h) | Indexed static-wall queries |
 | [`wall_raster.h`](../include/vortex/render/first_person/walls/wall_raster.h) | Wall projection, shading and column rasterization |
 | [`plane_renderer.h`](../include/vortex/render/first_person/planes/plane_renderer.h) | Plane row projection and rasterization |
+| [`plane_regions.h`](../include/vortex/render/first_person/planes/plane_regions.h) | Validated XY contours, point ownership and projected row intervals |
 | [`plane_material.h`](../include/vortex/render/first_person/planes/plane_material.h) | Plane texture selection and world-to-texel mapping |
 | [`sprite_renderer.h`](../include/vortex/render/first_person/sprites/sprite_renderer.h) | Sprite projection and depth-tested rasterization |
 | [`fisheye_effect.h`](../include/vortex/render/first_person/postprocess/fisheye_effect.h) | Reusable radial post-processing |
@@ -262,3 +414,13 @@ An optional `OverlayInset` places a separate world texture at a physical pixel o
 Core's `IncrementalLine(dx, dy)` retains the error of a directed integer line across calls. Each call to `advance(move)` visits the major axis first and passes the axis and signed unit step to the callback. Returning false stops that step at the rejected axis. The caller owns coordinates, collision rules and lifetime. Assigning a new line resets the error for a new direction.
 
 Core's `visitIntegerLine` emits Bresenham pixel coordinates synchronously for indexed or packed destinations. The caller selects the vertical endpoint convention and clips emitted coordinates. The `vortex_integer_line` and `vortex_scene_residency` tests cover endpoint rules and inset composition.
+
+## Variable lenses on indexed grids
+
+The low-level CPU and GPU grid renderers share the camera, lighting and span preparation. Clients keep the source tables immutable until the synchronous render and its workers complete. Existing aggregate initializers retain the original mapping.
+
+- [Tabulated projection](../include/vortex/render/first_person/raycast/tabulated_projection.h) offers `perspectiveFocal(referenceWidth, horizontalDegrees)` and `perspectiveOffsets(width, focalPixels, quarterTurn)`. Choose a positive reference width and an angle strictly between 0 and 180 degrees. The focal length rounds to the nearest positive representable integer or throws. The output width must be even and at least four. The quarter turn is in 1–16384 units. The caller owns the signed offsets and may insert authored central rays before calling `tableColumns`. Both builders are stateless. See [grid_planes](../tests/vortex/grid_planes.cpp).
+- [GridPlaneView](../include/vortex/render/first_person/planes/grid_planes.h) accepts optional borrowed integer vectors. Supply one column offset for every group, including the last partial group, and one row index per native half-row, top first. Positive `panoramaPeriod` wraps the column after adding the origin. Zero disables wrapping. With no maps, groups and rows advance sequentially. Both paths use the same fixed-point UVs. Keep the final coordinates within the supplied panorama and signed 16.16 range. Short maps are rejected before worker dispatch.
+- [IndexedLighting](../include/vortex/core/graphics/indexed_lighting.h) returns a copy from `withDepthScale(numerator,denominator)`. Both factors must be positive. The ratio converts projected sizes to the selector's reference units, rounded to the nearest unsigned depth with saturation. Existing translation and field lifetimes apply. See [light_field](../tests/vortex/light_field.cpp).
+- [SegmentView](../include/vortex/render/first_person/raycast/projected_segment.h) accepts signed clipping slopes up to eight in magnitude, logical widths through 12288 and scale through 24. Endpoints, clipping and depth still use the same fixed-point arithmetic. See [projected_segment](../tests/vortex/projected_segment.cpp).
+- [OverlayInset](../include/vortex/core/graphics/overlay_layout.h) can skip `cropTop` source rows before integer magnification. This places an off-centre horizon without moving the logical overlay. Supply the entire source texture, retain at least one row and fit the remaining rectangle in the destination. Leave the crop at zero for a disabled inset. The GPU call runs on the device thread under the existing OverlayPass ownership rules. See the CPU and GPU comparisons in [scene_residency](../tests/vortex/scene_residency.cpp).

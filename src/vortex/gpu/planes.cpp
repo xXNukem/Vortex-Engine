@@ -82,17 +82,23 @@ bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal) {
 void Planes::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const CameraPose& camera,
                   const planes::Projection& p, double period, SDL_GPUTextureSamplerBinding atlas,
                   PlaneTile floor, PlaneTile ceiling) const {
+    record(cmd,pass,camera,p,period,atlas,floor,ceiling,nullptr);
+}
+
+void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const CameraPose& camera,
+                    const planes::Projection& p, double period, SDL_GPUTextureSamplerBinding atlas,
+                    PlaneTile floor, PlaneTile ceiling, const std::vector<Group>* groups) const {
     if (horizontal_) return;
     if (!(period>0 && std::isfinite(period) && p.focal>0 && std::isfinite(p.focal))) return;
     // Reduce the camera origin in double before sending periodic coordinates to the shader.
     struct Frame { float screen[4], camera[4], heights[4]; PlaneTile floor, ceiling; };
-    const Frame frame{{p.width*0.5f,p.height*0.5f,float(p.focal),float(1/period)},
+    Frame frame{{p.width*0.5f,p.height*0.5f,float(p.focal),float(1/period)},
         {float(std::remainder(camera.x,period)/period),float(std::remainder(camera.y,period)/period),
          float(std::cos(camera.angle)),float(std::sin(camera.angle))},
         {float(p.eyeHeight),float(p.ceilingHeight-p.eyeHeight),float(std::min(1e-9/period,1e-9/256)),0},
         floor,ceiling};
     static_assert(sizeof(Frame)==80);
-    SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
+    if (!groups) SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
     SDL_BindGPUGraphicsPipeline(pass,pipeline_);
     SDL_BindGPUFragmentSamplers(pass,0,&atlas,1);
 
@@ -101,10 +107,10 @@ void Planes::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Came
     // does not change atlas identity or require a per-pixel upload.
     struct Batch {
         float pixel[4];
-        struct Span { Uint32 left,right,row,gain; } spans[120];
+        Span spans[120];
     } batch{};
     static_assert(sizeof(Batch)==1936);
-    if (!p.lighting()) {
+    if (!groups && !p.lighting()) {
         SDL_PushGPUVertexUniformData(cmd,0,&batch,sizeof(batch));
         SDL_DrawGPUPrimitives(pass,3,1,0,0);
         return;
@@ -118,14 +124,27 @@ void Planes::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Came
         SDL_DrawGPUPrimitives(pass,4,count,0,0);
         count=0;
     };
+    const auto emit=[&](Span span) {
+        batch.spans[count++]=span;
+        if (count==std::size(batch.spans)) flush();
+    };
+    if (groups) {
+        for (const auto& group:*groups) {
+            if (group.spans.empty()) continue;
+            frame.floor=frame.ceiling=group.tile;
+            SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
+            for (auto span:group.spans) emit(span);
+            flush();
+        }
+        return;
+    }
     for (int y=0;y<p.height;++y) {
         const auto row=planes::projectRow(camera,p,y);
         if (!row) continue;
         const auto& tile=row->ceiling ? ceiling : floor;
         if (!tile.width || !tile.height) continue;
         planes::visitLightSpans(*row,0,p.width,p.lighting(),[&](int first,int end,unsigned gain) {
-            batch.spans[count++]={Uint32(first),Uint32(end),Uint32(y),gain};
-            if (count==std::size(batch.spans)) flush();
+            emit({Uint32(first),Uint32(end),Uint32(y),gain});
         });
     }
     flush();

@@ -38,7 +38,9 @@ Pixel fs(float4 pos : SV_Position) {
     uint2 p = uint2(pos.xy);
     uint bin = frame.y + 2*((p.y/32)*frame.x + p.x/32);
     uint first = READ_WORDS(bin), count = READ_WORDS(bin+1);
-    uint wall = READ_WORDS(p.x), live = wall;
+    uint rows = frame.w == 0 ? 0 : READ_WORDS(frame.w + p.x);
+    uint wall = READ_WORDS(p.x);
+    uint live = rows == 0 ? wall : READ_WORDS(rows + p.y);
     Pixel result;
     result.color = float4(0,0,0,0);
     for (uint i=0;i<count;++i) {

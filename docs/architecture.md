@@ -14,7 +14,7 @@ The [installed C++17 room](../examples/room/main.cpp) exercises linked openings,
 | `Vortex::PresentationSDL` | Draw a CPU framebuffer into an application-owned SDL renderer | Yes, optional |
 | `Vortex::CPU` | `vortex::first_person::render`, `visitWallColumns`; lower-level raycasting, plane, wall and sprite APIs | No |
 | `Vortex::GPU` | `vortex::gpu::Device`, SDL GPU command recording and presentation | Yes, optional |
-| `Vortex::Audio` | `vortex::audio::Mixer` | No |
+| `Vortex::Audio` | `vortex::audio::Mixer` and optional [FmSynth](audio.md#optional-fm-synthesis) | No |
 | `Vortex::AudioSDL` | `vortex::audio::Player` | Yes; also links `Vortex::Audio` |
 | `Vortex::InputSDL` | `vortex::input::SDLInput` | Yes |
 

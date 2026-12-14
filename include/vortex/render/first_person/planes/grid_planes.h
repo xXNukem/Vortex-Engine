@@ -20,6 +20,11 @@ struct GridPlaneView {
     int panoramaOrigin, panoramaGroup;
     bool pairNativeSamples;
     const int* distances;
+    // Optional authored sky mapping per native group and per native row
+    // (top to bottom). The period wraps the sum of origin and column offset.
+    const std::vector<int>* panoramaColumns{};
+    const std::vector<int>* panoramaRows{};
+    int panoramaPeriod{};
 };
 struct GridPlaneMaterials {
     int floorSlot, ceilingSlot;

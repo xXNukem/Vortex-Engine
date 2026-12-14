@@ -41,6 +41,11 @@ public:
     // Source memory is borrowed until return. Call again after edits. On
     // failure the old catalog remains resident. Logical handles index sources.
     bool replaceMaterials(const std::vector<SpanMaterial>& sources);
+    // Same device-thread contract. A nonzero count guarantees unchanged
+    // samples outside [first,first+count) since the last successful call.
+    // Always supply the whole catalog. Layout or alias changes may require
+    // a full replacement. See pairedTiles in tests/vortex/scene_residency.cpp.
+    bool replaceMaterials(const std::vector<SpanMaterial>& sources,MaterialHandle first,std::size_t count);
     // Clears submitted work and retains vector capacity. Coordinates and
     // bounds are physical pixels, with half-open intervals on both axes.
     bool beginFrame(int width, int height);
@@ -105,6 +110,9 @@ private:
     std::unique_ptr<Walls> walls_;
     std::unique_ptr<Materials> atlas_;
     std::vector<Region> regions_;
+    Uint32 atlasWidth_{};
+    bool updateSamples(const std::vector<SpanMaterial>&,const std::vector<bool>& shared,
+                       MaterialHandle first,MaterialHandle end);
     std::vector<std::vector<MaterialRowSpan>> rows_;
     std::vector<std::vector<BlockSpan>> columns_;
     std::vector<HorizontalSpan> horizontal_;

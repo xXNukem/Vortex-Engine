@@ -9,6 +9,9 @@
 #include <vector>
 
 using namespace vortex;
+bool checkPlaneRegions();
+bool checkSubdivision();
+bool checkPlanarFaces();
 static_assert(closestSegmentFraction({0,0}, {2,0}, {1,1}) == .5);
 static_assert(closestSegmentPoint({2,3}, {2,3}, {8,9}).y == 3);
 static_assert(closestSegmentPoint({2,3}, {4,3}, {8,9}).x == 4);
@@ -42,5 +45,7 @@ int main()
     first_person::composeHorizontalSpan(row, 1, 4, {-65536,0,65536,0},
         [](int x) { return x != 2; }, [](int, int u, int) { return u + 2; });
     if (row[0] || row[1] != 1 || row[2] || row[3] != 3) return 9;
-    return 0;
+    if (!checkPlaneRegions()) return 10;
+    if (!checkSubdivision()) return 11;
+    return checkPlanarFaces() ? 0 : 12;
 }

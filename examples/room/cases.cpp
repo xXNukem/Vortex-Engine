@@ -7,11 +7,18 @@
 #include "sector_scene.h"
 
 #include <vortex/audio/channel_pair.h>
+#ifdef VORTEX_HAS_FM
+#include <vortex/audio/fm.h>
+#endif
+#include <vortex/core/geometry/planar_faces.h>
+#include <vortex/core/geometry/planar_subdivision.h>
 #include <vortex/core/graphics/grid_map.h>
 #include <vortex/core/graphics/indexed_layers.h>
 #include <vortex/core/graphics/indexed_page.h>
 #include <vortex/core/graphics/vector_map.h>
+#include <vortex/render/first_person/planes/plane_regions.h>
 #include <vortex/render/first_person/render_workers.h>
+#include <vortex/render/first_person/scene_renderer.h>
 #include <vortex/world/navigation.h>
 
 #include <algorithm>
@@ -182,6 +189,65 @@ void navigationCase() {
     }
 }
 void regionCase() {
+    vortex::PlanarSubdivision drawing;
+    vortex::SubdivisionIssue error;
+    require(vortex::buildPlanarSubdivision({{0,0},{10,0},{5,0},{5,5}}, {{0,1},{2,3}}, drawing, &error)
+            && drawing.vertices.size() == 4 && drawing.edges.size() == 3
+            && drawing.fragments.at(0).size() == 2, "subdivide an indexed T contact");
+    require(!vortex::buildPlanarSubdivision({{0,0}}, {{0,1}}, drawing, &error)
+            && error.reason == vortex::SubdivisionError::invalidEndpoint && drawing.edges.size() == 3,
+            "preserve a drawing on invalid input");
+    vortex::PlanarFaces faces;
+    require(vortex::extractPlanarFaces(drawing, faces) && faces.faces.size() == 1
+            && faces.sides.at(0).left == faces.sides.at(0).right, "open drawing has only exterior");
+    require(vortex::buildPlanarSubdivision({{0,0},{4,0},{4,4},{0,4}}, {{0,1},{1,2},{2,3},{3,0},{0,2}},
+                                           drawing) && vortex::extractPlanarFaces(drawing, faces)
+            && faces.faces.size() == 3 && faces.faces.at(1).outer.size() == 3, "elementary faces");
+    using namespace vortex::planes;
+    RegionSet footprints;
+    RegionIssue issue;
+    require(footprints.replace({{{0, -1}, {2, -1}, {2, 1}, {0, 1}}}), "prepare footprint");
+    require(!footprints.replace({{{0, 0}, {1, 0}}}, &issue) && issue.region == 0 &&
+            issue.reason == RegionError::degenerate && footprints.locate({1, 1}) == 0,
+            "retain footprint after failed replacement");
+    const auto row = projectRow({}, {5, 2, 1, 0.5, 1}, 1);
+    std::vector<RegionInterval> spans;
+    require(row && regionIntervals(footprints, *row, 5, spans) && spans.size() == 1 &&
+            spans[0].begin == 1 && spans[0].end == 4 && spans[0].region == 0, "projected footprint");
+
+    namespace fp = vortex::first_person;
+    vortex::PreparedRayScene empty;
+    const fp::View view{{}, {5, 2, 1, 0, 2.5, 1, 0.5}, 1, 1, empty};
+    fp::SceneStyle style;
+    style.planeRepeat = 2;
+    const vortex::Texture tile{1, 1, {{1, 2, 3}}};
+    const std::vector<RegionMaterials> pairs{{{&tile}, {nullptr, {4, 5, 6}}}};
+    const RegionLayer layer{footprints, pairs};
+    fp::RenderBuffers buffers;
+    fp::RenderWorkers workers(2);
+    std::vector<std::uint32_t> serial, parallel;
+    require(fp::renderWithRegions(view, style, layer, serial, buffers) &&
+            workers.renderWithRegions(view, style, layer, parallel, buffers) && parallel == serial &&
+            serial[0] == 0 && serial[1] == 0x040506ff && serial[8] == 0x010203ff && serial[9] == 0,
+            "regional planes from installed CPU package");
+
+    require(vortex::buildPlanarSubdivision({{0,-3},{4,-3},{4,3},{0,3},{.5,-1},{2,-1},{2,1},{.5,1}},
+                                           {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4}}, drawing)
+            && vortex::extractPlanarFaces(drawing, faces), "nested planar drawing");
+    const auto outer = faces.sides.at(drawing.fragments.at(0).at(0).edge).left;
+    const auto inner = faces.sides.at(drawing.fragments.at(4).at(0).edge).left;
+    FaceRegionIssue selection;
+    require(footprints.replaceFaces(drawing, faces, {outer, inner}, &selection)
+            && !footprints.replaceFaces(drawing, faces, {0}, &selection)
+            && selection.reason == FaceRegionError::invalidFace && footprints.size() == 2,
+            "transactional selection from Core");
+    const std::vector<RegionMaterials> surfaces{pairs[0], {{nullptr, {7,8,9}}, {&tile}}};
+    const RegionLayer nested{footprints, surfaces};
+    require(fp::renderWithRegions(view, style, nested, serial, buffers)
+            && workers.renderWithRegions(view, style, nested, parallel, buffers) && serial == parallel
+            && serial[0] == 0x040506ff && serial[2] == 0x010203ff
+            && serial[5] == 0x010203ff && serial[7] == 0x070809ff, "nested floor and ceiling");
+
     struct Location { int sector; };
     int commits=0,last=-1,queries=0;
     auto run=[&](bool cross,int correction) {
@@ -401,6 +467,20 @@ void pauseCase() {
             pause.draw(bare,world) && pause.retainedBase() && draws==2,"resident world without a HUD");
 }
 void audioCase() {
+#ifdef VORTEX_HAS_FM
+    vortex::audio::FmSynth synth({120,1,50,8000});
+    for (unsigned op : {0u,3u}) {
+        require(synth.write(0x20 + op, 1) && synth.write(0x60 + op, 0xf0), "FM operator");
+    }
+    require(synth.write(0xa0, 0x80) && synth.write(0xb0, 0x31), "FM note");
+    std::array<float,1024> output{};
+    unsigned ticks = 0;
+    synth.render(output.data(), output.size(), &ticks, [](void* count) noexcept {
+        ++*static_cast<unsigned*>(count);
+    }, [](void*) noexcept { return .125f; });
+    require(ticks == 2 && std::any_of(output.begin() + 100, output.end(),
+            [](float sample) { return sample != .125f; }), "installed FM and PCM");
+#endif
     vortex::ActiveClock clock(true,10);
     require(clock.sample(20)==10,"active elapsed");
     clock.focus(false,25);

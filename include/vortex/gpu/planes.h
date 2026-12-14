@@ -42,6 +42,12 @@ public:
               const planes::Projection&, double repeatPeriod, SDL_GPUTextureSamplerBinding,
               PlaneTile floor, PlaneTile ceiling) const;
 private:
+    friend class SceneRenderer;
+    struct Span { Uint32 left, right, row, gain; };
+    struct Group { PlaneTile tile; std::vector<Span> spans; };
+    void record(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, const CameraPose&,
+                const planes::Projection&, double, SDL_GPUTextureSamplerBinding,
+                PlaneTile, PlaneTile, const std::vector<Group>*) const;
     bool initializePipeline(SDL_GPUTextureFormat, bool horizontal);
     SDL_GPUTransferBuffer* transfer_{};
     SDL_GPUBuffer* instances_{};

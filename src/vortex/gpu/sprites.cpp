@@ -7,6 +7,7 @@
 
 #include <vortex/gpu/diagnostics.h>
 #include <vortex/gpu/texture_upload.h>
+#include <vortex/gpu/walls.h>
 
 #include <algorithm>
 #include <cmath>
@@ -128,7 +129,9 @@ struct Sprites::State {
     // Only marked impacts need the CPU renderer's three live anchor probes.
     // Replay the earlier descriptors at those three points, never an image.
     Word probe(int x,int y) const {
-        Word wall=words[x],live=wall;
+        const Word rows = frame[3] ? words[frame[3] + x] : 0;
+        const Word wall = words[x];
+        Word live = rows ? words[rows + y] : wall;
         for (const auto& d:draws) {
             int dx=x-d.x,dy=y-d.y;
             if (dx<0 || dy<0 || dx>=d.w || dy>=d.h) continue;
@@ -225,6 +228,11 @@ bool Sprites::updateImage(std::size_t index,const sprites::Image& image) {
 }
 
 bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,const std::vector<sprites::Instance>& objects) {
+    return prepare(camera, p, objects, {});
+}
+
+bool Sprites::prepare(const CameraPose& camera, const sprites::Projection& p,
+                      const std::vector<sprites::Instance>& objects, const std::vector<WallDepthRun>& runs) {
     auto& s=*state_;
     s.draws.clear();
     s.words.clear();
@@ -248,11 +256,36 @@ bool Sprites::prepare(const CameraPose& camera,const sprites::Projection& p,cons
             s.depths.push_back(depth);
         }
     }
+    for (const auto& run : runs) {
+        if (run.x < 0 || run.x >= p.width || run.begin < 0 || run.begin >= run.end || run.end > p.height ||
+            !(run.distance > 0) || !std::isfinite(run.distance))
+            return SDL_SetError("Invalid masked wall coverage");
+        s.depths.push_back(run.distance);
+    }
     s.depths.push_back(INFINITY);
     std::sort(s.depths.begin(),s.depths.end());
     s.depths.erase(std::unique(s.depths.begin(),s.depths.end()),s.depths.end());
     auto rank=[&](double z){return Word(std::lower_bound(s.depths.begin(),s.depths.end(),z)-s.depths.begin());};
     for (int x=0;x<p.width;++x) s.words.push_back(rank(p.columnDepthLimit ? p.columnDepthLimit[x] : INFINITY));
+    // Keep the original depth ranks for open columns. Only columns with
+    // visible cutouts need a row table, indexed by a nonzero word offset.
+    s.frame[3] = 0;
+    if (!runs.empty()) {
+        s.frame[3] = Word(p.width);
+        s.words.resize(2 * std::size_t(p.width));
+        for (const auto& run : runs) {
+            const auto entry = std::size_t(p.width) + run.x;
+            if (!s.words[entry]) {
+                if (s.words.size() + p.height > UINT32_MAX / sizeof(Word))
+                    return SDL_SetError("Masked wall depth table exceeds buffer limit");
+                s.words[entry] = Word(s.words.size());
+                const Word base = s.words[run.x];
+                s.words.insert(s.words.end(), p.height, base);
+            }
+            const auto rows = s.words.begin() + s.words[entry];
+            std::fill(rows + run.begin, rows + run.end, rank(run.distance));
+        }
+    }
     s.frame[2]=Word(s.words.size());
     for (double z:s.depths) {
         float encoded=float(1/(1+z));

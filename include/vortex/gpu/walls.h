@@ -7,6 +7,14 @@
 
 namespace vortex::gpu {
 class Materials;
+
+// Additional disjoint coverage from masked walls in physical pixels.
+// Depth is unrounded forward distance, begin inclusive and end exclusive.
+struct WallDepthRun {
+    int x, begin, end;
+    double distance;
+};
+
 // Atlas texel coordinates for one hit, resolved by the host from its material.
 struct WallTexels { int x, firstRow, rows; };
 using ResolveWall = WallTexels (*)(const void*, const RayHit&);
@@ -37,6 +45,11 @@ public:
     // Optionally collect the unrounded nearest hit for every column in the same traversal.
     bool prepare(const first_person::View&, ResolveWall, const void* context,
                  std::vector<double>* spriteColumnDepth);
+    // Also prepare style.maskedWalls. ResolveWall must select the atlas column
+    // matching style.wallMaterial. Pass both outputs to Sprites::prepare.
+    // On failure discard this batch and retry prepare before upload.
+    bool prepare(const first_person::View&, ResolveWall, const void* context,
+                 std::vector<double>& opaque, const first_person::SceneStyle&, std::vector<WallDepthRun>&);
     bool upload(SDL_GPUCommandBuffer*);
     void draw(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, SDL_GPUTextureSamplerBinding) const;
     size_t uploadBytes() const;
@@ -49,6 +62,8 @@ private:
         std::vector<BoundarySample> exceptions;
     };
     void appendColumn(Column,const ProjectedColumn&);
+    bool appendWall(const first_person::View&, int x, const RayHit&, const ProjectedColumn&,
+                    WallTexels, int begin, int end);
     std::vector<ColumnSampling> sampling_;
     bool initializePipeline(SDL_GPUTextureFormat format, bool prepared);
     struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; };

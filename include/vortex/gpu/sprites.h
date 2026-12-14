@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace vortex::gpu {
+struct WallDepthRun;
 // One ordered batch of masked billboards. The immutable Bank and device outlive
 // the renderer. Submit all mutually occluding instances together in layer order.
 // Main/render thread only. Attach the GPU-002/003 color and D32 targets.
@@ -23,6 +24,10 @@ public:
     // columnDepthLimit contains the nearest wall ray distance for each column,
     // including rows outside its silhouette. A null pointer means open space.
     bool prepare(const CameraPose&, const sprites::Projection&, const std::vector<sprites::Instance>&);
+    // Borrow the matching disjoint mask runs from Walls::prepare during this
+    // call. Empty coverage preserves the original column-only batch.
+    bool prepare(const CameraPose&, const sprites::Projection&, const std::vector<sprites::Instance>&,
+                 const std::vector<WallDepthRun>&);
     bool upload(SDL_GPUCommandBuffer*);
     void draw(SDL_GPUCommandBuffer*, SDL_GPURenderPass*) const;
     size_t uploadBytes() const;

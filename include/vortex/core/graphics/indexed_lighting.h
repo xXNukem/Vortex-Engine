@@ -68,6 +68,14 @@ public:
         result.cell_=cell;
         return result;
     }
+    // Normalize projected sizes into the units of the lookup table.
+    IndexedLighting withDepthScale(unsigned numerator,unsigned denominator) const {
+        if (!numerator || !denominator) throw std::invalid_argument("Invalid lighting depth ratio");
+        auto result=*this;
+        result.numerator_=numerator;
+        result.denominator_=denominator;
+        return result;
+    }
     IndexedLighting withField(const IndexedLightField& field) const {
         return withCells(&field,[](const void* data,int x,int y) {
             const auto& f=*static_cast<const IndexedLightField*>(data);
@@ -90,6 +98,10 @@ public:
     IndexedShade resolve(unsigned selector,unsigned depth,std::optional<unsigned> fallback={}) const {
         if (!lookup_) return {};
         if (selector>=levels_) return table(fallback);
+        if (numerator_!=denominator_) {
+            const auto mapped=(std::uint64_t(depth)*numerator_+denominator_/2)/denominator_;
+            depth=unsigned(std::min<std::uint64_t>(mapped,std::numeric_limits<unsigned>::max()));
+        }
         return table(lookup_(rows_,selector,depth));
     }
     IndexedShade at(int x,int y,unsigned depth) const {
@@ -104,6 +116,7 @@ public:
     }
 private:
     const void* rows_{};
+    unsigned numerator_=1,denominator_=1;
     std::size_t levels_{};
     const IndexTranslation* tables_{};
     unsigned count_{},variants_{1};

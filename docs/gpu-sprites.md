@@ -22,8 +22,10 @@ depth updates run on the GPU. The transfer contains descriptors, axis tables, ti
 lists and distances. Its size depends on projected extents and overlap.
 
 Distances are ranked using their original double values before conversion to D32.
-The shader starts each pixel at its wall-column rank, including pixels outside the
-wall silhouette. Strict comparison preserves equal-depth input order. An eligible
+The shader keeps the opaque wall-column limit even outside its silhouette.
+For [masked walls](gpu-walls.md#optional-masked-walls-on-cpu-and-gpu), the shader
+and CPU impact probes initialize live depth from per-row ranks in the affected
+columns. Holes retain the opaque column rank. Strict comparison preserves equal-depth input order. An eligible
 overlay can replace color within the CPU tolerance of 1e-8 and retain the nearer
 depth. For marked wall impacts, three CPU point probes replay preceding masked
 instances at the anchor to estimate the inverse-depth slope. Per-column rank

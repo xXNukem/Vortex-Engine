@@ -24,6 +24,10 @@ ctest --test-dir build/cpu-only --output-on-failure
 
 The root option `VORTEX_ENABLE_SDL3` defaults to `ON`. When enabled, CMake must be able to resolve `find_package(SDL3 CONFIG REQUIRED)`. When disabled, the CPU renderer and base PCM mixer have no SDL3 dependency. Tests are added when `BUILD_TESTING` is enabled.
 
+## Optional FM audio
+
+Configure `-DVORTEX_ENABLE_FM=ON` to build [FM synthesis](audio.md#optional-fm-synthesis) into `Vortex::Audio`. The default is OFF. Enabling it fetches a [pinned ymfm revision](audio.md#dependency-and-redistribution) at configure time. An installed consumer can request just `find_package(Vortex CONFIG REQUIRED COMPONENTS Audio)`, check `Vortex_HAS_FM` and link `Vortex::Audio`. This also imports Core when required. For device playback enable SDL3 and request AudioSDL.
+
 ## Optional GPU integration
 
 Configure with `-DVORTEX_ENABLE_GPU=ON` to enable the GPU library. Request the GPU component through `find_package(Vortex CONFIG REQUIRED COMPONENTS CPU GPU)` and link `Vortex::GPU`.

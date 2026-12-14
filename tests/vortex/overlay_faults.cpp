@@ -12,6 +12,7 @@ bool samplerCreated=false;
 SDL_GPUCommandBuffer* awaitingCancel=nullptr;
 SDL_Window* rejectedWindow=nullptr;
 unsigned cancellations=0;
+thread_local Uint64 textureArea{};
 
 template<class Function>
 Function fromSDL(const char* name) {
@@ -44,6 +45,15 @@ bool overlay_faults::consumed() {
     // command buffer even on failure. Only failed pass begins must cancel.
     const bool mustCancel=selected==Boundary::copy || selected==Boundary::render;
     return !armed && !awaitingCancel && !rejectedWindow && cancellations==unsigned(mustCancel);
+}
+
+unsigned long long overlay_faults::texturePixels() { return textureArea; }
+
+extern "C" SDL_GPUTexture* SDLCALL SDL_CreateGPUTexture(SDL_GPUDevice* device,const SDL_GPUTextureCreateInfo* info) {
+    static auto real=fromSDL<decltype(&SDL_CreateGPUTexture)>("SDL_CreateGPUTexture");
+    auto* texture=real(device,info);
+    if (texture) textureArea=Uint64(info->width)*info->height;
+    return texture;
 }
 
 extern "C" bool SDLCALL SDL_ShowWindow(SDL_Window* window) {

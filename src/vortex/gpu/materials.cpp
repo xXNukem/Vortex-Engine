@@ -1,4 +1,5 @@
 #include "vortex/gpu/materials.h"
+#include "upload_packed.h"
 #include <vortex/gpu/texture_upload.h>
 
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -63,15 +65,13 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
 bool Materials::initializeSamples(Uint32 width, Uint32 height, const std::vector<Uint32>& samples) {
     if (atlas_ || !width || !height || Uint64(width)*height != samples.size() ||
         samples.size() > UINT32_MAX/4) return SDL_SetError("Invalid sample atlas");
-    std::vector<Uint8> rgba(samples.size()*4);
-    for (size_t i=0; i<samples.size(); ++i)
-        for (unsigned c=0; c<4; ++c) rgba[4*i+c]=Uint8(samples[i] >> (24-8*c));
-    if (!uploadAtlas(width,height,rgba.data())) return false;
+    if (!uploadAtlas(width,height,samples.data())) return false;
     sampleCount_=samples.size();
     return true;
 }
 
-bool Materials::uploadAtlas(Uint32 width, Uint32 height, const Uint8* rgba) {
+template<class Pixel>
+bool Materials::uploadAtlas(Uint32 width, Uint32 height, const Pixel* pixels) {
     SDL_GPUTextureCreateInfo info{};
     info.type=SDL_GPU_TEXTURETYPE_2D;
     info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -83,7 +83,14 @@ bool Materials::uploadAtlas(Uint32 width, Uint32 height, const Uint8* rgba) {
     if (!atlas) return false;
     SDL_GPUSamplerCreateInfo point{};
     auto* sampler=SDL_CreateGPUSampler(device_,&point);
-    if (!sampler || !uploadRgba(device_,atlas,rgba,width,height)) {
+    const auto upload=[&] {
+        if constexpr (std::is_same_v<Pixel,Uint32>) {
+            return detail::uploadPacked(device_,atlas,pixels,width,height);
+        } else {
+            return uploadRgba(device_,atlas,pixels,width,height);
+        }
+    };
+    if (!sampler || !upload()) {
         if (sampler) SDL_ReleaseGPUSampler(device_,sampler);
         SDL_ReleaseGPUTexture(device_,atlas);
         return false;

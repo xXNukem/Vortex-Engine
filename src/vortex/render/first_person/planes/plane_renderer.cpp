@@ -3,10 +3,12 @@
 #include "../../worker_pool.h"
 
 #include "plane_sampling.h"
+#include "region_scratch.h"
 
 #include <vortex/core/graphics/color.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -34,10 +36,23 @@ struct CoverageBlock {
 
 template <bool CheckCoverage>
 void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row,
-                const Texture& texture, const plane_material::Sampling& sampling,
+                Surface surface, const plane_material::Sampling& sampling,
                 const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,unsigned gain,
                 std::uint64_t u, std::uint64_t v, std::uint64_t du, std::uint64_t dv)
 {
+    if (!surface.texture) {
+        const auto color = scaleLight(surface.fallback, gain);
+        const auto packed = packOpaqueRgb(color.r, color.g, color.b);
+        if constexpr (CheckCoverage) {
+            for (int x = begin; x < end; ++x) {
+                if (y < coverage[x].first || y >= coverage[x].second) pixels[x] = packed;
+            }
+        } else {
+            std::fill(pixels + begin, pixels + end, packed);
+        }
+        return;
+    }
+    const auto& texture = *surface.texture;
     // Unsigned arithmetic reproduces one accumulator addition for every skipped column.
     u += std::uint64_t(begin) * du;
     v += std::uint64_t(begin) * dv;
@@ -60,14 +75,15 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
     }
 }
 
-void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
-               const Texture& texture, const plane_material::Sampling& sampling,
+void renderRow(std::uint32_t* pixels, int width, int y, const Row& row, int left, int right,
+               Surface surface, const plane_material::Sampling& sampling,
                const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,SceneLighting lighting)
 {
     // A 32.32 texel accumulator leaves
     // less than one low bit of truncation error per column (including origin).
     // Keep both axes inside the material sampler's normal coordinate range.
-    const bool fixedPoint = texture.width == 128 && texture.height == 128 && width <= 8192 &&
+    const bool fixedPoint = surface.texture && surface.texture->width == 128 &&
+        surface.texture->height == 128 && width <= 8192 &&
         std::abs(row.x) + width * std::abs(row.stepX) < sampling.fastPathLimit &&
         std::abs(row.y) + width * std::abs(row.stepY) < sampling.fastPathLimit;
     constexpr double fixedUnit = 0x1p32; // 32 fractional bits per texel
@@ -92,25 +108,26 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row,
     const auto draw=[&](int begin,int end,bool check) {
         visitLightSpans(row,begin,end,lighting,[&](int first,int past,unsigned gain) {
             if (check)
-                renderSpan<true>(pixels,first,past,y,row,texture,sampling,coverage,
+                renderSpan<true>(pixels,first,past,y,row,surface,sampling,coverage,
                                  fixedPoint,guard,gain,u,v,du,dv);
             else
-                renderSpan<false>(pixels,first,past,y,row,texture,sampling,coverage,
+                renderSpan<false>(pixels,first,past,y,row,surface,sampling,coverage,
                                   fixedPoint,guard,gain,u,v,du,dv);
         });
     };
     if (blocks.empty()) {
-        draw(0,width,false);
+        draw(left,right,false);
         return;
     }
-    int begin = 0;
-    for (std::size_t i = 0; i < blocks.size();) {
+    int begin = left;
+    const auto pastBlock = 1 + (std::size_t(right) - 1) / blockWidth;
+    for (std::size_t i = std::size_t(left) / blockWidth; i < pastBlock;) {
         using Visibility = CoverageBlock::Visibility;
         const auto visibility = blocks[i].visibility(y);
         do {
             ++i;
-        } while (i < blocks.size() && blocks[i].visibility(y) == visibility);
-        const int end = i == blocks.size() ? width : int(i) * blockWidth;
+        } while (i < pastBlock && blocks[i].visibility(y) == visibility);
+        const int end = i == pastBlock ? right : int(i) * blockWidth;
         if (visibility!=Visibility::Hidden) draw(begin,end,visibility==Visibility::Mixed);
         begin = end;
     }
@@ -136,13 +153,14 @@ std::optional<Row> projectRow(const CameraPose& camera, const Projection& p, int
                forwardY * step, -forwardX * step, depth, ceiling};
 }
 
-void renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
-                const Projection& p, const PlaneBank& materials, double repeatPeriod,
+bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
+                const Projection& p, const PlaneBank* materials, const RegionLayer* regions, double repeatPeriod,
                 const std::vector<std::pair<int, int>>* wallCoverage, detail::WorkerPool* pool)
 {
-    if (p.width <= 0 || p.height <= 0 || pixels.size() != std::size_t(p.width) * p.height) return;
-    if (wallCoverage && wallCoverage->size() != std::size_t(p.width)) return;
-    if (!(repeatPeriod > 0.0) || !std::isfinite(repeatPeriod)) return;
+    if (p.width <= 0 || p.height <= 0 || pixels.size() != std::size_t(p.width) * p.height) return false;
+    if (wallCoverage && wallCoverage->size() != std::size_t(p.width)) return false;
+    if (!(repeatPeriod > 0.0) || !std::isfinite(repeatPeriod)) return false;
+    if (regions && regions->geometry.size() == 0) return true;
     const auto sampling = plane_material::makeSampling(repeatPeriod);
     std::vector<CoverageBlock> blocks;
     if (wallCoverage) {
@@ -167,23 +185,46 @@ void renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
     }
     const auto* coverage = wallCoverage ? wallCoverage->data() : nullptr;
     const auto rowsPerTask = std::max<std::size_t>(4, 16384 / p.width);
+    std::atomic<bool> valid{true};
     detail::forRanges(pool, p.height, rowsPerTask, [&](std::size_t begin, std::size_t end) {
+        RegionScratch scratch;
+        std::vector<RegionInterval> intervals;
         for (int y = int(begin); y < int(end); ++y) {
             const auto row = projectRow(camera, p, y);
-            if (!row) continue;
-            const auto& texture = plane_material::select(materials, row->ceiling);
-            if (validTexture(texture))
-                renderRow(pixels.data() + std::size_t(y) * p.width,
-                          p.width, y, *row, texture, sampling, coverage, blocks,p.lighting());
+            if (!row) {
+                if (regions && !(p.height % 2 && y == p.height / 2)) {
+                    valid.store(false, std::memory_order_relaxed);
+                    return;
+                }
+                continue;
+            }
+            auto* target = pixels.data() + std::size_t(y) * p.width;
+            if (!regions) {
+                const auto& texture = plane_material::select(*materials, row->ceiling);
+                if (validTexture(texture))
+                    renderRow(target, p.width, y, *row, 0, p.width, {&texture}, sampling,
+                              coverage, blocks, p.lighting());
+                continue;
+            }
+            if (!scratch.intervals(regions->geometry, *row, p.width, intervals)) {
+                valid.store(false, std::memory_order_relaxed);
+                return;
+            }
+            for (const auto& span : intervals) {
+                const auto& pair = regions->materials[span.region];
+                renderRow(target, p.width, y, *row, span.begin, span.end,
+                          row->ceiling ? pair.ceiling : pair.floor, sampling, coverage, blocks, p.lighting());
+            }
         }
     });
+    return valid.load(std::memory_order_relaxed);
 }
 
 void render(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
             const Projection& p, const PlaneBank& materials, double repeatPeriod,
             const std::vector<std::pair<int, int>>* wallCoverage)
 {
-    renderPass(pixels, camera, p, materials, repeatPeriod, wallCoverage, nullptr);
+    renderPass(pixels, camera, p, &materials, nullptr, repeatPeriod, wallCoverage, nullptr);
 }
 
 } // namespace vortex::planes

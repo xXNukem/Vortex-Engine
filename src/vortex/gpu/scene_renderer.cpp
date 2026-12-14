@@ -157,13 +157,55 @@ bool SceneRenderer::prepareLayers(const first_person::SceneStyle& style) {
 bool SceneRenderer::render(const first_person::View& v,const first_person::SceneStyle& style,
                            const Materials& atlas,ResolveWall resolve,const void* context,
                            PlaneTile floor,PlaneTile ceiling,FisheyeEffect::Settings settings) {
+    return renderScene(v,style,atlas,resolve,context,floor,ceiling,settings,nullptr);
+}
+
+bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_person::SceneStyle& style,
+                                      const Materials& atlas,ResolveWall resolve,const void* context,
+                                      const planes::RegionLayer& layer,const std::vector<RegionSlots>& slots,
+                                      FisheyeEffect::Settings settings) {
+    if (!first_person::validRegionalInputs(v,style,layer) || slots.size()!=layer.geometry.size())
+        return SDL_SetError("Invalid regional scene or material count");
+    for (const auto& pair:slots)
+        if (pair.floor>=atlas.tileCount() || pair.ceiling>=atlas.tileCount())
+            return SDL_SetError("Unknown regional atlas slot");
+
+    const auto& p=v.projection;
+    const planes::Projection projection{p.width,p.height,v.planeAndSpriteFocal,p.eyeHeight,
+                                        v.wallHeight,v.light,v.lightField};
+    // Ownership is disjoint before depth testing. Group even nonadjacent runs
+    // using the same atlas slot, independent of region and side.
+    std::vector<Planes::Group> groups(atlas.tileCount());
+    std::vector<planes::RegionInterval> intervals;
+    for (int y=0;!slots.empty() && y<p.height;++y) {
+        if (p.height%2 && y==p.height/2) continue;
+        const auto row=planes::projectRow(v.camera,projection,y);
+        if (!row || !planes::regionIntervals(layer.geometry,*row,p.width,intervals))
+            return SDL_SetError("Regional projection failed at row %d",y);
+        for (const auto& run:intervals) {
+            const auto& pair=slots[run.region];
+            const auto id=row->ceiling ? pair.ceiling : pair.floor;
+            auto& group=groups[id];
+            group.tile=atlas.tile(id);
+            planes::visitLightSpans(*row,run.begin,run.end,projection.lighting(),[&](int a,int b,unsigned gain) {
+                group.spans.push_back({Uint32(a),Uint32(b),Uint32(y),gain});
+            });
+        }
+    }
+    return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups);
+}
+
+bool SceneRenderer::renderScene(const first_person::View& v,const first_person::SceneStyle& style,
+                                const Materials& atlas,ResolveWall resolve,const void* context,
+                                PlaneTile floor,PlaneTile ceiling,FisheyeEffect::Settings settings,
+                                const std::vector<Planes::Group>* groups) {
     const auto& p=v.projection;
     if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style) ||
-        !walls.prepare(v,resolve,context,&depths)) return false;
+        !walls.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
     if (spritePass) {
         const sprites::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight, depths.data(),
                                              v.spriteReferenceHeight, v.light, v.lightField};
-        if (!spritePass->prepare(v.camera, projection, objects)) return false;
+        if (!spritePass->prepare(v.camera, projection, objects, maskedDepths)) return false;
     }
     const bool drawPaint=style.decals && !style.decals->empty() && style.decalMaterialCount;
     if(drawPaint) {
@@ -229,10 +271,10 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
     z.store_op = SDL_GPU_STOREOP_DONT_CARE;
     const bool recorded = recordRenderPass(cmd, color, &z, [&](SDL_GPURenderPass* pass) {
         walls.draw(cmd, pass, atlas.binding());
-        if (floor.width || ceiling.width) {
+        if (groups || floor.width || ceiling.width) {
             const planes::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight,
                                                  v.wallHeight, v.light, v.lightField};
-            planes.draw(cmd, pass, v.camera, projection, style.planeRepeat, atlas.binding(), floor, ceiling);
+            planes.record(cmd, pass, v.camera, projection, style.planeRepeat, atlas.binding(), floor, ceiling, groups);
         }
         if (drawPaint) paint.draw(cmd, pass);
         if (spritePass) spritePass->draw(cmd, pass);

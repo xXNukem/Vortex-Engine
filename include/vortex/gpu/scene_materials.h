@@ -33,12 +33,29 @@ public:
     // existing slot reuses that slot. An invalid override uses the fallback.
     bool renderCatalog(SceneRenderer& renderer,const first_person::View& view,first_person::SceneStyle style,
                        const first_person::WallCatalog& walls,FisheyeEffect::Settings post) {
-        walls.bind(style);
-        auto* extra=walls.overrideTexture;
-        if (extra && (!validTexture(*extra) || (walls.bank &&
-            std::any_of(walls.bank->textures.begin(),walls.bank->textures.end(),
-                        [&](const auto& texture){return &texture==extra;})))) extra=nullptr;
-        return draw(renderer,view,style,walls.bank,extra,post,walls.policy.color ? Rgb{} : walls.fallback);
+        return catalog(renderer,view,style,walls,post,nullptr);
+    }
+
+    bool renderCatalogWithRegions(SceneRenderer& renderer,const first_person::View& view,
+                                  first_person::SceneStyle style,const first_person::WallCatalog& walls,
+                                  const planes::RegionLayer& regions,FisheyeEffect::Settings post) {
+        return catalog(renderer,view,style,walls,post,&regions);
+    }
+
+    // Custom wall resolvers can declare borrowed sources, including spare
+    // resident materials. Invalidate before changing or retiring their storage.
+    bool renderWithRegions(SceneRenderer& renderer,const first_person::View& view,
+                           const first_person::SceneStyle& style,const planes::RegionLayer& regions,
+                           FisheyeEffect::Settings post,const std::vector<planes::Surface>& sources={}) {
+        return draw(renderer,view,style,nullptr,nullptr,post,{},&regions,sources);
+    }
+
+    // Global variant with borrowed images, including a shared floor and ceiling.
+    bool renderSurfaces(SceneRenderer& renderer,const first_person::View& view,
+                        const first_person::SceneStyle& style,const planes::RegionMaterials& surfaces,
+                        FisheyeEffect::Settings post,const std::vector<planes::Surface>& sources={}) {
+        if (style.planes) return SDL_SetError("Conflicting global plane sources");
+        return draw(renderer,view,style,nullptr,nullptr,post,{},nullptr,sources,&surfaces);
     }
 
     bool render(SceneRenderer& renderer,const first_person::View& view,const first_person::SceneStyle& style,
@@ -46,15 +63,46 @@ public:
         return draw(renderer,view,style,bank,extra,post,{});
     }
 private:
+    bool catalog(SceneRenderer& renderer,const first_person::View& view,first_person::SceneStyle& style,
+                 const first_person::WallCatalog& walls,FisheyeEffect::Settings post,
+                 const planes::RegionLayer* regions) {
+        walls.bind(style);
+        auto* extra=walls.overrideTexture;
+        if (extra && (!validTexture(*extra) || (walls.bank &&
+            std::any_of(walls.bank->textures.begin(),walls.bank->textures.end(),
+                        [&](const auto& texture){return &texture==extra;})))) extra=nullptr;
+        return draw(renderer,view,style,walls.bank,extra,post,walls.policy.color ? Rgb{} : walls.fallback,regions);
+    }
+
+    std::optional<std::size_t> slot(const planes::Surface& s) const {
+        if (s.texture) {
+            const auto it=textures_.find(s.texture);
+            if (it!=textures_.end()) return it->second;
+        } else {
+            const auto c=s.fallback;
+            const auto it=flats_.find(packOpaqueRgb(c.r,c.g,c.b));
+            if (it!=flats_.end()) return it->second;
+        }
+        return {};
+    }
+
     bool draw(SceneRenderer& renderer,const first_person::View& view,const first_person::SceneStyle& style,
-              const TextureBank* bank,const Texture* extra,FisheyeEffect::Settings post,Rgb fallback) {
+              const TextureBank* bank,const Texture* extra,FisheyeEffect::Settings post,Rgb fallback,
+              const planes::RegionLayer* regions=nullptr,const std::vector<planes::Surface>& sources={},
+              const planes::RegionMaterials* global=nullptr) {
+        if (regions && (style.planes || regions->geometry.size()!=regions->materials.size()))
+            return SDL_SetError("Invalid regional material table or global planes");
+        const auto missing=[&](const planes::Surface& s){return !slot(s);};
+        const auto absent=[&](const planes::RegionMaterials& m){return missing(m.floor) || missing(m.ceiling);};
         const auto generation=bank ? bank->generation.value() : 0;
         const bool changed=dirty_ || bank!=bank_ || generation!=generation_ || extra!=extra_ ||
+            std::any_of(sources.begin(),sources.end(),missing) || (global && absent(*global)) ||
+            (regions && std::any_of(regions->materials.begin(),regions->materials.end(),absent)) ||
             !flats_.count(packOpaqueRgb(fallback.r,fallback.g,fallback.b)) ||
             style.planes!=planes_ || (fillMissingPlanes_ &&
             (style.floorColor!=floorColor_ || style.ceilingColor!=ceilingColor_));
         if (changed) {
-            if (!replace(style,bank,extra,fallback)) return false;
+            if (!replace(style,bank,extra,fallback,regions,sources,global)) return false;
             ++replacements_;
             bank_=bank;
             extra_=extra;
@@ -78,9 +126,20 @@ private:
             }
             return {-1,0,0};
         };
+        if (regions) {
+            std::vector<SceneRenderer::RegionSlots> slots;
+            slots.reserve(regions->materials.size());
+            for (const auto& pair:regions->materials)
+                slots.push_back({*slot(pair.floor),*slot(pair.ceiling)});
+            return renderer.renderWithRegions(view,style,*atlas_,resolve,&context,*regions,slots,post);
+        }
+        if (global) return renderer.render(view,style,*atlas_,resolve,&context,
+            atlas_->tile(*slot(global->floor)),atlas_->tile(*slot(global->ceiling)),post);
         return renderer.render(view,style,*atlas_,resolve,&context,floor_,ceiling_,post);
     }
-    bool replace(const first_person::SceneStyle& style,const TextureBank* bank,const Texture* extra,Rgb fallback) {
+    bool replace(const first_person::SceneStyle& style,const TextureBank* bank,const Texture* extra,Rgb fallback,
+                 const planes::RegionLayer* regions,const std::vector<planes::Surface>& borrowed,
+                 const planes::RegionMaterials* global) {
         std::vector<SurfaceMaterial> sources;
         decltype(textures_) textures;
         decltype(flats_) flats;
@@ -93,13 +152,22 @@ private:
             textures.emplace(&texture,id);
             sources.push_back({&texture,{},bank->stamp(i)});
         }
-        if (extra && !textures.count(extra)) {
-            textures.emplace(extra,sources.size());
-            sources.push_back({extra,{}});
+        const auto add=[&](const planes::Surface& s) {
+            const auto c=s.fallback;
+            if (s.texture ? textures.emplace(s.texture,sources.size()).second
+                          : flats.emplace(packOpaqueRgb(c.r,c.g,c.b),sources.size()).second)
+                sources.push_back({s.texture,c});
+        };
+        if (extra) add({extra});
+        for (auto color:colors_) add({nullptr,color});
+        for (const auto& s:borrowed) add(s);
+        if (regions) for (const auto& pair:regions->materials) {
+            add(pair.floor);
+            add(pair.ceiling);
         }
-        for (auto color:colors_) {
-            flats.emplace(packOpaqueRgb(color.r,color.g,color.b),sources.size());
-            sources.push_back({nullptr,color});
+        if (global) {
+            add(global->floor);
+            add(global->ceiling);
         }
         auto plane=[&](const Texture* texture,std::uint32_t color)->std::optional<std::size_t> {
             if (texture && !validTexture(*texture)) texture=nullptr;
@@ -111,9 +179,8 @@ private:
         const auto floor=plane(style.planes ? &style.planes->floor : nullptr,style.floorColor);
         const auto ceiling=plane(style.planes ? &style.planes->ceiling : nullptr,style.ceilingColor);
         // SceneStyle's default wall material is opaque black.
-        if (flats.emplace(packOpaqueRgb(0,0,0),sources.size()).second) sources.push_back({nullptr,{}});
-        if (flats.emplace(packOpaqueRgb(fallback.r,fallback.g,fallback.b),sources.size()).second)
-            sources.push_back({nullptr,fallback});
+        add({});
+        add({nullptr,fallback});
         if (!Materials::replace(atlas_,device_,sources)) return false;
         floor_=floor ? atlas_->tile(*floor) : PlaneTile{};
         ceiling_=ceiling ? atlas_->tile(*ceiling) : PlaneTile{};

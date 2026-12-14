@@ -146,6 +146,40 @@ For direct PCM submission use `OutputStream::openQueue` followed by `startQueue(
 
 **Threading contract:** Serialize lifecycle and control calls from your application. The public header states that SDL synchronizes the producer callback with control calls while the device is open. It does not promise that independent concurrent control calls are safe.
 
+## Optional FM synthesis
+
+With `VORTEX_ENABLE_FM=ON`, [FmSynth](../include/vortex/audio/fm.h) in `Vortex::Audio` accepts YM3812 register writes and generates mono float samples. No SDL dependency is needed. The installed package sets `Vortex_HAS_FM` and the target publishes `VORTEX_HAS_FM=1` for feature detection. Default builds leave the option off and never fetch the synthesizer.
+
+```cpp
+#include <vortex/audio/fm.h>
+#include <array>
+#include <stdexcept>
+
+void playNote() {
+    vortex::audio::FmSynth chip({0, 1, 50});
+    for (unsigned offset : {0u, 3u}) {
+        if (!chip.write(0x20 + offset, 1) || !chip.write(0x60 + offset, 0xf0))
+            throw std::runtime_error("FM queue full");
+    }
+    if (!chip.write(0xa0, 0x80) || !chip.write(0xb0, 0x31))
+        throw std::runtime_error("FM queue full");
+    std::array<float, 1024> output{};
+    chip.render(output.data(), output.size());
+}
+```
+
+- Construct on the control thread. The instance owns the chip, a 256-entry FIFO, phase and converter history. Serialize control and rendering externally. A failed reset leaves the previous state usable. A successful reset discards the queue and restores cold chip state.
+- `write` accepts an eight-bit address and value. Failure leaves the full queue intact. The first idle write takes effect at the next sample. A zero interval applies the complete burst in order. With a nonzero `writeSpacingUs` each subsequent write is due on the first frame reaching its deadline. Fractional time is retained within the burst.
+- `render` borrows a writable buffer of the requested frame count, a context and two optional nonthrowing callbacks. For an event frequency of `numerator / divisor` Hz the tick count after N frames is `floor(N × numerator / (49716 × divisor))`. The tick runs after the completed interval and can enqueue writes for the next sample. Zero numerator disables the clock. Divisor must be positive with `49716 × divisor` representable as unsigned. Frequencies above the output rate are rejected.
+- The PCM callback supplies one normalized mono float per source frame at `pcmRate`. Zero disables it. Equal rates pass through directly. Lower rates use causal linear interpolation with a one-source-frame delay and persistent remainder. This input does not downsample. Both gains must be finite. Choose headroom before the final saturating sum. The output rate is 49,716 Hz, the nearest integer to the nominal 3,579,545 Hz chip clock divided by 72.
+- For real-time use connect the producer of one AudioSDL `OutputStream` at `FmSynth::sampleRate`. Use `withLock` for controls outside the callback. Keep the context alive until close returns. The backend performs the final device conversion. The chip never reads a score or chooses a program, pitch, volume or loop.
+
+[Independent tests](../tests/vortex/fm.cpp) cover timing, queue exhaustion and recovery, conversion, invalid configuration, reset and split buffers. The [external room audio case](../examples/room/cases.cpp) uses the installed API with synthetic events. Run `ctest --test-dir build/fm -R 'vortex_fm|vortex_installed_room'` after building the full configuration.
+
+### Dependency and redistribution
+
+The only optional FM dependency is [ymfm at 7c14828549bcfc0fde5347aa32518eb25386d68b](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b). [CMake](../src/vortex/CMakeLists.txt) verifies the archive SHA-256 `d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460`. The OPL unit and its ADPCM and PCM link dependencies compile directly into the static Audio archive. No third-party headers or libraries are required by the installed client. For offline builds use `FETCHCONTENT_SOURCE_DIR_YMFM` with that verified checkout. Preserve the [BSD-3-Clause notice](../licenses/ymfm.txt) with binary distributions. FM installations include it in the package data directory under `Vortex/licenses/ymfm.txt`.
+
 ## Responsibilities outside Vortex
 
 A DOS sample bank or another proprietary file format needs an application-side decoder. Game rules also decide which cue to play, whether it loops and what volume to request. In Extremis RE these rules and file decoders remain part of the game; they are not part of Vortex's public audio API.

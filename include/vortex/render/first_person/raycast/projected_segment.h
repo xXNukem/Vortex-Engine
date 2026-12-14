@@ -28,6 +28,6 @@ struct ProjectedSegment {
 // phase through the projected midpoint and integer height/error stepping.
 // At larger scales samples perspective at physical pixel centers. Writes into
 // caller-owned reusable storage, synchronously; false means no visible segment.
-// Coordinates within +/-8192 cells, width/focal/scale <=4096/4096/16.
+// Coordinates within +/-8192 cells, width/focal/scale <=12288/4096/24, slopes within +/-8.
 bool projectTexturedSegment(const SegmentView &, const FixedSegment &, ProjectedSegment &);
 } // namespace vortex::first_person
