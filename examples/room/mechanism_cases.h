@@ -246,7 +246,7 @@ inline void panelOrder() {
     auto& actorImage=bank.images.emplace_back();
     actorImage.texture.width=actorImage.texture.height=64;
     actorImage.indices.assign(4096,8);
-    const sprites::IndexedActorBatch actors{bank,2,{0,4,4},[](std::size_t i) {
+    const sprites::IndexedActorBatch actors{bank,2,{0,4,4},[unit](std::size_t i) {
         return sprites::IndexedActor{{(i?6:3)*unit,0,0,0}};
     }};
     std::array<std::uint8_t,4096> panel{};

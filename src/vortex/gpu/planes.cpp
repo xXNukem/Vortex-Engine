@@ -17,6 +17,7 @@ namespace {
 SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool horizontal) {
     SDL_GPUShaderCreateInfo info{};
     info.num_samplers = fragment;
+    info.num_storage_buffers = horizontal && fragment;
     info.num_uniform_buffers = !horizontal || !fragment;
 #ifdef __APPLE__
     if (horizontal) return detail::createShader(device, fragment, info, horizontal_metal);
@@ -32,6 +33,8 @@ SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool horizontal) {
 }
 }
 Planes::~Planes() {
+    if (skyTransfer_) SDL_ReleaseGPUTransferBuffer(device_,skyTransfer_);
+    if (skyBuffer_) SDL_ReleaseGPUBuffer(device_,skyBuffer_);
     if (transfer_) SDL_ReleaseGPUTransferBuffer(device_,transfer_);
     if (instances_) SDL_ReleaseGPUBuffer(device_,instances_);
     if (pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_,pipeline_);
@@ -171,13 +174,29 @@ bool Planes::prepareHorizontalSpans(int width, int height, const HorizontalSpan*
     return true;
 }
 
+// The leading word selects mapped U. Standalone spans keep their authored UV.
+bool Planes::uploadSky(SDL_GPUCommandBuffer* cmd,const std::vector<std::int32_t>& columns) {
+    if (columns.size()>=UINT32_MAX/4) return SDL_SetError("Sky map exceeds transfer limit");
+    skyData_.clear();
+    skyData_.push_back(!columns.empty());
+    skyData_.insert(skyData_.end(),columns.begin(),columns.end());
+    return detail::uploadInstances(device_,cmd,skyTransfer_,skyBuffer_,skyCapacity_,
+        skyData_.data(),Uint32(skyData_.size()*4),SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+}
+
 bool Planes::upload(SDL_GPUCommandBuffer* cmd) {
-    return horizontal_ && detail::uploadInstances(device_,cmd,transfer_,instances_,capacity_,
+    // Standalone callers can cancel their command. Re-record the disabled
+    // mode on retry, even if the buffer allocation survived.
+    return horizontal_ && uploadSky(cmd,{}) && uploadSpans(cmd);
+}
+
+bool Planes::uploadSpans(SDL_GPUCommandBuffer* cmd) {
+    return detail::uploadInstances(device_,cmd,transfer_,instances_,capacity_,
         spans_.data(),Uint32(spans_.size()*sizeof(HorizontalSpan)));
 }
 
 void Planes::drawHorizontalSpans(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass,
                                  SDL_GPUTextureSamplerBinding atlas) const {
-    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, spans_.size());
+    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, spans_.size(),skyBuffer_);
 }
 }

@@ -14,9 +14,14 @@ uint2 texel(uint4 tile,uint4 uv,uint dx) {
     int2 size=int2(tile.zw);
     return tile.xy+uint2((coord%size+size)%size);
 }
-fragment float4 fs(Vertex v [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
+fragment float4 fs(Vertex v [[stage_in]], texture2d<float> atlas [[texture(0)]],
+                   device const uint* sky [[buffer(0)]]) {
     uint dx=uint(v.pos.x)-v.origin;
     float4 color=atlas.read(texel(v.tile,v.uv,dx));
-    if (v.alt.z && color.a==0) color=atlas.read(texel(v.alt,v.altUV,dx));
+    if (v.alt.z && color.a==0) {
+        uint4 uv=v.altUV;
+        if (sky[0]) uv.x=sky[1+uint(v.pos.x)];
+        color=atlas.read(texel(v.alt,uv,dx));
+    }
     return color;
 }

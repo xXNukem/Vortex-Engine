@@ -176,6 +176,7 @@ bool PreparedSpanScene::updateSamples(const std::vector<SpanMaterial>& sources,c
 
 bool PreparedSpanScene::beginFrame(int width,int height) {
     if (width<=0 || height<=0) return SDL_SetError("Invalid prepared scene dimensions");
+    skyColumns_.clear();
     columns_.resize(width);
     rows_.resize(height);
     for (auto& row:rows_) row.clear();
@@ -247,6 +248,7 @@ bool PreparedSpanScene::submit(SDL_GPUTexture* target) {
         batch_.endColumn();
     }
     if (residentWidth_!=width || residentHeight_!=height) rowsUploaded_=columnsUploaded_=false;
+    if (!sameDescriptors(residentSky_,skyColumns_)) skyUploaded_=false;
     if (!sameDescriptors(residentRows_,horizontal_)) rowsUploaded_=false;
     if (!sameDescriptors(residentColumns_.columns,batch_.columns) ||
         !sameDescriptors(residentColumns_.spans,batch_.spans)) columnsUploaded_=false;
@@ -262,13 +264,18 @@ bool PreparedSpanScene::submit(SDL_GPUTexture* target) {
     color.load_op=SDL_GPU_LOADOP_CLEAR;
     color.store_op=SDL_GPU_STOREOP_STORE;
     if (!detail::submitCommands(device_,[&](SDL_GPUCommandBuffer* cmd) {
-        if ((!rowsUploaded_ && !planes_->upload(cmd)) || (!columnsUploaded_ && !walls_->upload(cmd)))
+        if (!skyUploaded_ && !planes_->uploadSky(cmd,skyColumns_)) return false;
+        if ((!rowsUploaded_ && !planes_->uploadSpans(cmd)) || (!columnsUploaded_ && !walls_->upload(cmd)))
             return false;
         return recordRenderPass(cmd,color,nullptr,[&](SDL_GPURenderPass* pass) {
             planes_->drawHorizontalSpans(cmd,pass,atlas_->binding());
             walls_->draw(cmd,pass,atlas_->binding());
         });
     })) return false;
+    if (!skyUploaded_) {
+        residentSky_=skyColumns_;
+        skyUploaded_=true;
+    }
     if (!rowsUploaded_) horizontal_.swap(residentRows_);
     if (!columnsUploaded_) std::swap(batch_,residentColumns_);
     rowsUploaded_=columnsUploaded_=true;

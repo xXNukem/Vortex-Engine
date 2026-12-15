@@ -1,5 +1,6 @@
 """Regression controls for installed-client isolation and missing coverage."""
 import json
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -110,7 +111,7 @@ class RoomIsolation(unittest.TestCase):
                 cross = root / "forbidden.h"
                 cross.touch()
                 scan.side_effect = [subprocess.CompletedProcess([], 0, stdout="room:"),
-                                    subprocess.CompletedProcess([], 0, stdout=f"room: {cross}")]
+                                    subprocess.CompletedProcess([], 0, stdout=f"room: {shlex.quote(cross.as_posix())}")]
                 with self.assertRaisesRegex(ValueError, "forbidden.h"):
                     inspect(target(artifacts))
 

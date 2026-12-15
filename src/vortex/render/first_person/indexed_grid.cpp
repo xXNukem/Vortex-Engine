@@ -43,13 +43,13 @@ struct Sources {
 int IndexedGridView::width() const { return extent(planes.nativeWidth,planes.scale); }
 int IndexedGridView::height() const { return extent(planes.nativeHalfHeight,planes.scale,2); }
 void IndexedGridFrame::planes(RenderWorkers& workers,const IndexedGridView& v,const GridPlaneTarget* target,
-                              GridPlaneVisitor visitor,void* context) {
+                              GridPlaneVisitor visitor,void* context,std::vector<std::int32_t>* skyColumns) {
     if (!v.tiles || !v.image || v.ceilingKey< -1 || v.ceilingKey>255 ||
         (v.hits && v.hits->size()!=std::size_t(v.width())) ||
         (v.visible && (v.planes.gridHeight<=0 || v.visibleCount/v.planes.gridHeight<std::size_t(v.planes.gridWidth))))
         throw std::invalid_argument("Incomplete grid plane data");
     Sources sources{v};
-    const GridPlanePolicy policy{&sources,Sources::cell,v.hits ? Sources::visible : nullptr,v.lighting};
+    const GridPlanePolicy policy{&sources,Sources::cell,v.hits ? Sources::visible : nullptr,v.lighting,skyColumns};
     renderGridPlanes(v.planes,policy,scratch_,workers,target,visitor,context);
 }
 bool IndexedGridFrame::render(RenderWorkers& workers,const IndexedGridView& v,std::vector<std::uint32_t>& pixels,

@@ -28,7 +28,7 @@ void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials&
     auto* lower=t.pixels+std::size_t(bottom)*b.width;
     auto* mask=t.ceilingMask ? t.ceilingMask+std::size_t(top)*b.width : nullptr;
     // Both planes share a single walk of the covered sample centres. The
-    // panorama coordinate is constant for this interval (one sky column).
+    // panorama phase depends on physical x even within a native pair.
     composeHorizontalSpan(upper,s.begin,s.end,s.uv,[](int){return true;},[&](int x,int u,int v) {
         lower[x]=m.floor.indices ? m.floor.repeated(u,v) : m.fill;
         bool transparent=false;
@@ -41,8 +41,16 @@ void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials&
             color=m.ceiling.rgba(index);
         }
         if (mask) mask[x]=transparent;
-        return transparent ? t.panorama.repeated(s.skyUV.u/65536,s.skyUV.v/65536) : color;
+        return transparent ? t.panorama.repeated(b.scratch.sky[x]/65536,s.skyUV.v/65536) : color;
     });
+}
+int skyColumn(const GridPlaneView& view,int group) {
+    auto u=std::int64_t(view.panoramaOrigin)+(view.panoramaColumns ? (*view.panoramaColumns)[group] : group);
+    if (view.panoramaPeriod) {
+        u%=view.panoramaPeriod;
+        if (u<0) u+=view.panoramaPeriod;
+    }
+    return gridMath.narrow(u*65536);
 }
 void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
     const auto& view=b.view;
@@ -66,24 +74,19 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
     for (int x=begin; x<end;) {
         if (!covered(x)) { ++x; continue; }
         const int sample=paired ? x-x%2 : x;
-        int limit=x+std::min(end-x,b.group-x%b.group);
+        int limit=(b.target || b.policy.skyColumns) ? end : x+std::min(end-x,b.group-x%b.group);
         if (paired) limit=std::min(limit,sample+2);
         int past=x+1;
         while (past<limit && covered(past)) ++past;
         const int group=x/b.group;
         const int skyRow=top/view.scale;
-        auto u=std::int64_t(view.panoramaOrigin)+(view.panoramaColumns ? (*view.panoramaColumns)[group] : group);
-        if (view.panoramaPeriod) {
-            u%=view.panoramaPeriod;
-            if (u<0) u+=view.panoramaPeriod;
-        }
         const int v=view.panoramaRows ? (*view.panoramaRows)[skyRow] : skyRow;
         const GridPlaneInterval span{row,x,past,
             {std::uint16_t(line.x+std::int64_t(sample)*line.dx)*view.texelsPerCell,
              std::uint16_t(line.y+std::int64_t(sample)*line.dy)*view.texelsPerCell,
              paired ? 0 : gridMath.narrow(std::int64_t(line.dx)*view.texelsPerCell),
              paired ? 0 : gridMath.narrow(std::int64_t(line.dy)*view.texelsPerCell)},
-            {gridMath.narrow(u*65536),
+            {b.target || b.policy.skyColumns ? 0 : skyColumn(view,group),
              gridMath.narrow(std::int64_t(v)*65536),0,0},
             m.floorSlot,m.ceilingSlot,m.shadeTable};
         if (b.visitor) b.visitor(b.visitorContext,span);
@@ -121,6 +124,11 @@ void renderGridPlanes(const GridPlaneView& v,const GridPlanePolicy& policy,GridP
                 gridMath.narrow(std::int64_t(v.panoramaGroup) * v.scale)};
     gridMath.narrow(std::int64_t(batch.horizon) * 2);
     const int focal = gridMath.narrow(std::int64_t(v.focalLength) * v.scale);
+    if (target && policy.skyColumns) throw std::invalid_argument("Sky table requires an interval visitor");
+    if (auto* columns=target ? &scratch.sky : policy.skyColumns) {
+        columns->resize(batch.width);
+        for (int x=0;x<batch.width;++x) (*columns)[x]=skyColumn(v,x/batch.group);
+    }
     scratch.lines.resize(batch.horizon);
     scratch.rays.resize(batch.horizon);
     for (int r=0;r<batch.horizon;++r) {

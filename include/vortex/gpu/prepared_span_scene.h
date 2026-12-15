@@ -95,6 +95,8 @@ public:
     // Opaque output uses the palette RGB channels. See tests/vortex/scene_residency.cpp.
     bool submitIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette);
 private:
+    friend class IndexedGridScene;
+    std::vector<std::int32_t> skyColumns_;
     struct Region { PlaneTile tile{}; Uint32 base{}, count{}; };
     struct BlockSpan { MaterialHandle block; first_person::VerticalSpan span; };
     struct ReleaseTexture {
@@ -118,6 +120,8 @@ private:
     std::vector<HorizontalSpan> horizontal_;
     first_person::SpanBatch batch_;
     // Inputs associated with the last successfully submitted instance buffers.
+    std::vector<std::int32_t> residentSky_;
+    bool skyUploaded_{};
     std::vector<HorizontalSpan> residentRows_;
     first_person::SpanBatch residentColumns_;
     bool rowsUploaded_{},columnsUploaded_{};

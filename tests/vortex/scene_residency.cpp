@@ -298,6 +298,38 @@ bool overlayComposition(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
            compareFrame(device,target.colorTarget(),transfer,6,4,insetExpected);
 }
 
+// Keep the geometry and atlas fixed while changing only the panorama phase.
+bool mappedPanorama(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    using namespace first_person;
+    std::array<Uint32,256> palette{0xff,0xff0000ff,0x00ff00ff,0x0000ffff};
+    const Uint8 skyPixels[]{1,2,3}, clear=0;
+    const int distance=1;
+    const std::vector<int> offsets{-1,1,1,0};
+    const IndexedMaterial sky{skyPixels,3,1,palette.data()};
+    IndexedGridView view{{8,8,4,1,1,131072,131072,0,65536,2,1,0,1,false,&distance,&offsets,nullptr,3},
+        palette,sky,&clear,[](const void*,int,int) { return GridTiles{-1,0}; },
+        [](const void* ctx,unsigned) { return IndexedMaterial{static_cast<const Uint8*>(ctx),1,1,nullptr}; }};
+    IndexedGridFrame frame;
+    frame.columns.prepare(4,2,[](int){return 0;},[](int,std::size_t){return std::nullopt;},
+        [](int){return std::optional<IndexedColumnSurface>{};},std::vector<std::vector<VerticalSpan>>{});
+    RenderWorkers workers(2);
+    gpu::SceneRenderer target(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::IndexedGridScene scene(device);
+    if (!target.resize(4,2) || !scene.replace(1,IndexedLighting{},[&](std::size_t) {
+        return std::optional{view.image(view.context,0)};
+    },sky,0)) return false;
+    for (int origin : {0,1,1,2,0}) {
+        view.planes.panoramaOrigin=origin;
+        std::vector<Uint32> expected(8,palette[0]),cpu;
+        for (int x=0;x<4;++x) expected[x]=palette[skyPixels[(origin+offsets[x]+3)%3]];
+        if (!frame.render(workers,view,cpu) || cpu!=expected ||
+            !scene.render(target.colorTarget(),frame,workers,view) ||
+            !compareFrame(device,target.colorTarget(),transfer,4,2,expected)) return false;
+    }
+    return true;
+}
+
 bool gridAndBillboardScene(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     using namespace first_person;
@@ -955,7 +987,7 @@ int main(int argc,char** argv) {
     auto* transfer=SDL_CreateGPUTransferBuffer(device,&info);
     const bool ok=transfer && indexedResolution(device,transfer) && overlayComposition(device,transfer) &&
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
-         gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
+         mappedPanorama(device,transfer) && gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
          pairedTiles(device,transfer) && editedGridSlot(device,transfer) && materialPatches(device,transfer) &&
          catalogPlayback(device,transfer) && regionalPlanes(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());

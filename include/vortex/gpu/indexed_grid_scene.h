@@ -79,7 +79,7 @@ public:
         if (!target || frame.columns.width()!=width || frame.columns.height()!=height)
             return SDL_SetError("Indexed grid frame dimensions disagree");
         if (!beginFrame(width,height)) return false;
-        frame.planes(workers,view,nullptr,planeInterval,this);
+        frame.planes(workers,view,nullptr,planeInterval,this,&spans_.skyColumns_);
         return submit(target,frame.columns,view.palette);
     }
     bool beginFrame(int width,int height) {

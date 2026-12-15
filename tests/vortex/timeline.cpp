@@ -298,6 +298,7 @@ void stepClock() {
     reject([&]{clock.run(second,second,[]{return -1;},post);});
     StepClock<unsigned,3,2> slow;
     check(slow.ticks(milliseconds(500))==0,"sub-tick sampling");
+    check(slow.tickFraction()==.75 && slow.pending()==0,"read-only oscillator phase");
     slow.rebase(second);
     check(slow.run(second+second/2,second,[]{return 1;},post) && total==745,"rebase keeps phase");
     slow.reset();

@@ -24,7 +24,11 @@ struct IndexedMaterial {
         return (keyAfterTranslation?mapped:source)==key ? color & ~255u : color;
     }
     std::uint8_t repeatedIndex(int x,int y) const {
-        const auto wrap=[](int v,int size) { const int r=v%size; return r<0?r+size:r; };
+        const auto wrap=[](int v,int size) {
+            if (unsigned(v)<unsigned(size)) return v;
+            const int r=v%size;
+            return r<0 ? r+size : r;
+        };
         return indices[std::size_t(wrap(y,height))*width+wrap(x,width)];
     }
     std::uint32_t repeated(int x,int y) const {

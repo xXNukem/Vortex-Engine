@@ -122,6 +122,14 @@ void planes() {
     renderGridPlanes(view,{&s,resolve,nullptr},scratch,workers,&target);
     check(pixels[0]==1279 && pixels[1]==1535 && pixels[2]==1279 && pixels[3]==1535,
             "stationary row and panorama advancing within native pair");
+    std::vector<std::int32_t> sky;
+    std::vector<GridPlaneInterval> mapped;
+    renderGridPlanes(view,{&s,resolve,nullptr,{},&sky},scratch,workers,nullptr,
+        [](void* data,const GridPlaneInterval& span) {
+            static_cast<std::vector<GridPlaneInterval>*>(data)->push_back(span);
+        },&mapped);
+    check(sky==std::vector<std::int32_t>{0,65536,131072,196608} &&
+          mapped.size()==2 && mapped[0].end==2 && !mapped[0].uv.du,"sky map across paired spans");
     view=scaledView;
     s.missing=true;
     for (bool visiting:{false,true}) {

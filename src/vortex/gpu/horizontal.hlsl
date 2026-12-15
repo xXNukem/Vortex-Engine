@@ -28,9 +28,20 @@ float4 sampleTile(uint4 tile,uint4 uv,uint dx) {
     atlas.GetDimensions(w,h);
     return atlas.SampleLevel(nearestSampler,(float2(pixel)+0.5)/float2(w,h),0);
 }
+#ifdef __spirv__
+StructuredBuffer<uint> sky : register(t1,space2);
+#define SKY(i) sky[i]
+#else
+ByteAddressBuffer sky : register(t1,space2);
+#define SKY(i) sky.Load((i)*4u)
+#endif
 float4 fs(Vertex v) : SV_Target {
     uint dx=uint(v.pos.x)-v.origin;
     float4 color=sampleTile(v.tile,v.uv,dx);
-    if (v.alt.z && color.a==0) color=sampleTile(v.alt,v.altUV,dx);
+    if (v.alt.z && color.a==0) {
+        uint4 uv=v.altUV;
+        if (SKY(0)) uv.x=SKY(1u+uint(v.pos.x));
+        color=sampleTile(v.alt,uv,dx);
+    }
     return color;
 }

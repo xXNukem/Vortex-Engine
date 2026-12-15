@@ -50,6 +50,10 @@ struct GridPlanePolicy {
     // If bound, resolve a single table per cell and native row for both
     // planes. Material keys and sky keep their existing interpretation.
     IndexedLighting lighting{};
+    // Optional visitor output, exclusive through return. Receives signed 16.16
+    // panorama U per physical x before callbacks. Intervals can then cross sky
+    // groups: use this table instead of skyUV.u. See tests/vortex/grid_planes.
+    std::vector<std::int32_t>* skyColumns{};
 };
 struct GridPlaneTarget {
     std::uint32_t* pixels; // Tightly packed, full physical viewport.
@@ -60,6 +64,7 @@ struct GridPlaneScratch {
     struct Line { std::int64_t x,y; int dx,dy; };
     std::vector<Line> lines;
     std::vector<GridRay> rays;
+    std::vector<std::int32_t> sky;
 };
 // Borrow inputs, target and exclusive scratch through return. Exactly one
 // of visitor and target must be supplied. Worker callbacks execute concurrently

@@ -150,6 +150,10 @@ public:
     // Discard pending whole ticks without disturbing the clock oscillator.
     void rebase(std::uint64_t now) { previous_=now;pending_=0; }
     std::uint64_t pending() const { return pending_; }
+    // Fraction of one oscillator tick [0,1), excluding pending whole ticks.
+    // Read on the clock owner thread after run(). Does not consume time.
+    // See tests/vortex/timeline.cpp.
+    double tickFraction() const { return double(fraction_)/(1000000000.0*Divisor); }
 
     // Consume forward time only. Convert at most sliceNs before checking
     // policy again. Select returns the next step size in ticks, or zero to

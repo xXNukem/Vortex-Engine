@@ -43,6 +43,13 @@ public:
               PlaneTile floor, PlaneTile ceiling) const;
 private:
     friend class SceneRenderer;
+    friend class PreparedSpanScene;
+    bool uploadSpans(SDL_GPUCommandBuffer*);
+    bool uploadSky(SDL_GPUCommandBuffer*,const std::vector<std::int32_t>&);
+    SDL_GPUTransferBuffer* skyTransfer_{};
+    SDL_GPUBuffer* skyBuffer_{};
+    Uint32 skyCapacity_{};
+    std::vector<std::int32_t> skyData_;
     struct Span { Uint32 left, right, row, gain; };
     struct Group { PlaneTile tile; std::vector<Span> spans; };
     void record(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, const CameraPose&,

@@ -257,9 +257,10 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
         fill.destination.y=height-height/2;
         fill.destination.w=width;
         fill.destination.h=height/2;
-        fill.clear_color=color.clear_color;
-        fill.load_op=SDL_GPU_LOADOP_CLEAR;
-        fill.cycle=true;
+        // A partial Vulkan blit can leave pixels outside its destination
+        // undefined. Clear the complete attachment before filling the floor.
+        if (!recordRenderPass(cmd,color,nullptr,[](SDL_GPURenderPass*){})) return cancel();
+        fill.load_op=SDL_GPU_LOADOP_LOAD;
         SDL_BlitGPUTexture(cmd,&fill);
         color.cycle=false;
         color.load_op=SDL_GPU_LOADOP_LOAD;

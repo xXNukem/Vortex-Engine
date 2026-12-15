@@ -46,13 +46,15 @@ inline bool uploadInstances(SDL_GPUDevice* device, SDL_GPUCommandBuffer* command
 // Each uploaded wall column or prepared span is one four-vertex triangle strip.
 inline void drawInstances(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
                           SDL_GPUGraphicsPipeline* pipeline, SDL_GPUBuffer* instances,
-                          const float (&viewport)[4], SDL_GPUTextureSamplerBinding atlas, std::size_t count) {
+                          const float (&viewport)[4], SDL_GPUTextureSamplerBinding atlas, std::size_t count,
+                          SDL_GPUBuffer* storage=nullptr) {
     if (count == 0) return;
     SDL_GPUBufferBinding binding{instances, 0};
     SDL_PushGPUVertexUniformData(commands, 0, viewport, sizeof(viewport));
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
     SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
     SDL_BindGPUFragmentSamplers(pass, 0, &atlas, 1);
+    if (storage) SDL_BindGPUFragmentStorageBuffers(pass,0,&storage,1);
     SDL_DrawGPUPrimitives(pass, 4, static_cast<Uint32>(count), 0, 0);
 }
 }

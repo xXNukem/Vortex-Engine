@@ -424,3 +424,31 @@ The low-level CPU and GPU grid renderers share the camera, lighting and span pre
 - [IndexedLighting](../include/vortex/core/graphics/indexed_lighting.h) returns a copy from `withDepthScale(numerator,denominator)`. Both factors must be positive. The ratio converts projected sizes to the selector's reference units, rounded to the nearest unsigned depth with saturation. Existing translation and field lifetimes apply. See [light_field](../tests/vortex/light_field.cpp).
 - [SegmentView](../include/vortex/render/first_person/raycast/projected_segment.h) accepts signed clipping slopes up to eight in magnitude, logical widths through 12288 and scale through 24. Endpoints, clipping and depth still use the same fixed-point arithmetic. See [projected_segment](../tests/vortex/projected_segment.cpp).
 - [OverlayInset](../include/vortex/core/graphics/overlay_layout.h) can skip `cropTop` source rows before integer magnification. This places an off-centre horizon without moving the logical overlay. Supply the entire source texture, retain at least one row and fit the remaining rectangle in the destination. Leave the crop at zero for a disabled inset. The GPU call runs on the device thread under the existing OverlayPass ownership rules. See the CPU and GPU comparisons in [scene_residency](../tests/vortex/scene_residency.cpp).
+
+## Indexed plane batches and panorama residency
+
+A visitor can opt into `GridPlanePolicy::skyColumns` to receive one signed
+16.16 panorama U per physical column. Supply an exclusive output vector for
+the duration of the synchronous call. The table is complete before worker
+callbacks start. They may read it concurrently. Use it at the destination x
+with the interval's V. Intervals can cross panorama groups in this mode.
+A null pointer retains group boundaries and inline UVs. CPU targets use their
+own scratch table and reject simultaneous visitor output. Coverage, native
+sample pairing, lighting and keyed transparency still determine pixel values.
+
+`IndexedGridScene` uses this path through `PreparedSpanScene`. A separate
+fragment storage buffer carries an enable word followed by the column map.
+The command owner compares it independently of rows, columns and atlas
+contents. Only a successful submit commits the resident copy. Standalone
+horizontal spans record the disabled flag on each upload so a cancelled
+command can be retried. Rebuild shaders and clients together because the
+binding layout and C++ object sizes changed. See grid_planes and
+scene_residency for parity, changes of mapping and fallback coverage.
+The general scene renderer clears the entire attachment before a partial
+floor blit to preserve the background outside the Vulkan blit region.
+
+`StepClock::tickFraction()` reads the fractional oscillator phase on the owner
+thread without consuming pending ticks. A consumer chooses its interpolation
+policy and step size. Existing clients can ignore this accessor. Installed
+room tests exercise the public headers. Downstream applications should
+rebuild against the same headers and libraries.

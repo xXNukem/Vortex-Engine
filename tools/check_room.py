@@ -29,7 +29,7 @@ def manifest(prefix):
     lines = []
     inputs = [p for d in ("include/vortex", "src/vortex", "cmake") for p in (ROOT / d).rglob("*") if p.is_file()]
     inputs += [ROOT / "CMakeLists.txt", ROOT / "docs/architecture-contract.md"]
-    for path in sorted(inputs):
+    for path in sorted(inputs, key=lambda p: p.relative_to(ROOT).as_posix()):
         relative = path.relative_to(ROOT).as_posix()
         digest = sha(path)
         lines.append(f"{digest}  {relative}\n")
@@ -38,7 +38,7 @@ def manifest(prefix):
                 raise ValueError(f"Incorrect installed header {relative}")
     expected = "".join(lines).encode()
     records = list(prefix.rglob("VortexSourceManifest.txt"))
-    if len(records) != 1 or records[0].read_bytes() != expected:
+    if len(records) != 1 or records[0].read_bytes().replace(b"\r\n", b"\n") != expected:
         raise ValueError("Incorrect installed manifest")
     if sha(records[0].with_name("architecture-contract.md")) != sha(ROOT / "docs/architecture-contract.md"):
         raise ValueError("Incorrect installed contract")

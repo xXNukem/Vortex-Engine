@@ -101,8 +101,13 @@ public:
     // Plane-only route for native probes and asynchronous backend recording.
     // Exactly one of target and visitor must be set. Callbacks complete before
     // return. Target buffers must cover the entire physical view and mask.
-    void planes(RenderWorkers&,const IndexedGridView&,const GridPlaneTarget* target,
-                GridPlaneVisitor visitor=nullptr,void* context=nullptr);
+    void planes(RenderWorkers& workers,const IndexedGridView& view,const GridPlaneTarget* target,
+                GridPlaneVisitor visitor=nullptr,void* context=nullptr) {
+        planes(workers,view,target,visitor,context,nullptr);
+    }
+    // As above with optional visitor output per GridPlanePolicy::skyColumns.
+    void planes(RenderWorkers&,const IndexedGridView&,const GridPlaneTarget*,
+                GridPlaneVisitor,void*,std::vector<std::int32_t>* skyColumns);
 private:
     GridPlaneScratch scratch_;
 };
