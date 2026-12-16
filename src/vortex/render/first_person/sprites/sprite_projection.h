@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <cstddef>
+#include <vector>
 
 namespace vortex::sprites::projection_detail {
 
@@ -13,8 +15,10 @@ namespace vortex::sprites::projection_detail {
 inline constexpr double coincidentDepthTolerance = 1e-8;
 
 // Reflect the selected texel, not the continuous coordinate at the pixel centre.
-inline int sampleAxis(int pixel, double origin, double extent, int size, bool flip) {
-    const int texel = sourceTexel(pixel, origin, extent, size);
+inline int sampleAxis(int pixel, double origin, double extent, int size, bool flip,
+                      const std::vector<int>* axis = nullptr) {
+    const int texel = axis ? (*axis)[static_cast<std::size_t>(pixel - origin)]
+                           : sourceTexel(pixel, origin, extent, size);
     return flip ? size - 1 - texel : texel;
 }
 

@@ -1,6 +1,7 @@
 @PACKAGE_INIT@
 
 set(Vortex_SOURCE_FINGERPRINT "@VORTEX_SOURCE_FINGERPRINT@")
+set(Vortex_SOURCE_MANIFEST "@PACKAGE_CMAKE_INSTALL_DATADIR@/Vortex/VortexSourceManifest.txt")
 set(Vortex_ARCHITECTURE_CONTRACT "@PACKAGE_CMAKE_INSTALL_DATADIR@/Vortex/architecture-contract.md")
 include(CMakeFindDependencyMacro)
 set(Vortex_GPU_FOUND @VORTEX_ENABLE_GPU@)
@@ -55,4 +56,5 @@ unset(_component)
 
 include("${CMAKE_CURRENT_LIST_DIR}/VortexShaders.cmake")
 
+include("${CMAKE_CURRENT_LIST_DIR}/VortexInspector.cmake")
 check_required_components(Vortex)

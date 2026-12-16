@@ -1,5 +1,7 @@
 # GPU-003 floor and ceiling rendering
 
+Elevated regions group plane spans by tile and vertical distance. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 Build the standalone engine in Release with VORTEX_ENABLE_GPU enabled. Run
 `vortex_gpu_demo --planes metal` for the moving scene. An opening in the back
 wall exposes the horizon. Floor and ceiling exchange the flat and patterned

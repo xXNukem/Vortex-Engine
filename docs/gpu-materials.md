@@ -114,5 +114,5 @@ and CPU material selection.
 
 Validation suites passed on macOS: Vortex GPU 13/13, standalone Vortex with
 GPU and SDL disabled 11/11, and consumer suite 57/57. Native Windows and Linux
-execution remain outstanding. The vertically packed atlas must fit the device's
+execution remain outstanding. The column-packed atlas must fit the device's
 texture dimensions.

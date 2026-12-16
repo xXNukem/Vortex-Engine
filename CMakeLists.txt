@@ -7,7 +7,7 @@ project(VortexEngine
 
 option(VORTEX_ENABLE_SDL3 "Build the SDL3 audio, input and presentation backends" ON)
 
-option(VORTEX_ENABLE_FM "Include YM3812 synthesis in Audio" OFF)
+option(VORTEX_ENABLE_FM "Include YM3812 and OPN2 synthesis in Audio" OFF)
 
 option(VORTEX_ENABLE_GPU "Build the SDL3 GPU backend and prototype" OFF)
 
@@ -18,6 +18,7 @@ endif()
 include(CTest)
 
 include(cmake/VortexShaders.cmake)
+include(cmake/VortexInspector.cmake)
 add_subdirectory(src/vortex)
 
 if(VORTEX_ENABLE_GPU)
@@ -113,6 +114,7 @@ write_basic_package_version_file(
 
 install(FILES
     cmake/VortexShaders.cmake cmake/VortexEmbedBytes.cmake
+    cmake/VortexInspector.cmake cmake/inspect_level.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex

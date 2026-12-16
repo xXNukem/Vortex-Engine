@@ -26,6 +26,10 @@ void play(presentation::Display& display,bool vertical) {
     Room room(vertical);
     RoomView observer(room.settings);
     auto* renderer=display.renderer();
+    const auto paint = [](int x, int y) -> std::uint32_t { return x == y ? 0xabcdef00u : 0xffffffffu; };
+    const auto pattern = presentation::generatedTexture(renderer, 4, 4, paint, SDL_SCALEMODE_NEAREST,
+                                                        SDL_BLENDMODE_BLEND);
+    require(pattern && pattern->w == 4 && pattern->h == 4, "generated pattern");
     const auto id=SDL_GetWindowID(display.window());
     const auto info=presentation::displayInfo(display.window());
     const CanvasProfile profile{128,80,80,1.6,128};

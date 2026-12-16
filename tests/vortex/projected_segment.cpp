@@ -1,6 +1,7 @@
 #include "test_check.h"
 
 #include <vortex/core/math/fixed_point.h>
+#include <vortex/render/first_person/walls/paired_strip.h>
 #include <vortex/render/first_person/raycast/projected_segment.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
 
@@ -38,6 +39,27 @@ int main() {
         vortex_test::reject([&] { projectFixed16(value, 0, -one, 0); }, "Projected segment fixture");
     }
     vortex_test::reject([&] { projectFixed16(0, 0, 0, one + 1); }, "Projected segment fixture");
+    const FixedSegment edge{-one, one, one, one};
+    for (int i = 0; i < 32; ++i) {
+        const auto sample = projectPairedStrip(edge, 0, one, (i + .5) / 32, 32, 16);
+        // The right edge lies on the clipping plane. Q8 reaches 256.
+        require(sample.column == i && sample.pair == (i >= 30 ? 15 : i / 2 + 1));
+    }
+    const auto clipped = projectPairedStrip({one, 2 * one, one, -2 * one}, one, 0, .5, 16, 8);
+    require(clipped.column == 8 && clipped.pair == 4);
+    require(projectPairedStrip({0, one, 0, 2 * one}, 0, one, .5, 32, 8).pair == 7);
+    require(projectPairedStrip({1, one, 0, one}, 0, one, .5, 32, 8).pair == 7);
+    require(!projectPairedStrip(edge, 0, -one, .5, 8, 8).pair);
+    require(!projectPairedStrip({0, 1, 0, 1}, 0, one, .5, 8, 8).pair);
+    require(!projectPairedStrip({one / 2, one, -one / 2, one}, 0, one, .5, 32, 8).pair);
+    require(samplePairedStrip(1, 0, 8, 17, 7, 256, 256).pair == 7);
+    require(samplePairedStrip(3, 1, 8, 17, 7).height == 12);
+    vortex_test::reject([&] { projectPairedStrip(edge, 0, 0, .5, 8, 8); });
+    vortex_test::reject([&] { projectPairedStrip(edge, 0, one, .5, 10, 8); });
+    vortex_test::reject([&] { projectPairedStrip(edge, 0, one, .5, 8, -1); });
+    vortex_test::reject([&] { projectPairedStrip(edge, 0, one, std::numeric_limits<double>::quiet_NaN(), 8, 8); });
+    vortex_test::reject([] { samplePairedStrip(4, 4, 8, 17, 7); });
+    vortex_test::reject([] { samplePairedStrip(4, 0, 8, 1, 1, 100, 50); });
     SegmentView view{0, 0, one, 0, 256, 1, 176, 91 * one, -0xba2f, 0xb8ba, 0xba2f};
     ProjectedSegment p;
     SegmentView wide{0,0,one,0,560,24,74,38*one,-248000,247000,248000};

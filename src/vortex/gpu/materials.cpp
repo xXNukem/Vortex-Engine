@@ -1,5 +1,6 @@
 #include "vortex/gpu/materials.h"
 #include "upload_packed.h"
+#include "atlas_layout.h"
 #include <vortex/gpu/texture_upload.h>
 
 #include <algorithm>
@@ -34,12 +35,9 @@ bool Materials::initialize(const std::vector<SurfaceMaterial>& sources) {
         const auto* t=source.texture;
         if (t && !validTexture(*t)) return SDL_SetError("Invalid material texture");
         Uint32 w=t ? Uint32(t->width) : 1, h=t ? Uint32(t->height) : 1;
-        width=std::max(width,w);
-        if ((Uint64(height)+h)*width > std::numeric_limits<Uint32>::max()/4)
-            return SDL_SetError("Material atlas exceeds the upload buffer limit");
-        tiles.push_back({0,height,w,h});
-        height+=h;
+        tiles.push_back({0,0,w,h});
     }
+    if (!detail::layoutAtlas(tiles, width, height)) return false;
     std::vector<Uint8> rgba(size_t(width)*height*4);
     for (size_t i=0;i<tiles.size();++i) {
         const auto& tile=tiles[i];

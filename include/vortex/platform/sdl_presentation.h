@@ -111,6 +111,14 @@ FrameSurface readFrame(SDL_Renderer*,SDL_PixelFormat format=SDL_PIXELFORMAT_RGBA
 
 struct TextureDeleter { void operator()(SDL_Texture* p) const { SDL_DestroyTexture(p); } };
 using FrameTexture=std::unique_ptr<SDL_Texture,TextureDeleter>;
+// Main thread. Borrow renderer and pixel generator during creation. Consume
+// the supplied surface, halving while its width remains at least twice the
+// requested width. Null results preserve SDL errors. Release before renderer.
+// See vortex_presentation_sdl.
+FrameTexture surfaceTexture(SDL_Renderer*, FrameSurface, int targetWidth, SDL_ScaleMode, SDL_BlendMode);
+FrameTexture generatedTexture(SDL_Renderer*, int width, int height, std::uint32_t (*rgba)(int, int),
+                              SDL_ScaleMode, SDL_BlendMode);
+
 // Caller owns texture and renderer, and presents after drawing. Main thread only.
 // Omit blend to preserve SDL's default for the format.
 FrameTexture createFrameTexture(SDL_Renderer*,int width,int height,

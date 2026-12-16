@@ -51,7 +51,11 @@ private:
     Uint32 skyCapacity_{};
     std::vector<std::int32_t> skyData_;
     struct Span { Uint32 left, right, row, gain; };
-    struct Group { PlaneTile tile; std::vector<Span> spans; };
+    struct Group {
+        PlaneTile tile;
+        std::vector<Span> spans;
+        double elevation = 0; // Positive eye-to-plane distance for elevated runs.
+    };
     void record(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, const CameraPose&,
                 const planes::Projection&, double, SDL_GPUTextureSamplerBinding,
                 PlaneTile, PlaneTile, const std::vector<Group>*) const;

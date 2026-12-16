@@ -24,6 +24,7 @@ struct RegionScratch {
     std::vector<Active> active;
 
     bool intervals(const RegionSet& regions, const Row& row, int width,
-                   std::vector<RegionInterval>& output);
+                   std::vector<RegionInterval>& output,
+                   const std::vector<std::size_t>* selection = nullptr);
 };
 } // namespace vortex::planes

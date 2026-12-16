@@ -59,6 +59,7 @@ private:
     struct ColumnSampling {
         double top{},height{};
         int rows{},first{},end{};
+        bool centerOut{};
         std::vector<BoundarySample> exceptions;
     };
     void appendColumn(Column,const ProjectedColumn&);

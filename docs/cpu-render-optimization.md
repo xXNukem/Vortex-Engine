@@ -1,5 +1,7 @@
 # Optimización del renderizado CPU de Vortex
 
+The elevated route partitions row queries by visible elevation and leaves the uniform route available. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 Se conserva una sola mejora. El muestreador de planos usa un resto calculado con FMA cuando la aritmética binaria de doble precisión y el rango del cociente permiten reproducir exactamente el resultado de `std::fmod`. El cambio acelera el muestreo de texturas de dimensiones arbitrarias y conserva la rama existente de coordenadas fijas para 128×128.
 
 ## Método

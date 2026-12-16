@@ -1,5 +1,7 @@
 # GPU-002 wall pass
 
+Elevated walls use clipped opaque and binary runs in the existing scene pass. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 Build GPU-001 with GPU enabled in Release. Run the existing demo with
 `--walls metal` for the moving camera, or `--verify-walls metal` for the fixed
 poses, comparisons and isolated timings. The diagnostic uses an additional

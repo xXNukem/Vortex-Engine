@@ -176,12 +176,40 @@ void playNote() {
 
 [Independent tests](../tests/vortex/fm.cpp) cover timing, queue exhaustion and recovery, conversion, invalid configuration, reset and split buffers. The [external room audio case](../examples/room/cases.cpp) uses the installed API with synthetic events. Run `ctest --test-dir build/fm -R 'vortex_fm|vortex_installed_room'` after building the full configuration.
 
+### OPN2 register input
+
+The same option publishes VORTEX_HAS_OPN2=1. Use [Opn2](../include/vortex/audio/opn2.h) on a single serialized thread. Supply a positive chip clock to sampleRate, issue ordered writes on banks 0 and 1, and render the desired intervals as mono floats. The chip models a small constant DAC offset. The caller owns event timing. Timers, status reads and bus contention are outside this interface. The [standalone test](../tests/vortex/opn2.cpp) checks both banks, reset and split buffers.
+
 ### Dependency and redistribution
 
-The only optional FM dependency is [ymfm at 7c14828549bcfc0fde5347aa32518eb25386d68b](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b). [CMake](../src/vortex/CMakeLists.txt) verifies the archive SHA-256 `d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460`. The OPL unit and its ADPCM and PCM link dependencies compile directly into the static Audio archive. No third-party headers or libraries are required by the installed client. For offline builds use `FETCHCONTENT_SOURCE_DIR_YMFM` with that verified checkout. Preserve the [BSD-3-Clause notice](../licenses/ymfm.txt) with binary distributions. FM installations include it in the package data directory under `Vortex/licenses/ymfm.txt`.
+The only optional FM dependency is [ymfm at 7c14828549bcfc0fde5347aa32518eb25386d68b](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b). [CMake](../src/vortex/CMakeLists.txt) verifies the archive SHA-256 `d7d4d005bbf0b26ee00eae20609db08b5775e9071e1f47e79e1f1d0d53e10460`. The OPL and OPN units and their ADPCM and PCM link dependencies compile directly into the static Audio archive. No third-party headers or libraries are required by the installed client. For offline builds use `FETCHCONTENT_SOURCE_DIR_YMFM` with that verified checkout. Preserve the [BSD-3-Clause notice](../licenses/ymfm.txt) with binary distributions. FM installations include it in the package data directory under `Vortex/licenses/ymfm.txt`.
 
 ## Responsibilities outside Vortex
 
 A DOS sample bank or another proprietary file format needs an application-side decoder. Game rules also decide which cue to play, whether it loops and what volume to request. In Extremis RE these rules and file decoders remain part of the game; they are not part of Vortex's public audio API.
 
 **Source of truth:** [`tests/vortex/audio_consumer.cpp`](../tests/vortex/audio_consumer.cpp) and [`tests/vortex/audio_sdl.cpp`](../tests/vortex/audio_sdl.cpp).
+
+## Fixed-clock noise
+
+`Vortex::Audio` publishes `VORTEX_HAS_SN76489=1`. Its portable
+[Sn76489Noise](../include/vortex/audio/sn76489.h) implements the integrated
+16-bit shift register with feedback from bits 0 and 3 for white noise or bit
+0 for periodic noise. The initial register is 0x8000. Steps occur on rising
+edges at the input clock divided by 512, 1024 or 2048. A new control latch
+resets the register while the frequency divider finishes its current half
+period. Muting preserves the phase. The synthesis covers the fixed rates.
+Tone channels, tone-clocked noise and analog filtering are outside its scope.
+
+Use one instance per source, serialize calls, send noise and volume latch
+bytes and render a borrowed float buffer at `Sn76489Noise::sampleRate(clockHz)`.
+See the [independent C++17 client](../tests/vortex/sn76489.cpp) for mode,
+phase, gain and reset checks. The host chooses the command sequence and gain.
+For an SDL stream issue control calls under `OutputStream::withLock` and
+stop the callback before releasing the instance.
+
+## Block and event scheduling
+
+[BlockStream and renderTimed](../include/vortex/audio/block_stream.h) adapt mono producers to device callback sizes. Keep one block stream per producer. Refill the next slot synchronously, returning true to quantize freshly written samples or false without writing to retain the slot's previous samples. Gain applies while copying to output. Call `clear(false)` to silence and restart a block without rewinding slot rotation. Serialize resets with rendering.
+
+For a clocked producer, retain the unsigned phase across calls. Supply a positive period, a phase below the period and a rate below the period. Zero rate suspends event advances. Each tick can change the next rate. The producer receives contiguous runs ending exactly at tick boundaries. Validate the clock before entering a device callback and avoid throwing, blocking or allocating in callbacks. See [boundary cases](../tests/vortex/block_stream.cpp) and the installed room audio test.

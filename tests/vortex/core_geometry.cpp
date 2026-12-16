@@ -18,6 +18,15 @@ static_assert(closestSegmentPoint({2,3}, {4,3}, {8,9}).x == 4);
 
 int main()
 {
+    unsigned visits = 0;
+    const auto match = [&](Point p) {
+        ++visits;
+        return p.x <= 4 && p.y >= 1;
+    };
+    if (firstSegmentSample({6, -1}, {2, 3}, 0, match) || visits) return 7;
+    if (firstSegmentSample({6, -1}, {2, 3}, 6, match) != 3 || visits != 3) return 8;
+    if (firstSegmentSample({6, -1}, {4, 1}, 5, match) != 5 || visits != 8) return 9;
+    if (firstSegmentSample({4, 1}, {8, 1}, 1, match) || visits != 9) return 10;
     const auto ray = [](Point a, Point b) {
         return raySegmentDistance(a, b, {0,0}, {1,0}, 3);
     };

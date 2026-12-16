@@ -14,6 +14,20 @@ constexpr Point segmentPoint(Point a, Point b, double fraction)
     return {a.x + (b.x - a.x) * fraction, a.y + (b.y - a.y) * fraction};
 }
 
+// Sample (a,b] in order at i/count. Return the first accepted one-based
+// index, or no result for zero samples or no match. The synchronous
+// predicate receives Point by value. No storage or callback is retained.
+// See tests/vortex/core_geometry.cpp for endpoint and early-exit cases.
+template<class Accept>
+constexpr std::optional<unsigned> firstSegmentSample(Point a, Point b, unsigned count, Accept accept)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        const auto index = i + 1;
+        if (accept(segmentPoint(a, b, double(index) / count))) return index;
+    }
+    return {};
+}
+
 // Project point onto a closed segment. Return a fraction in [0,1], or zero
 // for a degenerate edge.
 constexpr double closestSegmentFraction(Point a, Point b, Point point)

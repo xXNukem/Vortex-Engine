@@ -34,6 +34,8 @@ public:
     // Requested atlas, instance buffer and transfer buffer payload capacity.
     size_t deviceBytes() const;
 private:
+    friend class SceneRenderer;
+    bool useSceneDepth(SDL_GPUTextureFormat, bool);
     struct State;
     std::unique_ptr<State> state_;
 };

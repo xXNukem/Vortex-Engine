@@ -4,6 +4,7 @@
 
 #include "plane_sampling.h"
 #include "region_scratch.h"
+#include "elevation_rows.h"
 
 #include <vortex/core/graphics/color.h>
 
@@ -155,7 +156,7 @@ std::optional<Row> projectRow(const CameraPose& camera, const Projection& p, int
 
 bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
                 const Projection& p, const PlaneBank* materials, const RegionLayer* regions, double repeatPeriod,
-                const std::vector<std::pair<int, int>>* wallCoverage, detail::WorkerPool* pool)
+                const std::vector<std::pair<int, int>>* wallCoverage, detail::WorkerPool* pool, double* depth)
 {
     if (p.width <= 0 || p.height <= 0 || pixels.size() != std::size_t(p.width) * p.height) return false;
     if (wallCoverage && wallCoverage->size() != std::size_t(p.width)) return false;
@@ -187,6 +188,30 @@ bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
     const auto rowsPerTask = std::max<std::size_t>(4, 16384 / p.width);
     std::atomic<bool> valid{true};
     detail::forRanges(pool, p.height, rowsPerTask, [&](std::size_t begin, std::size_t end) {
+        if (depth && regions && regions->elevations) {
+            ElevationRows rows(*regions,p.eyeHeight);
+            for (int y = int(begin); y < int(end); ++y) {
+                const auto offset = std::size_t(y)*p.width;
+                auto* z = depth + offset;
+                const auto emit = [&](const Row& row, RegionInterval span, double) {
+                    const auto& pair = regions->materials[span.region];
+                    int x = span.begin;
+                    while (x < span.end) {
+                        while (x < span.end && z[x] <= row.depth) ++x;
+                        const int first = x;
+                        while (x < span.end && z[x] > row.depth) z[x++] = row.depth;
+                        if (x != first)
+                            renderRow(pixels.data()+offset,p.width,y,row,first,x,
+                                      row.ceiling ? pair.ceiling : pair.floor,sampling,nullptr,blocks,p.lighting());
+                    }
+                };
+                if (!rows.visit(camera,p,y,emit)) {
+                    valid.store(false,std::memory_order_relaxed);
+                    return;
+                }
+            }
+            return;
+        }
         RegionScratch scratch;
         std::vector<RegionInterval> intervals;
         for (int y = int(begin); y < int(end); ++y) {

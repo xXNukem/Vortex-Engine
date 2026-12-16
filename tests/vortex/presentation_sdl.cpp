@@ -8,9 +8,25 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace {
+bool textures(SDL_Renderer* renderer) {
+    using namespace vortex::presentation;
+    const auto paint = [](int x, int y) -> std::uint32_t { return x || y ? 0x123456ffu : 0xabcdef00u; };
+    if (generatedTexture(renderer, -1, 3, paint, SDL_SCALEMODE_LINEAR, SDL_BLENDMODE_ADD)) return false;
+    auto generated = generatedTexture(renderer, 2, 1, paint, SDL_SCALEMODE_LINEAR, SDL_BLENDMODE_ADD);
+    FrameSurface source{SDL_CreateSurface(16, 8, SDL_PIXELFORMAT_RGBA32)};
+    auto reduced = surfaceTexture(renderer, std::move(source), 3, SDL_SCALEMODE_LINEAR, SDL_BLENDMODE_ADD);
+    SDL_ScaleMode filter{};
+    SDL_BlendMode blend{};
+    return generated && reduced && generated->w == 2 && generated->h == 1 &&
+           reduced->w == 4 && reduced->h == 2 && SDL_GetTextureScaleMode(reduced.get(), &filter) &&
+           filter == SDL_SCALEMODE_LINEAR && SDL_GetTextureBlendMode(generated.get(), &blend) &&
+           blend == SDL_BLENDMODE_ADD;
+}
+
 bool coordinates(SDL_Renderer* renderer) {
     using namespace vortex::presentation;
     const SDL_Rect outer{0,1,3,2},inner{1,1,1,1};
@@ -182,7 +198,7 @@ int main() {
     vortex::presentation::Display display;
     const bool ready = display.openSurface(8, 4, SDL_PIXELFORMAT_RGBA8888);
     auto* renderer = display.renderer();
-    const bool ok = ready && coordinates(renderer) && glyphs(renderer, display.surface()) &&
+    const bool ok = ready && textures(renderer) && coordinates(renderer) && glyphs(renderer, display.surface()) &&
                     readback(renderer) && restoreRenderState(renderer) && drawFrames(renderer);
     if (!ok) std::fprintf(stderr, "%s\n", SDL_GetError());
     return ok ? 0 : 1;

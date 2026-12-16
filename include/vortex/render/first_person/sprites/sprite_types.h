@@ -2,6 +2,8 @@
 
 #include "vortex/core/graphics/texture.h"
 
+#include "vortex/render/first_person/sprites/tabulated_sprite.h"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -124,6 +126,12 @@ struct Instance {
     // Optional on-screen size cap in logical pixels at Projection::referenceHeight.
     // Zero retains the native size for all existing game sprites.
     std::uint8_t maxProjectedPixels = 0;
+    // Positive world width for independent axes. Zero preserves the image
+    // aspect ratio. The optional projected size cap scales both axes together.
+    // Negative or non-finite values reject projection. See sprite_sampling.cpp.
+    double width = 0;
+    // Optional explicit sampling, retaining world depth and lighting.
+    SpriteGrid grid{};
 };
 
 }

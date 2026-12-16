@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 project(VortexRoom LANGUAGES CXX)
+# CPU is both a direct dependency of the room and a dependency of GPU.
+if(POLICY CMP0156)
+    cmake_policy(SET CMP0156 NEW)
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

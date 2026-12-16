@@ -114,6 +114,22 @@ void spatial() {
     check(vortex::traceGridCells(2,0,0,0,vortex::AxisSample::before,visit) &&
             cells==std::vector<std::pair<int,int>>{{2,0},{1,0}},"Axial origin sample");
     using Probe=vortex::GridContact<4,8>;
+    check(Probe::inset(-1, 1).side == 1 && Probe::inset(-1, 1).coordinate == -9 &&
+              Probe::inset(34, 1).coordinate == 42 && Probe::inset(16, 1).side == 0,
+          "Signed cell margins");
+    const auto solid = [](auto x, auto y) { return x >= 32 && y >= 32; };
+    const auto a = Probe::resolveAxes(12, 12, 44, 44, 1, Probe::Priority::horizontal, solid);
+    const auto b = Probe::resolveAxes(12, 12, 44, 44, 1, Probe::Priority::vertical, solid);
+    check(a.x == 44 && a.y == 12 && b.x == 12 && b.y == 44, "Host axis order");
+    const auto edge = Probe::resolveAxes(16, 16, 31, 2, 1, Probe::Priority::vertical,
+                                         [](auto x, auto y) { return x >= 32 || y < 0; });
+    check(edge.x == 23 && edge.y == 10, "Both axial margins");
+    const auto corner = Probe::resolveAxes(16, 16, 31, 31, 1, Probe::Priority::horizontal, solid);
+    check(corner.x == 31 && corner.y == 31, "No diagonal probe");
+    const auto stopped = Probe::resolveAxes(14, 14, 33, 44, 1, Probe::Priority::vertical,
+                                            [](auto, auto) { return true; });
+    check(stopped.x == 14 && stopped.y == 14, "No open destination");
+    vortex_test::reject([] { Probe::inset(4, 2); });
     int calls=0;
     check(!Probe::leadingEdge(7,32,8,3,[&](auto,auto side,int span) {
         ++calls; return side!=24 || span!=1;

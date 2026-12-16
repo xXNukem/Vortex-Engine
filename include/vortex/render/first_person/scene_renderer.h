@@ -8,7 +8,9 @@
 #include "vortex/render/first_person/postprocess/fisheye_effect.h"
 #include "vortex/render/first_person/raycast/static_ray_grid.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
+#include "vortex/render/first_person/walls/paired_strip.h"
 #include "vortex/render/first_person/walls/wall_raster.h"
+#include "vortex/render/first_person/walls/vertical_bands.h"
 
 #include <array>
 #include <cmath>
@@ -77,6 +79,43 @@ struct View {
     // overrides the single light. Neither changes material residency.
     const CellLight* light=nullptr;
     const IndexedLightField* lightField=nullptr;
+    // Optional base elevation for opaque and masked wall hits, in world units.
+    // Borrow through render. Callbacks must be deterministic, thread-safe and
+    // non-throwing. Planes, decals and sprites retain their own coordinates.
+    // Missing or non-finite elevations use zero. See tests/vortex/masked_walls.cpp.
+    const void* wallBaseContext = nullptr;
+    double (*wallBase)(const void*, const RayHit&) = nullptr;
+
+    // Optional per-hit coverage policy for the same surfaces. Shares the
+    // context, lifetime and threading contract of wallBase. Default Continuous.
+    WallRows (*wallRows)(const void*, const RayHit&) = nullptr;
+
+    // Opt into inclusive pair edges for opaque profiles with distinct type
+    // IDs per segment. At a 90 degree field of view, an adjacent pair's
+    // same-lane hit wins only at greater projected integer height. Use
+    // RayHit::sampleColumn for material sampling. Same lifetime as wallRows.
+    // Ties retain the current hit. Masks and direct queries are unchanged.
+    // See tests/vortex/ray_world.cpp for the one-pair limit.
+    bool pairedEdges = false;
+    // With pairedEdges, also consider the second adjacent pair on each
+    // side and prefer the rightmost source on equal integer heights.
+    // A valid projected pair may replace an out-of-span physical hit.
+    bool extendedPairEdges = false;
+
+    ProjectedColumn project(const RayHit& hit) const {
+        const double base = wallBase ? wallBase(wallBaseContext, hit) : 0.;
+        const double eye = std::isfinite(base) ? projection.eyeHeight - base : projection.eyeHeight;
+        if (wallRows) {
+            auto rows = wallRows(wallBaseContext, hit);
+            rows.sampleColumn = hit.sampleColumn;
+            if (rows.mode == WallRows::Paired || rows.mode == WallRows::Centered ||
+                rows.mode == WallRows::Opening)
+                return projectPairedWall(projection.width, projection.height, projection.focal,
+                                         eye, wallHeight, hit.distance, hit.segmentPosition, rows);
+        }
+        return projectWall(projection.height, projection.focal, eye, wallHeight, hit.distance);
+    }
+
     SceneLighting lighting() const { return {light,lightField}; }
 };
 
@@ -127,6 +166,13 @@ struct MaskedWallLayer {
     const std::vector<PreparedRaySurface>& surfaces;
     const std::vector<std::uint8_t>* (*mask)(const void*, std::uint16_t);
     const void* context = nullptr;
+    // Optional absolute-height opaque or masked runs for regional elevations.
+    // The mask callback is needed only for bands marked masked.
+    const std::vector<VerticalBand>* bands = nullptr;
+    // For surfaces only, treat the projected interval as an opening and sample visible rows
+    // outside it using a texture stretched over the full viewport height.
+    // Order, mask ownership and depth comparisons are unchanged.
+    bool outsideOpening = false;
 };
 
 struct SceneStyle {

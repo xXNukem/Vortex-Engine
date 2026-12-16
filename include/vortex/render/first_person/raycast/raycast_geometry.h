@@ -21,6 +21,10 @@ struct RayHit {
     // Point on the selected world segment. A manual hit without world
     // geometry uses the camera ray when shading.
     Point world{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN()};
+    // Paired edge rendering can reuse the same lane of an adjacent pair.
+    // In that case this is the destination column. All fields above still
+    // describe the source ray and segment. Direct ray queries leave -1.
+    int sampleColumn = -1;
 };
 
 constexpr double rayParallelTolerance = 1e-9;

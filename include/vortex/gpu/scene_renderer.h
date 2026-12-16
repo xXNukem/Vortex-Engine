@@ -41,7 +41,7 @@ public:
 private:
     bool renderScene(const first_person::View&, const first_person::SceneStyle&, const Materials&,
                      ResolveWall, const void*, PlaneTile, PlaneTile, FisheyeEffect::Settings,
-                     const std::vector<Planes::Group>*);
+                     const std::vector<Planes::Group>*, bool elevated = false);
     std::unique_ptr<Materials> flatFloor;
     std::uint32_t flatFloorColor{};
     void collectBanks(const first_person::SceneStyle&);

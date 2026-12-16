@@ -6,20 +6,27 @@
 #include "room_view.h"
 #include "sector_scene.h"
 
+#include <vortex/audio/block_stream.h>
 #include <vortex/audio/channel_pair.h>
+#include <vortex/audio/sn76489.h>
 #ifdef VORTEX_HAS_FM
 #include <vortex/audio/fm.h>
+#include <vortex/audio/opn2.h>
 #endif
 #include <vortex/core/geometry/planar_faces.h>
 #include <vortex/core/geometry/planar_subdivision.h>
 #include <vortex/core/graphics/grid_map.h>
 #include <vortex/core/graphics/indexed_layers.h>
 #include <vortex/core/graphics/indexed_page.h>
+#include <vortex/core/graphics/indexed_patches.h>
 #include <vortex/core/graphics/vector_map.h>
+#include <vortex/render/first_person/walls/paired_strip.h>
 #include <vortex/render/first_person/planes/plane_regions.h>
 #include <vortex/render/first_person/render_workers.h>
 #include <vortex/render/first_person/scene_renderer.h>
+#include <vortex/world/level_validation.h>
 #include <vortex/world/navigation.h>
+#include <vortex/world/viewpoint.h>
 
 #include <algorithm>
 #include <array>
@@ -334,7 +341,49 @@ void mapCase() {
                 "tracking and contested cell on map");
     }
 }
+void queryCase() {
+    namespace w = vortex::world;
+    w::Level level;
+    auto& area = level.regions.emplace_back();
+    area.vertices = {{0, 0}, {8, 0}, {8, 8}, {0, 8}};
+    area.polygons.push_back({{0, 1, 2, 3}});
+    level.grid.width = level.grid.height = 1;
+    level.grid.origin = {3, 3};
+    level.grid.spacing = 2;
+    level.grid.cells.resize(1);
+    level.grid.cells.front().shape = vortex::CellShape::inset;
+    w::validate(level);
+    std::vector<vortex::Segment> obstacles;
+    w::visitBoundaries(level, [&](const w::Boundary& edge, w::Id) { obstacles.push_back(edge.line); });
+    const auto at = [](const auto& region, const auto& polygon, std::size_t i) {
+        return region.vertices[polygon.vertices[i]];
+    };
+    const auto eye = w::interiorViewpoint(level.regions, at, obstacles, 4, .5, 1e-8, 1e-8);
+    require(obstacles.size() == 4 && eye && eye->clearance == 2, "query grid inside region");
+    struct Tile { std::array<std::uint8_t, 4> indices; };
+    using Storage = vortex::IndexedPatches<Tile, unsigned>;
+    const Storage::Slots base{Tile{{1, 2, 3, 4}}};
+    Storage patches;
+    const auto translate = [](unsigned column) {
+        return vortex::IndexedPatch{0, 0, {0, 0, 1, 2}, {int(column), 0, 1, 2}};
+    };
+    unsigned calls = 0;
+    const auto publish = [&](const auto& catalog, auto index) {
+        require(index == 0 && catalog.front()->indices[3] == 3, "patch upload");
+        ++calls;
+    };
+    for (unsigned i = 0; i < 2; ++i)
+        require(patches.update(base, 2, 2, {1}, translate, publish), "edited slots");
+    require(calls == 1 && base.front()->indices[3] == 4, "immutable base");
+}
 void gridCase() {
+    queryCase();
+    constexpr int unit=65536;
+    const auto strip=vortex::first_person::projectPairedStrip(
+        {-2*unit,unit,2*unit,unit},0,unit,.5,16,8);
+    require(strip.column==8 && strip.pair==4,"clipped strip");
+    const auto sample=vortex::first_person::samplePairedStrip(4,1,8,12,4);
+    require(sample.height==10 && sample.pair==3,"strip phase");
     GridScene grid;
     std::vector<std::uint32_t> pixels;
     std::vector<std::uint8_t> mask;
@@ -467,7 +516,23 @@ void pauseCase() {
             pause.draw(bare,world) && pause.retainedBase() && draws==2,"resident world without a HUD");
 }
 void audioCase() {
+    vortex::audio::Sn76489Noise noise;
+    require(noise.write(0xe4) && noise.write(0xf0), "noise voice");
+    vortex::audio::BlockStream<16, 2> stream;
+    std::array<float, 48> wave{};
+    unsigned phase = 0, changes = 0;
+    stream.render(wave.data(), wave.size(), 1, 0, [&](float* buffer, std::size_t count) {
+        vortex::audio::renderTimed(buffer, count, phase, 10, [] { return 1u; },
+            [&](float* p, std::size_t n) { noise.render(p, n); },
+            [&] { ++changes; noise.write(0xf1); });
+        return true;
+    });
+    require(phase == 8 && changes == 4 && wave.front() != 0, "noise across callbacks");
 #ifdef VORTEX_HAS_FM
+    vortex::audio::Opn2 chip;
+    require(chip.write(1, 0xb0, 7) && !chip.write(2, 0xb0, 7), "FM banks");
+    chip.render(wave.data(), wave.size());
+    require(std::isfinite(wave.back()), "FM output");
     vortex::audio::FmSynth synth({120,1,50,8000});
     for (unsigned op : {0u,3u}) {
         require(synth.write(0x20 + op, 1) && synth.write(0x60 + op, 0xf0), "FM operator");

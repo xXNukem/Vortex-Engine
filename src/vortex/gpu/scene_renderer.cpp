@@ -1,5 +1,6 @@
 #include "vortex/gpu/scene_renderer.h"
 
+#include "../render/first_person/planes/elevation_rows.h"
 #include "vortex/gpu/diagnostics.h"
 #include "vortex/gpu/render_pass.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -175,6 +177,27 @@ bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_pe
                                         v.wallHeight,v.light,v.lightField};
     // Ownership is disjoint before depth testing. Group even nonadjacent runs
     // using the same atlas slot, independent of region and side.
+    if (layer.elevations) {
+        planes::ElevationRows rows(layer,p.eyeHeight);
+        std::map<std::pair<std::size_t,double>,std::size_t> indices;
+        std::vector<Planes::Group> groups;
+        for (int y=0;y<p.height;++y) {
+            const auto emit=[&](const planes::Row& row, planes::RegionInterval run, double z) {
+                const auto& pair=slots[run.region];
+                const auto id=row.ceiling ? pair.ceiling : pair.floor;
+                const auto distance=std::abs(z-p.eyeHeight);
+                const auto index=indices.emplace(std::make_pair(id,distance),groups.size());
+                if (index.second) groups.push_back({atlas.tile(id),{},distance});
+                auto& group=groups[index.first->second];
+                planes::visitLightSpans(row,run.begin,run.end,projection.lighting(),[&](int a,int b,unsigned gain) {
+                    group.spans.push_back({Uint32(a),Uint32(b),Uint32(y),gain});
+                });
+            };
+            if (!rows.visit(v.camera,projection,y,emit))
+                return SDL_SetError("Invalid elevated projection at row %d",y);
+        }
+        return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups,true);
+    }
     std::vector<Planes::Group> groups(atlas.tileCount());
     std::vector<planes::RegionInterval> intervals;
     for (int y=0;!slots.empty() && y<p.height;++y) {
@@ -198,13 +221,20 @@ bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_pe
 bool SceneRenderer::renderScene(const first_person::View& v,const first_person::SceneStyle& style,
                                 const Materials& atlas,ResolveWall resolve,const void* context,
                                 PlaneTile floor,PlaneTile ceiling,FisheyeEffect::Settings settings,
-                                const std::vector<Planes::Group>* groups) {
+                                const std::vector<Planes::Group>* groups,bool elevated) {
     const auto& p=v.projection;
+    if (!groups && style.maskedWalls && style.maskedWalls->bands)
+        return SDL_SetError("Vertical bands require regional elevations");
     if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style) ||
         !walls.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
     if (spritePass) {
         const sprites::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight, depths.data(),
                                              v.spriteReferenceHeight, v.light, v.lightField};
+        if (!spritePass->useSceneDepth(format,elevated)) return false;
+        // D32 already contains the visible vertical runs and regional planes.
+        // Ordinary billboards need no additional per-pixel rank table.
+        if (elevated && std::none_of(objects.begin(),objects.end(),[](const auto& o){return o.wallImpact;}))
+            maskedDepths.clear();
         if (!spritePass->prepare(v.camera, projection, objects, maskedDepths)) return false;
     }
     const bool drawPaint=style.decals && !style.decals->empty() && style.decalMaterialCount;

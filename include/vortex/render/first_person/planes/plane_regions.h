@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vortex/core/geometry/point.h"
+#include "vortex/core/geometry/vertical_range.h"
 #include "vortex/core/graphics/texture.h"
 #include "vortex/render/first_person/planes/plane_renderer.h"
 
@@ -95,6 +96,11 @@ namespace vortex::first_person {
 struct RegionLayer {
     const planes::RegionSet& geometry;
     const std::vector<planes::RegionMaterials>& materials;
+    // Optional absolute world Z per region in the same order. When present
+    // eyeHeight and sprite Z are absolute. Supply all walls through bands,
+    // leaving the opaque scene and cutout surfaces empty. Borrow unchanged
+    // through synchronous renderWithRegions. See docs/variable-heights.md.
+    const std::vector<VerticalRange>* elevations = nullptr;
 };
 } // namespace vortex::first_person
 

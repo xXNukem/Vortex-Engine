@@ -1,16 +1,28 @@
 #include "vortex/render/first_person/walls/wall_raster.h"
 
 #include "wall_rows.h"
+#include "vortex/core/math/fixed_point.h"
+#include "vortex/render/first_person/walls/paired_strip.h"
 #include "vortex/core/graphics/color.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
 
 namespace vortex {
+namespace {
+ProjectedColumn clippedColumn(int height, double depth, double unclippedTop, double unclippedBottom)
+{
+    const float top = float(std::clamp(unclippedTop, 0.0, double(height)));
+    const float bottom = float(std::clamp(unclippedBottom, 0.0, double(height)));
+    return {top, bottom, depth, unclippedTop, unclippedBottom};
+}
+}
+
 ProjectedColumn projectWall(int height, double focal, double eyeHeight,
                             double wallHeight, double distance)
 {
@@ -19,9 +31,88 @@ ProjectedColumn projectWall(int height, double focal, double eyeHeight,
         (wallHeight - eyeHeight) * focal / depth;
     const double unclippedBottom = height * 0.5 +
         eyeHeight * focal / depth;
-    const float top = float(std::clamp(unclippedTop, 0.0, double(height)));
-    const float bottom = float(std::clamp(unclippedBottom, 0.0, double(height)));
-    return {top, bottom, depth, unclippedTop, unclippedBottom};
+    return clippedColumn(height, depth, unclippedTop, unclippedBottom);
+}
+
+namespace {
+// Height advances after each pair. The signed vertical displacement
+// advances before it. Keep the two divisions and their rounding distinct.
+void sampleProfile(const first_person::WallRows& profile, int width, double fraction,
+                   double numerator, double& rows, double& shift)
+{
+    if ((!profile.dx && !profile.dy) || std::abs(std::int64_t(profile.dx)) > 65536 ||
+        std::abs(std::int64_t(profile.dy)) > 65536 || width < 4 || width > 32768 || width % 4)
+        return;
+    const auto span = first_person::strip_detail::locate(profile.face, profile.dx, profile.dy,
+                                                         fraction, width, profile.sampleColumn);
+    if (!span.count) return;
+    const auto heightAt = [&](int u, std::int64_t depth, bool clipped) {
+        if (clipped) {
+            const auto delta = math::fixedFloor<8>(span.rightDepth - span.leftDepth);
+            depth = span.leftDepth + math::fixedFloor<32>(delta * u);
+        }
+        const auto divisor = math::fixedFloor<64>(depth);
+        return divisor > 0 ? std::floor(numerator * 4 / double(divisor)) : 0.;
+    };
+    const double left = heightAt(span.low, span.leftDepth, span.clipLeft);
+    const double right = heightAt(span.high, span.rightDepth, span.clipRight);
+    if (!(left > 0 && right > 0 && std::isfinite(left) && std::isfinite(right))) return;
+    const double delta = double(profile.finish) - profile.start;
+    const double a = std::floor((profile.start + delta * span.low / 256) * left);
+    const double b = std::floor((profile.finish - delta * (255 - span.high) / 256) * right);
+    shift = (a + (span.index + 1) * std::trunc((b - a) / span.count)) / 64;
+    rows = left + std::floor(span.index * std::trunc((right - left) * 256 / span.count) / 256);
+}
+}
+
+double wall_detail::edgeHeight(first_person::WallRows profile, int width, double fraction, double numerator,
+                               int column) {
+    fraction = profile.position(fraction);
+    if ((profile.mode != first_person::WallRows::Paired && profile.mode != first_person::WallRows::Centered) ||
+        !(fraction >= 0 && fraction <= 1))
+        return -1;
+    double height = 0, shift = 0;
+    profile.sampleColumn = column;
+    sampleProfile(profile, width, fraction, numerator, height, shift);
+    if (height > 0) return height;
+    // Distinguish an unsupported projection from a finite physical
+    // intersection just outside the quantized inclusive interval.
+    profile.sampleColumn = -1;
+    sampleProfile(profile, width, fraction, numerator, height, shift);
+    return height > 0 ? 0 : -1;
+}
+
+ProjectedColumn projectPairedWall(int width, int height, double focal, double eyeHeight,
+                                 double wallHeight, double distance, double fraction,
+                                 const first_person::WallRows& profile)
+{
+    const double depth = std::max(0.01, distance);
+    double rows = std::floor(wallHeight * focal / depth);
+    if (profile.mode == first_person::WallRows::Opening && wallHeight > 0 && std::isfinite(rows)) {
+        const double middle = std::floor(height * 0.5);
+        if (rows <= 0) return clippedColumn(height, depth, middle, middle);
+        const double margin = std::floor((height - rows) * 0.5);
+        const double shift = std::floor((eyeHeight - wallHeight * 0.5) * rows / wallHeight);
+        return clippedColumn(height, depth, margin + shift, height - margin + shift);
+    }
+    fraction = profile.position(fraction);
+    if (wallHeight <= 0 || !std::isfinite(rows) || !(fraction >= 0 && fraction <= 1))
+        return projectWall(height, focal, eyeHeight, wallHeight, distance);
+    double shift = rows * (profile.start + (double(profile.finish) - profile.start) * fraction) / 64;
+    if (std::abs(2 * focal - width) < 1e-8)
+        sampleProfile(profile, width, fraction, wallHeight * focal, rows, shift);
+    if (profile.mode == first_person::WallRows::Centered && rows > height && height % 2 == 0 &&
+        eyeHeight == wallHeight * 0.5 && profile.start == 0 && profile.finish == 0)
+        return {0.f, float(height), depth, (height - rows) * 0.5, (height + rows) * 0.5, true};
+    const double half = std::floor(rows * 0.5);
+    const double offset = (eyeHeight - wallHeight * 0.5) * rows / wallHeight;
+    const double shifted = std::floor(height * 0.5 + offset + shift);
+    const bool clipped = rows > height || shifted - half < 0 || shifted + half > height;
+    const bool centerStrip = !clipped && profile.centerUnclippedFrom > 0 &&
+                             2 * half >= profile.centerUnclippedFrom;
+    const double center = centerStrip ? std::floor(height * 0.5) : shifted;
+    const double phase = clipped ? 0.5 : 0.;
+    return clippedColumn(height, depth, center - half + phase, center + half + phase);
 }
 
 double distanceShade(double depth)
@@ -78,7 +169,6 @@ std::pair<int, int> rasterizeWallColumn(
 void wall_detail::rasterizeRows(std::vector<std::uint32_t>& pixels, int width, int column, int begin, int end,
                                 const ProjectedColumn& projected, const Texture* texture, int textureX,
                                 Rgb baseColor, WallAttenuation attenuation, double lightGain) {
-    const double projectedHeight = projected.unclippedBottom - projected.unclippedTop;
     const double shade=distanceShade(projected.depth,attenuation);
     const int scale=wallLightScale(shade,lightGain);
     const auto pixel = [&](Rgb color) -> std::uint32_t {
@@ -122,12 +212,12 @@ void wall_detail::rasterizeRows(std::vector<std::uint32_t>& pixels, int width, i
     // Sample the unclipped projection in both directions so clipping only crops.
     if (cachedShade) {
         drawRows([&](int y) {
-            const int row=wallTextureRow(y,projected.unclippedTop,projectedHeight,cachedRows);
+            const int row=projectedTextureRow(y, projected, cachedRows);
             return shadedTexels[row];
         });
     } else if (texture) {
         drawRows([&](int y) {
-            const int textureY=wallTextureRow(y,projected.unclippedTop,projectedHeight,texture->height);
+            const int textureY=projectedTextureRow(y, projected, texture->height);
             const auto color = texture->pixels[std::size_t(textureY) * texture->width + textureX];
             return pixel(color);
         });

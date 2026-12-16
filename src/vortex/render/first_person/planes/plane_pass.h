@@ -14,6 +14,7 @@ namespace vortex::planes {
 bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
                 const Projection& projection, const PlaneBank* materials, const RegionLayer* regions,
                 double repeatPeriod,
-                const std::vector<std::pair<int, int>>* wallCoverage, detail::WorkerPool* pool);
+                const std::vector<std::pair<int, int>>* wallCoverage, detail::WorkerPool* pool,
+                double* depth = nullptr);
 
 } // namespace vortex::planes

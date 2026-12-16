@@ -1,8 +1,11 @@
 #include "vortex/render/first_person/sprites/sprite_sampling.h"
 
 #include "indexed_column.h"
+#include "vortex/render/first_person/sprites/sprite_renderer.h"
 #include "vortex/render/first_person/render_workers.h"
 #include "vortex/render/first_person/sprites/indexed_billboards.h"
+
+#include "vortex/render/first_person/sprites/tabulated_sprite.h"
 
 #include <array>
 #include <cstddef>
@@ -12,6 +15,36 @@
 using namespace vortex::sprites;
 
 namespace {
+bool gridSampling() {
+    Bank bank;
+    bank.images.push_back({{4, 2, {{}, {}, {}, {}, {}, {}, {9, 0, 0}, {0, 8, 0}}}, 0, 0,
+                           {0, 0, 0, 0, 0, 0, 1, 1}});
+    const Projection view{4, 2, 1, 0};
+    const auto pose = GridProjection::project(-5, 3, 32, 7);
+    if (!pose || pose->column != -1 || pose->scale != 7) return false;
+    const auto columns = groupedAxis(2, 2, 2);
+    std::vector<int> rows{0, 1, 1};
+    const auto grid = pose->place(columns, rows, 2, -0.25, 0);
+    if (!grid || grid->left != -4 || grid->top != -2) return false;
+    Instance object{4, 0, 0, 1, 0};
+    object.grid = *grid;
+    std::vector<std::uint32_t> pixels(8, 42);
+    std::vector<double> depths(8, 100);
+    depths[4] = 4;
+    render(pixels, depths, bank, {object}, {}, view);
+    if (pixels != std::vector<std::uint32_t>{0x090000ff, 0x000800ff, 42, 42, 42, 0x000800ff, 42, 42})
+        return false;
+    object.flipX = true;
+    depths.assign(8, 100);
+    pixels.assign(8, 42);
+    render(pixels, depths, bank, {object}, {}, view);
+    if (pixels != std::vector<std::uint32_t>(8, 42)) return false;
+    rows[0] = 2;
+    if (project(object, bank.images[0], {}, view)) return false;
+    object.grid.rows = nullptr;
+    return !project(object, bank.images[0], {}, view);
+}
+
 bool splitColumns() {
     // At 1:1 each destination row must read the shifted source texel.
     // Keyed and uncovered pixels both retain the background. Translation to
@@ -105,6 +138,29 @@ bool indexedScene() {
 
 int main()
 {
+    {
+        const Image image{{2, 1, {{}, {}}}, 0, 0, {1, 1}};
+        Instance object{16, 0, 0, 4, 0, true};
+        const Projection p{100, 150, 16, 0};
+        const auto original = project(object, image, {}, p);
+        if (!original || original->width != 8 || original->left != 42) return 6;
+        object.width = 12;
+        const auto wide = project(object, image, {}, p);
+        if (!wide || wide->width != 12 || wide->height != 4 || wide->left != 38) return 7;
+        object.maxProjectedPixels = 6;
+        const auto small = project(object, image, {}, p);
+        if (!small || small->width != 6 || small->height != 2 || small->left != 44) return 8;
+        object.width = -1;
+        if (project(object, image, {}, p)) return 9;
+        object.x = .5;
+        object.width = 1e308;
+        object.flipX = false;
+        const Projection close{100, 150, 1, 0};
+        if (project(object, image, {}, close)) return 10;
+        object.maxProjectedPixels = 0;
+        if (project(object, image, {}, close)) return 11;
+    }
+    if (!gridSampling()) return 12;
     if (!splitColumns()) return 5;
     if (!indexedScene()) return 4;
 

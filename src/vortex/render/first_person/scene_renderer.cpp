@@ -13,10 +13,12 @@
 #include "vortex/render/first_person/render_workers.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -64,23 +66,62 @@ bool walkColumns(const View& view, Visitor visit, const Timing& timing, int begi
         if (view.grid) backtrack = view.grid->backtrack(origin);
     }
 
-    for (int column = begin; column < end; ++column) {
-        const auto hit = [&] {
-            VORTEX_MEASURE(Rays);
-            const auto direction = columnRay(p, column);
-            const Sample<Timed> sample(timing, Stage::Rays);
-            if (!view.grid) return castPreparedSceneRay(view.scene, direction);
-            if constexpr (ParallelGrid)
-                return detail::GridQuery::cast(*view.grid, view.scene, origin, direction, backtrack);
-            else
-                return view.grid->cast(view.scene, origin, direction, backtrack);
-        }();
-        if (!std::isfinite(hit.distance)) continue;
+    const auto cast = [&](int column) {
+        VORTEX_MEASURE(Rays);
+        const auto direction = columnRay(p, column);
+        const Sample<Timed> sample(timing, Stage::Rays);
+        if (!view.grid) return castPreparedSceneRay(view.scene, direction);
+        if constexpr (ParallelGrid)
+            return detail::GridQuery::cast(*view.grid, view.scene, origin, direction, backtrack);
+        else
+            return view.grid->cast(view.scene, origin, direction, backtrack);
+    };
+    const auto emit = [&](int column, const RayHit& hit) {
+        if (!std::isfinite(hit.distance)) return true;
         const auto projected = [&] {
             VORTEX_MEASURE(Projection);
-            return projectWall(p.height, p.focal, p.eyeHeight, view.wallHeight, hit.distance);
+            return view.project(hit);
         }();
-        if (!visit(column, hit, projected)) return false;
+        return visit(column, hit, projected);
+    };
+    if (!view.pairedEdges || !view.wallRows || p.width < 4 || p.width > 32768 || p.width % 4 ||
+        !(std::abs(2 * p.focal - p.width) < 1e-8)) {
+        for (int column = begin; column < end; ++column)
+            if (!emit(column, cast(column))) return false;
+        return true;
+    }
+
+    // Keep both lanes for reuse at the next column. Each worker reads its
+    // own halo. Never feed resolved hits back into the raw window.
+    const int reach = view.extendedPairEdges ? 4 : 2;
+    std::array<RayHit, 9> window{};
+    for (int x = std::max(0, begin - reach); x < std::min(p.width, begin + reach); ++x)
+        window[x % window.size()] = cast(x);
+    for (int column = begin; column < end; ++column) {
+        if (column + reach < p.width) window[(column + reach) % window.size()] = cast(column + reach);
+        auto hit = window[column % window.size()];
+        if (!std::isfinite(hit.distance)) continue;
+        const auto height = [&](const RayHit& source) {
+            const auto profile = view.wallRows(view.wallBaseContext, source);
+            return wall_detail::edgeHeight(profile, p.width, source.segmentPosition,
+                                           view.wallHeight * p.focal, column);
+        };
+        // Near to far on each side. Right ties advance, left ties do not.
+        for (int offset = 2; offset <= reach; offset += 2) {
+            for (const int neighbor : {column - offset, column + offset}) {
+                if (neighbor < 0 || neighbor >= p.width) continue;
+                const auto& other = window[neighbor % window.size()];
+                if (other.type == hit.type || !std::isfinite(other.distance)) continue;
+                const double current = height(hit);
+                if (current < 0 || (current == 0 && !view.extendedPairEdges)) continue;
+                const double alternative = height(other);
+                if (alternative <= 0 || alternative < current) continue;
+                if (alternative == current && (!view.extendedPairEdges || neighbor < column)) continue;
+                hit = other;
+                hit.sampleColumn = column;
+            }
+        }
+        if (!emit(column, hit)) return false;
     }
     return true;
 }
@@ -121,11 +162,26 @@ bool validRegionalInputs(const View& view, const SceneStyle& style, const planes
         !std::isfinite(p.forwardX) || !std::isfinite(p.forwardY) ||
         std::abs(std::hypot(p.forwardX, p.forwardY) - 1) > 8 * std::numeric_limits<double>::epsilon() ||
         !positive(p.plane) || !positive(p.focal) || !positive(view.planeAndSpriteFocal) ||
-        !positive(p.eyeHeight) || !positive(view.wallHeight) || p.eyeHeight >= view.wallHeight ||
+        !positive(view.wallHeight) || !std::isfinite(p.eyeHeight) ||
+        (!regions.elevations && (!positive(p.eyeHeight) || p.eyeHeight >= view.wallHeight)) ||
         !positive(view.spriteReferenceHeight) ||
         style.planes || !positive(style.planeRepeat) || regions.geometry.size() != regions.materials.size())
         return false;
 
+    if (regions.elevations) {
+        if (regions.elevations->size() != regions.geometry.size() || std::abs(p.eyeHeight) > 1048576 ||
+            !view.scene.walls.empty() || !view.scene.dynamicSurfaces.empty() || view.grid ||
+            (style.decals && !style.decals->empty()) ||
+            (style.maskedWalls && !style.maskedWalls->surfaces.empty())) return false;
+        for (auto space : *regions.elevations) if (!space.valid()) return false;
+    }
+    if (style.maskedWalls && style.maskedWalls->bands) {
+        if (!regions.elevations || !style.wallMaterial) return false;
+        for (const auto& band : *style.maskedWalls->bands) {
+            if (!VerticalRange{band.bottom,band.top}.valid() || (band.masked && !style.maskedWalls->mask))
+                return false;
+        }
+    }
     // Test the nearest possible wall with the rasterizer's own depth clamp.
     const auto nearest = projectWall(p.height, p.focal, p.eyeHeight, view.wallHeight, 0);
     if (!std::isfinite(nearest.unclippedBottom - nearest.unclippedTop)) return false;
@@ -158,7 +214,9 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     const auto& p = view.projection;
     if (p.width <= 0 || p.height <= 0) return false;
 
-    const bool requiresDepth = style.layerCount != 0 || style.maskedWalls;
+    const bool elevated = regions && regions->elevations;
+    if (!elevated && style.maskedWalls && style.maskedWalls->bands) return false;
+    const bool requiresDepth = elevated || style.layerCount != 0 || style.maskedWalls;
     const bool requiresDecals = style.decals && !style.decals->empty() && style.decalMaterialCount;
     if (requiresDecals && !style.decalMaterials) return false;
     if (style.layerCount && !style.layers) return false;
@@ -211,7 +269,9 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         if (requiresDecals) buffers.wallDepthColumns[column] = hit.distance;
         return true;
     };
-    if (pool && p.width > 64) {
+    if (elevated) {
+        buffers.wallDepthColumns.assign(p.width,std::numeric_limits<double>::infinity());
+    } else if (pool && p.width > 64) {
         detail::forRanges(pool, p.width, 64, [&](std::size_t begin, std::size_t end) {
             walkColumns<Timed, true>(view, drawWall, timing, int(begin), int(end));
         });
@@ -230,13 +290,15 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         });
     }
 
+    if (elevated && style.maskedWalls && !drawMaskedWalls(view,style,pixels,buffers,pool)) return false;
     if (style.planes || regions) {
         VORTEX_MEASURE(Planes);
         const Sample<Timed> sample(timing, Stage::Planes);
         const planes::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
                                             view.wallHeight, view.light, view.lightField};
         const bool ok = planes::renderPass(pixels, view.camera, projection, style.planes, regions,
-                                           style.planeRepeat, &buffers.wallCoverage, pool);
+                                           style.planeRepeat, elevated ? nullptr : &buffers.wallCoverage,
+                                           pool, elevated ? depth.data() : nullptr);
         if (regions && !ok) return false;
     }
 
@@ -248,12 +310,12 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     }
     if (requiresDepth) {
         // Decals already consumed these immutable wall depths.
-        if (!requiresDecals) {
+        if (!requiresDecals && !elevated) {
             VORTEX_MEASURE(Depth);
             VORTEX_MEASURE(DepthColumns);
             buffers.wallDepthColumns.assign(depth.data(), depth.data() + p.width);
         }
-        if (style.maskedWalls && !drawMaskedWalls(view, style, pixels, buffers, pool)) return false;
+        if (!elevated && style.maskedWalls && !drawMaskedWalls(view, style, pixels, buffers, pool)) return false;
         VORTEX_MEASURE(Sprites);
         const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
                                              buffers.wallDepthColumns.data(), view.spriteReferenceHeight,

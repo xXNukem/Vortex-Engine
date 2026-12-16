@@ -1,5 +1,7 @@
 # First-person rendering
 
+For an elevated regional scene use absolute eye Z and wall bands. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 The high-level interface is [`vortex/render/first_person/scene_renderer.h`](../include/vortex/render/first_person/scene_renderer.h). Its main entry point combines prepared ray intersections, wall rasterization, optional textured planes, ordered sprite layers and an optional fisheye post-process.
 
 ## Coordinates and pixel data
@@ -452,3 +454,120 @@ thread without consuming pending ticks. A consumer chooses its interpolation
 policy and step size. Existing clients can ignore this accessor. Installed
 room tests exercise the public headers. Downstream applications should
 rebuild against the same headers and libraries.
+### Paired strips
+
+Use `vortex/render/first_person/walls/paired_strip.h` from Vortex::CPU
+for a fixed 90 degree view with paired horizontal samples. Given a visible
+segment, `projectPairedStrip` returns the screen column and an optional
+source pair. Resolve the two pixels by column parity. A partially mapped
+material can use just the column and preserve its own subinterval.
+`samplePairedStrip` also handles screen-space strips with varying
+endpoint heights. Both operations are pure value queries. The installed
+room exercises both in gridCase. Existing wall profiles are unchanged.
+
+Each signed 16.16 basis component must be within [-65536,65536] and
+the basis must be nonzero. Supply a unit direction for a true camera.
+Coincident source endpoints are degenerate. Reversed coverage means
+that the first projected pair exceeds the last after quantization. A
+radial or subpixel segment resolving to a single pair retains that
+pair under inclusive coverage. See the [projection cases](../tests/vortex/projected_segment.cpp).
+
+### Centered wall rows
+
+Select `WallRows::Centered` through `View::wallRows` to use paired projection
+with a symmetric sampling rule. When the wall is taller than an even viewport,
+the eye is at half wall height relative to its base and both profile offsets are
+zero, `View::project` preserves the integer height including odd values and sets
+`ProjectedColumn::centerOut`. For even texture heights each half starts on
+its innermost source row. Exact boundary ties use the inner row. Odd textures
+use the usual pixel centres on that projection. Other poses and dimensions use
+the existing paired convention. Continuous remains the default.
+
+Use `projectedTextureRow(y, column, rows)` for a covered screen row and positive
+texture height. CPU shading, masks and GPU preparation use this same value
+query. No references are retained. The projection and query can run in parallel.
+The new trailing field defaults to false. Rebuild consumers of the public
+headers together with the libraries. See [row tests](../tests/vortex/masked_walls.cpp).
+
+### Inclusive edges of paired surfaces
+
+Set `View::pairedEdges` for opaque walls whose `wallRows` callback supplies
+paired or centered profiles and distinct type IDs per face. The default is off.
+The callback follows the same borrowed, thread-safe contract as `wallBase`.
+Its results must be deterministic and valid at any hit, including an adjacent
+ray. Width must be 4..32768 in multiples of four with a 90 degree horizontal
+field of view. Unsupported spans and continuous profiles keep the central ray.
+
+For a finite central hit, compare the same lane of each adjacent pixel pair
+at the destination pair, first on the left then on the right. Only strictly
+greater raw integer height wins. Exact ties leave the current winner. An
+overlap must fall inside both projected intervals, including endpoints.
+This local rule cannot reveal a face missing from all three rays. Isolated
+subpixel features, unhit columns and ties by authoring order are outside its
+scope. It has no effect on masked layers or direct geometry queries.
+
+The traversal holds five consecutive raw hits on the stack, including the
+intervening lanes needed on the next step. A worker reads two columns beyond
+its assigned range where available. Selected hits never feed back into this
+window. Serial, worker and GPU preparation use the same traversal through
+`visitWallColumns` or its internal implementation. There is no shared scratch
+buffer or retained reference.
+
+The selected hit preserves the source distance, segment fraction, texture
+span and world position. It approximates depth at the destination with that
+of the source ray. The additional `RayHit::sampleColumn` is the destination
+column on replacement, or -1 otherwise. For paired materials pass it to
+`projectPairedStripAt` together with the original projection arguments.
+`View::project` handles row selection. Rebuild consumers of these aggregate
+headers. See the [edge oracle](../tests/vortex/ray_world.cpp).
+
+### Fixed origin for fully visible strips
+
+A positive `WallRows::centerUnclippedFrom` requests a fixed centre at
+`floor(viewportHeight / 2)` for Paired and Centered columns whose even
+row count reaches the threshold. Compute clipping from the original raw
+height and shifted bounds first. A clipped strip keeps its previous
+placement, including the Centered sampling path for oversized walls.
+Zero (the default) and negative values keep the translated centre.
+The policy is a per-hit value with no retained data. It shares the same
+threading and lifetime as `wallRows`. Depth, ties, texture coordinates
+and continuous projection are unchanged. Recompile callers of WallRows
+with matching headers and libraries. See
+[paired projection tests](../tests/vortex/masked_walls.cpp).
+
+### Extended paired edges
+
+With both `View::pairedEdges` and `View::extendedPairEdges` enabled, consider
+two adjacent pairs per side. Among distinct surfaces of equal projected
+height prefer the source on the right. A hit from the same surface ID does
+not replace the previously selected hit or change its depth. Only a
+valid projected pair can replace a finite physical hit, including one just
+outside its own quantized span. Empty rays stay empty. Continuous and
+unsupported spans retain their physical intersections.
+
+`WallRows::spanPosition` may independently replace the hit fraction in
+paired projection and edge tests, for example when several subsegments
+use a shared projected span. An invalid override (including the negative
+default) keeps the hit fraction. It has no effect on physical ray data.
+As in the single-pair mode, depth and segment coordinates refer to the
+chosen source ray. Each job reads up to four additional columns on either
+side, with at most nine raw hits on its stack. No hit is propagated.
+Both flags default to false. Recompile callers with matching headers.
+See the [extended edge case](../tests/vortex/ray_world.cpp).
+
+### Integer opening margins
+
+For a cutout with symmetric integer margins, select `WallRows::Opening` in
+`View::wallRows`. This is useful with `MaskedWallLayer::outsideOpening`.
+For a positive projected height H rounded down, the margin on each side
+is floor((viewport height − H) / 2). The vertical displacement is the floor
+of (eye height above wall base − half the wall height) × H / wall height.
+Apply the displacement to both boundaries before clipping. An odd difference
+leaves one extra row in the opening. A subpixel height produces an empty
+opening even on an odd viewport. The ray depth and depth test are unchanged.
+This mode ignores the paired strip parameters. See
+[mask tests](../tests/vortex/masked_walls.cpp).
+
+## Ordered indexed edits
+
+[IndexedPatches](../include/vortex/core/graphics/indexed_patches.h) publishes ordered rectangular edits for immutable, equally sized indexed tiles. Keep the base, dimensions and translation policy fixed until `clear()`. Sources always read the base, including self-copies. On a changed edit sequence the host receives a borrowed candidate plus a slot for a single change or an empty optional for multiple changes. Equal pixels skip publication. If the callback throws, the previous CPU state remains available for retry. The callback owns any device rollback. Serialize writes with users of the edited catalog and upload the selected current catalog when creating a backend. See [publication tests](../tests/vortex/indexed_patches.cpp).

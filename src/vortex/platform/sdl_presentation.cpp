@@ -176,6 +176,40 @@ bool GlyphTextures::draw(SDL_Renderer* renderer,std::size_t index,float x,float 
                     : SDL_RenderTexture(renderer,texture,nullptr,&destination);
 }
 
+FrameTexture surfaceTexture(SDL_Renderer* renderer, FrameSurface surface, int targetWidth,
+                            SDL_ScaleMode filter, SDL_BlendMode blend) {
+    if (!renderer || !surface || targetWidth <= 0) {
+        SDL_SetError("Invalid source surface, target width or renderer");
+        return {};
+    }
+    while (surface->w / 2 >= targetWidth && surface->h >= 2) {
+        surface.reset(SDL_ScaleSurface(surface.get(), surface->w / 2, surface->h / 2, filter));
+        if (!surface) return {};
+    }
+    FrameTexture texture(SDL_CreateTextureFromSurface(renderer, surface.get()));
+    if (!texture || !SDL_SetTextureScaleMode(texture.get(), filter) ||
+        !SDL_SetTextureBlendMode(texture.get(), blend)) return {};
+    return texture;
+}
+
+FrameTexture generatedTexture(SDL_Renderer* renderer, int width, int height,
+                              std::uint32_t (*rgba)(int, int), SDL_ScaleMode filter, SDL_BlendMode blend) {
+    std::vector<std::uint32_t> pixels;
+    if (!renderer || !rgba || width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / 4 ||
+        std::size_t(height) > pixels.max_size() / width) {
+        SDL_SetError("Invalid generated texture");
+        return {};
+    }
+    auto texture = createFrameTexture(renderer, width, height, SDL_PIXELFORMAT_RGBA8888,
+                                      SDL_TEXTUREACCESS_STATIC, filter, blend);
+    if (!texture) return {};
+    pixels.resize(std::size_t(width) * height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) pixels[std::size_t(y) * width + x] = rgba(x, y);
+    if (!SDL_UpdateTexture(texture.get(), nullptr, pixels.data(), 4 * width)) return {};
+    return texture;
+}
+
 FrameTexture createFrameTexture(SDL_Renderer* renderer,int width,int height,SDL_PixelFormat format,
                                 SDL_TextureAccess access,SDL_ScaleMode filter,std::optional<SDL_BlendMode> blend) {
     FrameTexture texture(SDL_CreateTexture(renderer,format,access,width,height));

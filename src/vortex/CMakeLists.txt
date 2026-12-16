@@ -37,7 +37,8 @@ target_link_libraries(vortex_cpu PUBLIC Vortex::Core PRIVATE Threads::Threads)
 target_compile_features(vortex_cpu PUBLIC cxx_std_17)
 set_target_properties(vortex_cpu PROPERTIES CXX_EXTENSIONS NO)
 
-add_library(vortex_audio STATIC audio/mixer.cpp)
+add_library(vortex_audio STATIC audio/mixer.cpp audio/sn76489.cpp)
+target_compile_definitions(vortex_audio PUBLIC VORTEX_HAS_SN76489=1)
 add_library(Vortex::Audio ALIAS vortex_audio)
 target_include_directories(vortex_audio PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>"
@@ -47,7 +48,7 @@ set_target_properties(vortex_audio PROPERTIES CXX_EXTENSIONS NO)
 
 if(VORTEX_ENABLE_FM)
     include(FetchContent)
-    # Only the OPL translation unit and its link dependencies. Keep the
+    # OPL, OPN and their link dependencies. Keep the
     # upstream objects inside the existing Audio archive, including installs.
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
@@ -58,11 +59,13 @@ if(VORTEX_ENABLE_FM)
     FetchContent_MakeAvailable(ymfm)
     set(ymfm_sources
         "${ymfm_SOURCE_DIR}/src/ymfm_opl.cpp"
+        "${ymfm_SOURCE_DIR}/src/ymfm_opn.cpp"
+        "${ymfm_SOURCE_DIR}/src/ymfm_ssg.cpp"
         "${ymfm_SOURCE_DIR}/src/ymfm_adpcm.cpp"
         "${ymfm_SOURCE_DIR}/src/ymfm_pcm.cpp")
-    target_sources(vortex_audio PRIVATE audio/fm.cpp ${ymfm_sources})
+    target_sources(vortex_audio PRIVATE audio/fm.cpp audio/opn2.cpp ${ymfm_sources})
     target_include_directories(vortex_audio SYSTEM PRIVATE "${ymfm_SOURCE_DIR}/src")
-    target_compile_definitions(vortex_audio PUBLIC VORTEX_HAS_FM=1)
+    target_compile_definitions(vortex_audio PUBLIC VORTEX_HAS_FM=1 VORTEX_HAS_OPN2=1)
     target_link_libraries(vortex_audio PUBLIC Vortex::Core)
 endif()
 

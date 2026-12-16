@@ -2,6 +2,7 @@
 
 #include "../render/first_person/sprites/sprite_projection.h"
 #include "shader_setup.h"
+#include "atlas_layout.h"
 #include "sprites_shaders.h"
 #include "upload_instances.h"
 
@@ -70,6 +71,8 @@ void packImage(const sprites::Image& image, Uint8* rgba, Uint32 pitch, Uint8* ma
 struct Sprites::State {
     SDL_GPUDevice* gpu;
     SDL_GPUGraphicsPipeline* pipeline{};
+    SDL_GPUGraphicsPipeline* depthPipeline{};
+    bool sceneDepth = false;
     SDL_GPUTexture* atlas{};
     SDL_GPUSampler* sampler{};
     SDL_GPUTransferBuffer* transfer{};
@@ -77,7 +80,7 @@ struct Sprites::State {
     Uint32 capacity{};
     const sprites::Bank* bank{};
     Uint32 atlasWidth{};
-    std::vector<int> atlasY;
+    std::vector<PlaneTile> slots;
     std::vector<Uint8> mask;
     std::vector<Word> words;
     std::vector<double> depths;
@@ -91,26 +94,26 @@ struct Sprites::State {
         if (transfer) SDL_ReleaseGPUTransferBuffer(gpu,transfer);
         if (atlas) SDL_ReleaseGPUTexture(gpu,atlas);
         if (sampler) SDL_ReleaseGPUSampler(gpu,sampler);
+        if (depthPipeline) SDL_ReleaseGPUGraphicsPipeline(gpu,depthPipeline);
         if (pipeline) SDL_ReleaseGPUGraphicsPipeline(gpu,pipeline);
     }
     bool makeAtlas(const sprites::Bank& images) {
-        std::size_t height = 0;
-        atlasWidth = 1;
+        slots.reserve(images.images.size());
         for (const auto& im : images.images) {
-            atlasY.push_back(int(height));
-            if (!sprites::validMaskedImage(im)) continue;
-            atlasWidth = std::max(atlasWidth, Uint32(im.texture.width));
-            height += std::size_t(im.texture.height);
-            if (height > UINT32_MAX / (4ull * atlasWidth)) return SDL_SetError("Sprite atlas too large");
+            PlaneTile tile{};
+            if (sprites::validMaskedImage(im))
+                tile = {0, 0, Uint32(im.texture.width), Uint32(im.texture.height)};
+            slots.push_back(tile);
         }
-        height = std::max(std::size_t(1), height);
-        const auto pixels = height * atlasWidth;
+        Uint32 height{};
+        if (!detail::layoutAtlas(slots, atlasWidth, height)) return false;
+        const auto pixels = std::size_t(height) * atlasWidth;
         std::vector<Uint8> rgba(pixels * 4);
         mask.resize(pixels);
         for (std::size_t i = 0; i < images.images.size(); ++i) {
             const auto& im=images.images[i];
             if (!sprites::validMaskedImage(im)) continue;
-            const auto offset = std::size_t(atlasY[i]) * atlasWidth;
+            const auto offset = std::size_t(slots[i].y) * atlasWidth + slots[i].x;
             packImage(im, rgba.data() + 4 * offset, atlasWidth, mask.data() + offset);
         }
         SDL_GPUTextureCreateInfo t{};
@@ -164,10 +167,11 @@ struct Sprites::State {
         }
         return start;
     }
-    Word axis(int first,int count,double origin,double extent,int size,bool flip,int atlasOffset) {
+    Word axis(int first,int count,double origin,double extent,int size,bool flip,int atlasOffset,
+              const std::vector<int>* samples) {
         Word start=Word(words.size());
         for (int n=first;n<first+count;++n) {
-            const int texel = sprites::projection_detail::sampleAxis(n, origin, extent, size, flip);
+            const int texel = sprites::projection_detail::sampleAxis(n, origin, extent, size, flip, samples);
             words.push_back(atlasOffset + texel);
         }
         return start;
@@ -176,15 +180,11 @@ struct Sprites::State {
 
 Sprites::Sprites(SDL_GPUDevice* gpu):state_(std::make_unique<State>()) { state_->gpu=gpu; }
 Sprites::~Sprites()=default;
-bool Sprites::initialize(SDL_GPUTextureFormat format,const sprites::Bank& bank) {
-    if (state_->bank) return SDL_SetError("Sprite renderer already initialized");
-    auto next=std::make_unique<State>();
-    auto& s=*next;
-    s.gpu=state_->gpu;
-    if (!s.makeAtlas(bank)) return false;
-    auto* vs=shader(s.gpu,false);
-    if (!vs) return false;
-    auto* fs=shader(s.gpu,true);
+static SDL_GPUGraphicsPipeline* spritePipeline(SDL_GPUDevice* gpu, SDL_GPUTextureFormat format, bool depth) {
+    SDL_GPUGraphicsPipeline* pipeline = nullptr;
+    auto* vs=shader(gpu,false);
+    if (!vs) return nullptr;
+    auto* fs=shader(gpu,true);
     if (fs) {
         SDL_GPUColorTargetDescription color{};
         color.format=format;
@@ -193,14 +193,34 @@ bool Sprites::initialize(SDL_GPUTextureFormat format,const sprites::Bank& bank) 
         p.fragment_shader=fs;
         p.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         // The shader resolves wall and ordered sprite depth in original double
-        // order. CPU planes supply color but never enter the sprite depth test.
+        // order. Elevated scenes additionally test the nearest fragment against D32.
         p.depth_stencil_state.enable_depth_test=p.depth_stencil_state.enable_depth_write=true;
-        p.depth_stencil_state.compare_op=SDL_GPU_COMPAREOP_ALWAYS;
+        p.depth_stencil_state.compare_op=depth ? SDL_GPU_COMPAREOP_GREATER : SDL_GPU_COMPAREOP_ALWAYS;
         p.target_info = detail::colorTarget(&color, true);
-        s.pipeline=SDL_CreateGPUGraphicsPipeline(s.gpu,&p);
-        SDL_ReleaseGPUShader(s.gpu,fs);
+        pipeline=SDL_CreateGPUGraphicsPipeline(gpu,&p);
+        SDL_ReleaseGPUShader(gpu,fs);
     }
-    SDL_ReleaseGPUShader(s.gpu,vs);
+    SDL_ReleaseGPUShader(gpu,vs);
+    return pipeline;
+}
+
+bool Sprites::useSceneDepth(SDL_GPUTextureFormat format, bool enabled) {
+    auto& s = *state_;
+    if (enabled && !s.depthPipeline) {
+        s.depthPipeline = spritePipeline(s.gpu,format,true);
+        if (!s.depthPipeline) return false;
+    }
+    s.sceneDepth = enabled;
+    return true;
+}
+
+bool Sprites::initialize(SDL_GPUTextureFormat format,const sprites::Bank& bank) {
+    if (state_->bank) return SDL_SetError("Sprite renderer already initialized");
+    auto next=std::make_unique<State>();
+    auto& s=*next;
+    s.gpu=state_->gpu;
+    if (!s.makeAtlas(bank)) return false;
+    s.pipeline=spritePipeline(s.gpu,format,false);
     if (!s.pipeline) return false;
     s.bank=&bank;
     state_=std::move(next);
@@ -218,12 +238,13 @@ bool Sprites::updateImage(std::size_t index,const sprites::Image& image) {
     std::vector<Uint8> rgba(texture.pixels.size() * 4);
     const auto width = Uint32(texture.width);
     const auto height = Uint32(texture.height);
-    const auto top = Uint32(s.atlasY[index]);
+    const auto top = s.slots[index].y;
+    const auto left = s.slots[index].x;
     packImage(image, rgba.data(), width, nullptr);
-    if (!uploadRgba(s.gpu, s.atlas, rgba.data(), width, height, 0, top)) return false;
+    if (!uploadRgba(s.gpu, s.atlas, rgba.data(), width, height, left, top)) return false;
     for (std::size_t y = 0; y < height; ++y)
         for (std::size_t x = 0; x < width; ++x)
-            s.mask[(top + y) * s.atlasWidth + x] = rgba[(y * width + x) * 4 + 3];
+            s.mask[(top + y) * s.atlasWidth + left + x] = rgba[(y * width + x) * 4 + 3];
     return true;
 }
 
@@ -306,8 +327,10 @@ bool Sprites::prepare(const CameraPose& camera, const sprites::Projection& p,
         d.y = pr.bounds.y0;
         d.w = pr.bounds.x1 - d.x;
         d.h = pr.bounds.y1 - d.y;
-        d.u=s.axis(d.x,d.w,r.left,r.width,im.texture.width,obj.flipX,0);
-        d.v=s.axis(d.y,d.h,r.top,r.height,im.texture.height,obj.flipY,s.atlasY[obj.image]);
+        d.u=s.axis(d.x,d.w,r.left,r.width,im.texture.width,obj.flipX,int(s.slots[obj.image].x),
+                   obj.grid.columns);
+        d.v=s.axis(d.y,d.h,r.top,r.height,im.texture.height,obj.flipY,int(s.slots[obj.image].y),
+                   obj.grid.rows);
         d.rank=rank(r.depth);
         d.overlayMin = UINT32_MAX;
         if (obj.overlaySpriteAtEqualDepth) {
@@ -349,7 +372,7 @@ void Sprites::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) const {
     auto& s=*state_;
     if (s.draws.empty()) return;
     traceOperation("record sprite draw",s.gpu);
-    SDL_BindGPUGraphicsPipeline(pass,s.pipeline);
+    SDL_BindGPUGraphicsPipeline(pass,s.sceneDepth ? s.depthPipeline : s.pipeline);
     SDL_PushGPUFragmentUniformData(cmd,0,s.frame,sizeof(s.frame));
     SDL_BindGPUFragmentStorageBuffers(pass,0,&s.buffer,1);
     SDL_GPUTextureSamplerBinding binding{s.atlas,s.sampler};

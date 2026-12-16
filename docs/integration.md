@@ -2,6 +2,8 @@
 
 Vortex uses CMake 3.21 or newer and requires a C++17-capable compiler. The installed package exports `Vortex::CPU`, `Vortex::Audio` and, with SDL3 enabled, `Vortex::AudioSDL` and `Vortex::InputSDL`. GPU-enabled installations also export `Vortex::GPU`.
 
+World inspection needs only `Vortex::Core`. The installed `vortex_add_level_provider` and `vortex_add_level_inspector` helpers bind application readers to the [same independent client](arch-022.md#extending-a-host). An adapter can link any additional native reader targets privately. Use `file(SHA256 "${Vortex_SOURCE_MANIFEST}" actual)` to check the package against the expected source fingerprint.
+
 ## Build from source
 
 With SDL3 available:
@@ -130,4 +132,4 @@ The repository's `tests/vortex/CMakeLists.txt` provides examples of direct targe
 
 `first_person::RenderWorkers` is part of `Vortex::CPU`; consumers already linking that target do not need a separate render-worker CMake component. The single-threaded entry point remains available alongside the optional persistent worker path. See [rendering](rendering.md).
 
-Installed packages expose Vortex_ARCHITECTURE_CONTRACT and Vortex_SOURCE_FINGERPRINT. The package data directory contains the contract and VortexSourceManifest.txt. Its SHA-256 identifies the engine headers, implementation, build rules and normative contract selected at configure time. Use this fingerprint to distinguish working-tree builds with the same project version. The CPU component imports Core and Threads. SDL presentation, input, audio and GPU are individually selectable components.
+Installed packages expose `Vortex_ARCHITECTURE_CONTRACT`, `Vortex_SOURCE_MANIFEST` and `Vortex_SOURCE_FINGERPRINT`. The package data directory contains the contract and VortexSourceManifest.txt. Its SHA-256 identifies the engine headers, implementation, build rules and normative contract selected at configure time. Use this fingerprint to distinguish working-tree builds with the same project version. The CPU component imports Core and Threads. SDL presentation, input, audio and GPU are individually selectable components.

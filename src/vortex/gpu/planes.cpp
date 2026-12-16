@@ -135,6 +135,7 @@ void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ca
         for (const auto& group:*groups) {
             if (group.spans.empty()) continue;
             frame.floor=frame.ceiling=group.tile;
+            if (group.elevation>0) frame.heights[0]=frame.heights[1]=float(group.elevation);
             SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
             for (auto span:group.spans) emit(span);
             flush();

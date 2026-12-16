@@ -436,7 +436,7 @@ bool regionIntervals(const RegionSet& regions, const Row& row, int width,
 }
 
 bool RegionScratch::intervals(const RegionSet& regions, const Row& row, int width,
-                              std::vector<RegionInterval>& output) {
+                              std::vector<RegionInterval>& output, const std::vector<std::size_t>* selection) {
     output.clear();
     if (width <= 0 || !std::isfinite(row.depth) || row.depth <= 0 ||
         !std::isfinite(row.stepX) || !std::isfinite(row.stepY) || (row.stepX == 0 && row.stepY == 0))
@@ -452,7 +452,9 @@ bool RegionScratch::intervals(const RegionSet& regions, const Row& row, int widt
     const bool affine = exactAxis(first.x, row.stepX, last.x) && exactAxis(first.y, row.stepY, last.y);
     events.clear();
     Crossings crossings{row, affine || diagonal, events};
-    for (std::size_t i = 0; i < regions.size(); ++i) {
+    const auto count = selection ? selection->size() : regions.size();
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto i = selection ? (*selection)[j] : j;
         const auto& region = regions.regions_[i];
         if (disjoint(region.low, region.high, low, high)) continue;
         // All components toggle the same region. Boundary events override parity.

@@ -1,5 +1,7 @@
 # GPU-004 sprites and transparency
 
+In elevated scenes sprites also test the accumulated D32 scene depth. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 Build the standalone engine in Release with VORTEX_ENABLE_GPU enabled.
 Run `vortex_gpu_demo --sprites metal` for the moving scene and
 `vortex_gpu_demo --verify-sprites metal` for the twelve image/depth comparisons.
@@ -7,8 +9,10 @@ Run `vortex_gpu_demo --sprites metal` for the moving scene and
 ## Ownership and composition
 
 Initialize gpu::Sprites once with the swapchain format and an immutable sprites::Bank.
-Initialize a new renderer to replace the bank. Images are packed vertically into a
-resident RGBA atlas. The CPU index mask supplies alpha: zero discards the texel,
+Initialize a new renderer to replace the bank. Images are packed in ordered columns in a
+resident RGBA atlas. Long strips wrap at a target height derived from their area.
+The atlas must fit device dimensions. The scene residency test checks sampling
+and edits beyond the first column with more than 32768 source rows. The CPU index mask supplies alpha: zero discards the texel,
 every other index writes opaque RGB. The CPU bank has no fractional-alpha material.
 
 Request the optional wall-distance vector from Walls::prepare and pass it as the
@@ -77,3 +81,20 @@ each background difference. Color and depth reads occur only during verification
 Windows D3D12 and Vulkan await native shader compilation and execution. Atlas
 size is limited by the device's maximum texture dimension. Tile-list traversal
 cost grows with overlap.
+
+### Tabulated sprite axes
+
+For discrete projections, an instance may borrow two source-index vectors
+through render. Keep them immutable and alive until all rendering calls
+using the instance return. Their lengths give the full destination size.
+Offsets start at the integer view centre, ignoring image anchors and world
+size for placement. The world point still supplies depth and lighting.
+Keep a valid positive height. Missing, empty or invalid axes, wall impacts
+and size caps reject a tabulated instance. Both null axes keep the existing
+projection. Rebuild consumers and libraries together after the layout change.
+
+GridProjection computes an integer group coordinate and a bounded scale.
+Its place method aligns the uncut rectangle before the usual coverage
+test. groupedAxis expands groups within an image while preserving lane
+order. CPU runs and GPU atlas preparation look up the same indices before
+reflection. Clipping never resets either axis. See tests/vortex/sprite_sampling.cpp.

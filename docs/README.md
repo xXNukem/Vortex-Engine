@@ -7,6 +7,7 @@ The optional `Vortex::GPU` component provides hardware-accelerated rendering and
 | Guide | Contents |
 |:--|:--|
 | [Architecture and ownership](architecture.md) | Library boundaries, data flow, application responsibilities and lifetime rules |
+| [ARCH-022](arch-022.md) | Read-only level catalogs, providers, inspection and shared systems across three clients |
 | [Planar subdivision](planar-subdivision.md) | Core segment intersections, shared vertices and fragment provenance |
 | [C++17 maintenance guide](cpp17.md) | Style, ownership, portability, diagnostic tools and review workflow |
 | [Rendering](rendering.md) | Scene setup, rays, surfaces, textures, sprites, depth, planes and post-processing, with a compilable example |

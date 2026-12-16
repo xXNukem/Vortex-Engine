@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -57,7 +58,7 @@ void buildRuns(std::vector<Run>& runs, const Instance& object, const Image& imag
             VORTEX_WORK(WallColumns, 1);
             continue;
         }
-        const int u = sampleAxis(x, rect.left, rect.width, width, object.flipX);
+        const int u = sampleAxis(x, rect.left, rect.width, width, object.flipX, object.grid.columns);
         if (runs.size() != first && runs.back().end == x && runs.back().u == u)
             runs.back().end = x + 1;
         else
@@ -103,7 +104,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
         const auto row = std::size_t(y) * projection.width;
         auto* rowDepth = depth.data() + row;
         auto* rowPixels = pixels.data() + row;
-        const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY);
+        const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY, object.grid.rows);
         const auto textureRow = std::size_t(v) * texture.width;
         for (std::size_t i = 0; i < runCount; ++i) {
             const auto& run = runs[i];
@@ -228,22 +229,48 @@ std::optional<Rectangle> project(const Instance& object, const Image& image,
                                const CameraPose& camera, const Projection& p)
 {
     if (!validMaskedImage(image) || p.width <= 0 || p.height <= 0 || p.focal <= 0 ||
+        !std::isfinite(object.width) || object.width < 0 ||
         !std::isfinite(object.height) || object.height <= 0) return std::nullopt;
     const double dx = object.x - camera.x, dy = object.y - camera.y;
     const double c = std::cos(camera.angle), s = std::sin(camera.angle);
     const double depth = dx * c + dy * s;
     if (!std::isfinite(depth) || depth < 0.01) return std::nullopt;
+    const auto& grid = object.grid;
+    if (grid.columns || grid.rows) {
+        const auto valid = [](const std::vector<int>* axis, int size) {
+            return axis && !axis->empty() && axis->size() <= std::numeric_limits<int>::max() &&
+                   std::all_of(axis->begin(), axis->end(), [size](int i) { return i >= 0 && i < size; });
+        };
+        if (object.wallImpact || object.maxProjectedPixels || !valid(grid.columns, image.texture.width) ||
+            !valid(grid.rows, image.texture.height)) return std::nullopt;
+        const int centerX = p.width / 2, centerY = p.height / 2;
+        return Rectangle{double(centerX) + grid.left, double(centerY) + grid.top,
+                         double(grid.columns->size()), double(grid.rows->size()), depth};
+    }
     double scale = object.height * p.focal / (depth * image.texture.height);
+    double horizontal = object.width > 0 ? object.width * p.focal / (depth * image.texture.width) : scale;
+    if (!std::isfinite(scale) || !std::isfinite(horizontal)) return std::nullopt;
     if (object.maxProjectedPixels) {
         const double maxPixels = std::max(1.0, double(object.maxProjectedPixels) * p.height / p.referenceHeight);
-        scale = std::min(scale, maxPixels / std::max(image.texture.width, image.texture.height));
+        if (object.width > 0) {
+            const auto ratio = std::min(1., maxPixels / std::max(image.texture.width * horizontal,
+                                                                  image.texture.height * scale));
+            horizontal *= ratio;
+            scale *= ratio;
+        } else {
+            scale = std::min(scale, maxPixels / std::max(image.texture.width, image.texture.height));
+            horizontal = scale;
+        }
     }
     const double anchorX = projection_detail::displayedAnchor(image.texture.width, image.anchorX, object.flipX);
     const double anchorY = projection_detail::displayedAnchor(image.texture.height, image.anchorY, object.flipY);
-    const double left = p.width * 0.5 + (dx * s - dy * c) * p.focal / depth - anchorX * scale;
+    const double left = p.width * 0.5 + (dx * s - dy * c) * p.focal / depth - anchorX * horizontal;
     const double top = p.height * 0.5 - (object.z - p.eyeHeight) * p.focal / depth - anchorY * scale;
-    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(scale)) return std::nullopt;
-    return Rectangle{left, top, image.texture.width * scale, image.texture.height * scale, depth};
+    const double width = image.texture.width * horizontal;
+    const double height = image.texture.height * scale;
+    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(width) || !std::isfinite(height) ||
+        width <= 0 || height <= 0) return std::nullopt;
+    return Rectangle{left, top, width, height, depth};
 }
 
 namespace {

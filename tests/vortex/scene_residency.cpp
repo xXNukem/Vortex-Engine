@@ -2,6 +2,7 @@
 #include "overlay_faults.h"
 #endif
 
+#include "../../src/vortex/gpu/atlas_layout.h"
 #include <vortex/core/graphics/texture_animation.h>
 #include <vortex/core/geometry/planar_faces.h>
 #include <vortex/effects/particle_visuals.h>
@@ -693,6 +694,69 @@ bool regionalPlanes(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     return true;
 }
 
+bool elevatedRegions(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    namespace fp = first_person;
+    gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    gpu::SceneMaterials atlas(device,{});
+    PreparedRayScene scene;
+    fp::View view{{},{128,100,1,0,1,64,32},64,64,scene};
+    view.wallAttenuation.ambient = 1;
+    TextureBank textures;
+    textures.textures = {{1,4,{{210,0,0},{211,0,0},{212,0,0},{213,0,0}}},{1,1,{{0,215,0}}}};
+    fp::WallCatalog catalog{&textures};
+    std::vector<fp::VerticalBand> bands;
+    std::vector<std::uint8_t> mask{1,0,1,0};
+    fp::MaskedWallLayer walls{scene.walls,[](const void* ctx,std::uint16_t) {
+        return static_cast<const std::vector<std::uint8_t>*>(ctx);
+    },&mask,&bands};
+    sprites::Bank bank;
+    bank.images.push_back({{2,2,std::vector<Rgb>(4,{0,0,255})},1,2,{1,0,1,1}});
+    std::vector<sprites::Instance> objects{{96,0,0,64,0}};
+    fp::SpriteLayer sprites{&bank,&objects};
+    fp::SceneStyle style;
+    style.layers = &sprites;
+    style.layerCount = 1;
+    style.planeRepeat = 64;
+    style.maskedWalls = &walls;
+    style.floorColor = 0x112233ff;
+    style.ceilingColor = 0x443322ff;
+    catalog.bind(style);
+    planes::RegionSet set;
+    if (!set.replace({{{-16,-128},{64,-128},{64,128},{-16,128}},
+                      {{64,-128},{128,-128},{128,128},{64,128}}})) return false;
+    std::vector<planes::RegionMaterials> pairs{
+        {{nullptr,{1,2,3}},{nullptr,{4,5,6}}},{{nullptr,{7,8,9}},{nullptr,{10,11,12}}}};
+    std::vector<VerticalRange> heights{{0,64},{16,48}};
+    fp::RegionLayer layer{set,pairs,&heights};
+    std::vector<Uint32> pixels;
+    fp::RenderBuffers buffers;
+    for (auto space : {VerticalRange{16,48},{-24,64},{0,48},{16,64},{0,64,true},{80,128},{0,64}}) {
+        heights[1] = space;
+        for (bool masked : {false,true}) {
+            bands.clear();
+            fp::appendBoundary(bands,{64,-128},{64,128},{},{heights[0]},{space,0,1,1});
+            if (masked) {
+                fp::appendBoundary(bands,{48,-128},{48,128},{},{heights[0],0,0,0,0},{heights[0]});
+                bands.back().masked = true;
+            }
+            fp::appendBoundary(bands,{128,-128},{128,128},{},{space,0,0,0,1},{space});
+            objects.front().flipX = masked;
+            objects.front().flipY = !masked;
+            for (int w : {128,97}) {
+                view.projection.width = w;
+                view.projection.plane = w/128.;
+                view.projection.height = w==128 ? 100 : 65;
+                if (!fp::renderWithRegions(view,style,layer,pixels,buffers) ||
+                    !atlas.renderCatalogWithRegions(renderer,view,style,catalog,layer,{1,0}) ||
+                    !compareFrame(device,renderer.colorTarget(),transfer,w,view.projection.height,pixels))
+                    return false;
+            }
+        }
+    }
+    return atlas.atlasGeneration() == 1;
+}
+
 bool maskedWalls(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     namespace fp = first_person;
@@ -947,8 +1011,28 @@ bool sceneUpdates(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     const auto beforeEdit = renderer.spriteAtlasGeneration();
     bank.editImage(0).texture.pixels.assign(4,{0,255,0});
     if(!frame(0,255) || renderer.spriteAtlasGeneration() != beforeEdit) return false;
+    std::vector<gpu::PlaneTile> wide(3, {0, 0, 11000, 10240});
+    Uint32 wideWidth{}, wideHeight{};
+    if (!gpu::detail::layoutAtlas(wide, wideWidth, wideHeight) || wideWidth != 11000 ||
+        wideHeight != 30720 || wide.back().x || wide.back().y != 20480)
+        return SDL_SetError("Column wrapping increased the required device dimension");
+    // Cross both the column boundary and the height of a single 32k strip.
+    sprites::Image strip{{2,2048,std::vector<Rgb>(4096,{0,0,255})},1,1,std::vector<Uint8>(4096,1)};
+    bank.images.insert(bank.images.end(),18,strip);
     bank.images.push_back(image);
-    objects[0].image=1;
+    bank.version.invalidate();
+    objects[0].image=bank.images.size()-1;
+    if (!frame(255,0)) return false;
+    const auto residentGeneration=renderer.spriteAtlasGeneration();
+    bank.editImage(objects[0].image).texture.pixels.assign(4,{0,255,0});
+    if (!frame(0,255) || residentGeneration!=renderer.spriteAtlasGeneration()) return false;
+    bank.editImage(objects[0].image)=image;
+    std::vector<gpu::SurfaceMaterial> tall(18,{&strip.texture,{}});
+    gpu::Materials columns(device);
+    if (!columns.initialize(tall) || !columns.tile(17).x ||
+        columns.wall(17,1).x!=int(columns.tile(17).x)+1 || !columns.update(17,strip.texture))
+        return SDL_SetError("Multi-column materials");
+
     if(!frame(255,0)) return false;
     objects[0].image=0;
     bank=other;
@@ -989,7 +1073,7 @@ int main(int argc,char** argv) {
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
          mappedPanorama(device,transfer) && gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
          pairedTiles(device,transfer) && editedGridSlot(device,transfer) && materialPatches(device,transfer) &&
-         catalogPlayback(device,transfer) && regionalPlanes(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
+         catalogPlayback(device,transfer) && regionalPlanes(device,transfer) && elevatedRegions(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

@@ -43,6 +43,61 @@ struct GridContact {
         if (local<0) local+=period;
         return int(local/Units);
     }
+    struct Inset {
+        int side; // -1 at the low margin, +1 at the high margin, otherwise zero.
+        std::int64_t coordinate;
+    };
+    // Clamp a coordinate to the interior samples of its cell, retaining
+    // sub-sample precision. The margin in samples must leave at least one
+    // sample, otherwise throws invalid_argument. See simulation_mechanisms.cpp.
+    static Inset inset(int coordinate, int margin) {
+        if (margin < 0 || margin > (Samples - 1) / 2)
+            throw std::invalid_argument("Invalid cell margin");
+        const int position = sample(coordinate);
+        const int delta = std::clamp(position, margin, Samples - 1 - margin) - position;
+        return {delta > 0 ? -1 : delta < 0 ? 1 : 0, std::int64_t(coordinate) + delta * Units};
+    }
+
+    enum class Priority { horizontal, vertical };
+    struct Destination {
+        std::int64_t x, y;
+    };
+    // Discrete grid movement, not a sweep. Try both axes, then single
+    // axes in priority order, retaining the origin on failure. Adjust
+    // against axial neighbours in X then Y. No diagonal probe. Margin as
+    // in inset. The borrowed synchronous predicate gets world coordinates
+    // in int64_t (including outside the grid) and owns the boundary policy.
+    // Tests and examples in tests/vortex/simulation_mechanisms.cpp.
+    template<class Blocked>
+    static Destination resolveAxes(int x, int y, int endX, int endY, int margin,
+                                   Priority priority, Blocked&& blocked) {
+        if (margin < 0 || margin > (Samples - 1) / 2)
+            throw std::invalid_argument("Invalid cell margin");
+        if (blocked(std::int64_t(endX), std::int64_t(endY))) {
+            const bool vertical = priority == Priority::vertical;
+            const auto open = [&](bool useY) {
+                return !blocked(std::int64_t(useY ? x : endX), std::int64_t(useY ? endY : y));
+            };
+            if (open(vertical))
+                (vertical ? endX : endY) = vertical ? x : y;
+            else if (open(!vertical))
+                (vertical ? endY : endX) = vertical ? y : x;
+            else {
+                endX = x;
+                endY = y;
+            }
+        }
+        const auto horizontal = inset(endX, margin);
+        const auto vertical = inset(endY, margin);
+        const auto span = std::int64_t(margin) * Units;
+        Destination result{endX, endY};
+        if (horizontal.side && blocked(result.x + horizontal.side * span, result.y))
+            result.x = horizontal.coordinate;
+        if (vertical.side && blocked(result.x, result.y + vertical.side * span))
+            result.y = vertical.coordinate;
+        return result;
+    }
+
     template<class Probe>
     static bool leadingEdge(std::int64_t edge,std::int64_t cross,int transverse,int width,Probe probe) {
         if (width<0 || width>Samples || transverse<0 ||

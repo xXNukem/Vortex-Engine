@@ -91,21 +91,21 @@ void Walls::appendColumn(Column column,const ProjectedColumn& projected) {
     const double height=projected.unclippedBottom-projected.unclippedTop;
     const int first=int(column.first),end=int(column.end),rows=int(column.rows);
     if (cache.top!=projected.unclippedTop || cache.height!=height ||
-        cache.first!=first || cache.end!=end || cache.rows!=rows) {
+        cache.first!=first || cache.end!=end || cache.rows!=rows || cache.centerOut!=projected.centerOut) {
         cache.rows=0;
         cache.exceptions.clear();
         const auto check=[&](int y) {
             const float sample=((float(y)+.5f)-column.top)*column.rowsPerPixel;
             const int encoded=int(std::clamp(sample,0.f,float(rows-1)));
-            const int exact=wallTextureRow(y,projected.unclippedTop,height,rows);
+            const int exact=projectedTextureRow(y,projected,rows);
             if (encoded!=exact) cache.exceptions.push_back({y,exact});
         };
         // With less than a quarter pixel of possible binary32 error the
         // nearest pixel centre is the only candidate at each texel boundary.
-        // Fall back to the full visible range for extreme projections.
+        // Scan the visible range for extreme projections or a split phase.
         const double uncertainty=8*std::numeric_limits<float>::epsilon()*
             (std::abs(projected.unclippedTop)+height+end+1);
-        if (rows<end-first && uncertainty<.25) {
+        if (!projected.centerOut && rows<end-first && uncertainty<.25) {
             for (int row=1;row<rows;++row) {
                 const double boundary=projected.unclippedTop+height*row/rows;
                 if (boundary>=first && boundary<end) check(int(std::floor(boundary)));
@@ -115,6 +115,7 @@ void Walls::appendColumn(Column column,const ProjectedColumn& projected) {
         }
         cache.top=projected.unclippedTop; cache.height=height;
         cache.first=first; cache.end=end; cache.rows=rows;
+        cache.centerOut=projected.centerOut;
     }
     for (const auto& boundary:cache.exceptions) {
         if (column.first<boundary.y) {
@@ -182,7 +183,7 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
     const auto emit = [&](int x, const RayHit& hit, const ProjectedColumn& p,
                           const first_person::WallSample& sample, const std::vector<first_person::VerticalSpan>& runs) {
         const auto texels = resolve(context, hit);
-        if (texels.rows != sample.texture->height) return false;
+        if (sample.texture && texels.rows != sample.texture->height) return false;
         for (const auto& run : runs) {
             if (!appendWall(view, x, hit, p, texels, run.begin, run.end)) return false;
             coverage.push_back({x, run.begin, run.end, hit.distance});

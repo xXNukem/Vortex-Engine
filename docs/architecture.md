@@ -6,6 +6,8 @@ From a source checkout, [check local instruction links](../tools/check_instructi
 
 The [installed C++17 room](../examples/room/main.cpp) exercises linked openings, occupied grid cells, actor poses, lights, projectiles, HUD and audio. The [ARCH-021 matrix](arch-021.md) traces public systems to production calls and distinguishes current tests from [ARCH-020](arch-020.md). Run `python3 tools/check_room.py` for the portable suite, add `--sdl` for synthetic devices or use `--metal --frames /tmp/vortex-room` on macOS for device readback and the first-person sequence.
 
+The [ARCH-022 review](arch-022.md) traces world queries, rendering, material publication, PCM and platform services to their production clients. The optional level catalog uses Core values and normal host libraries. Native runtime storage remains authoritative.
+
 ## Libraries
 
 | Target | Main entry points | Requires SDL3? |

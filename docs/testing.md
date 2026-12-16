@@ -1,5 +1,7 @@
 # Tests and validation
 
+The regional CPU and GPU tests cover partial openings, disjoint spaces, masks and sprite occlusion. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
+
 The programs under [`tests/vortex/`](../tests/vortex/) use the public Vortex headers and CMake targets and run without game resources.
 
 | Test | Source | Main checks |
@@ -45,3 +47,7 @@ For projects that require faithful reproduction of an older title, test Vortex's
 ## Multicore renderer validation
 
 The CPU scene tests compare the optional `first_person::RenderWorkers` path against the original renderer at several thread counts, checking pixel color, depth, wall coverage, sprite layering and callbacks for matching output. ThreadSanitizer and synthetic workload benchmarks were also run during MT01 development; these checks do not replace testing a consuming game and its graphics-presentation backend.
+
+## Level publication
+
+The [ARCH-022 checks](arch-022.md) combine `vortex_world_queries`, `vortex_indexed_patches`, `vortex_block_stream`, `vortex_sn76489` and optional `vortex_opn2`. Build [examples/inspect](../examples/inspect) against an installed SDK to test another provider and a rejected ordinal. The installed room exercises mixed region and grid queries, paired strips, indexed edits, timed samples and generated textures. Real-media catalog tests belong to the providers. Compare results with identical source manifests and initial media. A successful tool read validates structure and bindings. It gives no evidence about proprietary write-back.
