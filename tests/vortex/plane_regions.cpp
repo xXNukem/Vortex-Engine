@@ -32,6 +32,29 @@ bool runs(const RegionSet& set, Row row, int width, const std::vector<RegionInte
     return true;
 }
 
+bool indexedRows() {
+    std::vector<Contour> cells{{{-3,-5},{-1,40},{-3,40}}};
+    for (double y = 0; y < 16; ++y)
+        for (double x = 0; x < 12; ++x)
+            cells.push_back({{x,y},{x+1,y},{x+1,y+1},{x,y+1}});
+    RegionSet set;
+    CHECK(set.replace(cells));
+    for (int i = 0; i < 48; ++i) {
+        const Row row{i%2 ? 18. : -4.,double(i%17),i%2 ? -.125 : .125,(i%7-3)*.125,1,false};
+        std::vector<RegionInterval> out;
+        CHECK(regionIntervals(set,row,200,out));
+        std::size_t r = 0;
+        for (int x = 0; x < 200; ++x) {
+            if (r < out.size() && out[r].end == x) ++r;
+            const auto at = set.locate({std::fma(x,row.stepX,row.x),std::fma(x,row.stepY,row.y)});
+            if (r < out.size() && out[r].begin <= x) CHECK(at == out[r].region);
+            else CHECK(!at);
+        }
+    }
+    CHECK(set.replace({}) && runs(set,{0,0,1,0,1,false},100,{}));
+    return true;
+}
+
 bool boundaries() {
     RegionSet set;
     Contour a{{-1, 0}, {1, 0}, {1, 2}, {-1, 2}}, b{{1, 0}, {4, 0}, {4, 2}, {1, 2}};
@@ -369,5 +392,5 @@ bool faceErrors() {
 } // namespace
 
 bool checkPlaneRegions() {
-    return boundaries() && invalidInputs() && precision() && nested() && components() && faceErrors();
+    return indexedRows() && boundaries() && invalidInputs() && precision() && nested() && components() && faceErrors();
 }

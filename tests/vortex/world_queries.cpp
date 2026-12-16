@@ -47,6 +47,22 @@ void publication() {
     grid.channels[0].samples.clear();
     reject([&] { w::inspect(source, 0); });
     grid.channels.clear();
+    grid.secondaryHeights = vortex::VerticalRange{1,1.25};
+    grid.cells[1].secondary = {image, image, image, image};
+    grid.cells[1].secondaryMask = 2;
+    n = 0;
+    w::visitSecondaryFaces(w::inspect(source,0).grid, [&](vortex::Segment s, w::Id id, w::Id cell) {
+        check(cell == 1 && id == image && s.a.x == 0 && s.a.y == 3 && s.b.y == 7, "band side");
+        ++n;
+    });
+    check(n == 1, "hidden sides");
+    grid.secondaryHeights->ceiling = 0;
+    reject([&] { w::inspect(source, 0); });
+    grid.secondaryHeights.reset();
+    level.dynamics.push_back({"Lift"});
+    level.dynamics.back().fragments.push_back(1);
+    reject([&] { w::inspect(source, 0); });
+    level.dynamics.clear();
     level.images[0].opacity = {1, 1};
     reject([&] { w::validate(level); });
     level.images.clear();

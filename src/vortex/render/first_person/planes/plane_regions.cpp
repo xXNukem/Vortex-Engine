@@ -203,6 +203,42 @@ FaceRegionIssue checkFaces(const PlanarSubdivision& graph, const PlanarFaces& to
 }
 } // namespace
 
+std::size_t RegionSet::Index::bin(double y) const {
+    const auto fraction = std::clamp((y-base)/extent,0.,1.);
+    return std::min(bins.size()-1,static_cast<std::size_t>(fraction*bins.size()));
+}
+
+void RegionSet::publish(std::vector<Region>& next) {
+    Index index;
+    std::size_t count = 0;
+    for (const auto& region : next) count += region.vertices.size();
+    if (count >= 512) {
+        double low = next.front().low.y, high = next.front().high.y;
+        for (const auto& region : next) {
+            low = std::min(low,region.low.y);
+            high = std::max(high,region.high.y);
+        }
+        index.base = low;
+        index.extent = high-low;
+        index.bins.resize(std::min<std::size_t>(256,count/16));
+        for (std::size_t i = 0; i < next.size(); ++i) {
+            const auto& region = next[i];
+            visitRings(region.vertices, region.winding, [&](Ring ring) {
+                for (std::size_t j = 0; j < ring.size(); ++j) {
+                    auto [a,b] = edge(ring,j);
+                    if (std::tie(a.y,a.x) > std::tie(b.y,b.x)) std::swap(a,b);
+                    const auto first = index.bin(a.y), last = index.bin(b.y);
+                    if (last-first > 8) index.tall.push_back({a,b,i,first});
+                    else for (auto k = first; k <= last; ++k)
+                        index.bins[k].push_back({a,b,i,first});
+                }
+            });
+        }
+    }
+    index_ = std::move(index);
+    regions_.swap(next);
+}
+
 bool RegionSet::replace(const std::vector<Contour>& contours, RegionIssue* issue) {
     const auto fail = [&](RegionIssue error) {
         if (issue) *issue = error;
@@ -234,7 +270,7 @@ bool RegionSet::replace(const std::vector<Contour>& contours, RegionIssue* issue
         }
         next.push_back({ring, bounds.low, bounds.high, direction});
     }
-    regions_.swap(next);
+    publish(next);
     if (issue) *issue = {};
     return true;
 }
@@ -299,7 +335,7 @@ bool RegionSet::replaceFaces(const PlanarSubdivision& graph, const PlanarFaces& 
                 }
             }
         }
-        regions_.swap(next);
+        publish(next);
         if (issue) *issue = {};
         return true;
     } catch (const std::length_error&) {
@@ -362,6 +398,55 @@ struct Crossings {
     const Row& row;
     bool exact;
     std::vector<Event>& events;
+
+    // Axis-aligned edges have exact monotone comparisons, even where
+    // neighbouring pixel centres round to the same binary64 coordinate.
+    void axis(Edge edge,std::size_t region,int width) {
+        const auto [a,b] = edge;
+        const auto interval = [&](double origin,double step,double lo,double hi,bool closed) {
+            const auto split = [&](double limit,auto before) {
+                if (!before(origin)) return 0;
+                if (before(std::fma(width-1,step,origin))) return width;
+                // Estimate the transition, then certify adjacent pixel centers.
+                // Repeated rounded values can move it by more than one column.
+                const double estimate = (limit-origin)/step;
+                if (estimate >= 0 && estimate < width) {
+                    const int guess = static_cast<int>(estimate);
+                    const auto test = [&](int x) { return before(std::fma(x,step,origin)); };
+                    if (test(guess)) {
+                        if (guess+1 < width && !test(guess+1)) return guess+1;
+                    } else if (guess && test(guess-1)) return guess;
+                }
+                int first = 1, past = width-1;
+                while (first < past) {
+                    const auto mid = first+(past-first)/2;
+                    if (before(std::fma(mid,step,origin))) first = mid+1;
+                    else past = mid;
+                }
+                return first;
+            };
+            const auto below = [&](double value){ return value < lo; };
+            const auto above = [&](double value){ return closed ? value > hi : value >= hi; };
+            if (step < 0) return std::pair{split(hi,above),split(lo,[&](double v){return !below(v);})};
+            return std::pair{split(lo,below),split(hi,[&](double v){return !above(v);})};
+        };
+        const auto add = [&](auto x,auto y,int delta) {
+            const int begin = std::max(x.first,y.first), end = std::min(x.second,y.second);
+            if (begin < end) {
+                events.push_back({begin,region,delta});
+                events.push_back({end,region,-delta});
+            }
+        };
+        if (a.y == b.y) {
+            const auto y = interval(row.y,row.stepY,a.y,b.y,true);
+            if (y.first < y.second) add(interval(row.x,row.stepX,a.x,b.x,true),y,1);
+            return;
+        }
+        const auto x = interval(row.x,row.stepX,a.x,b.x,true);
+        if (x.first < x.second) add(x,interval(row.y,row.stepY,a.y,b.y,true),1);
+        const auto left = row.stepX < 0 ? std::pair{x.second,width} : std::pair{0,x.first};
+        if (left.first < left.second) add(left,interval(row.y,row.stepY,a.y,b.y,false),0);
+    }
 
     void collect(Edge edge, std::size_t region, int begin, int end) {
         const auto [a, b] = edge; // Ordered by Y, then X.
@@ -453,6 +538,25 @@ bool RegionScratch::intervals(const RegionSet& regions, const Row& row, int widt
     events.clear();
     Crossings crossings{row, affine || diagonal, events};
     const auto count = selection ? selection->size() : regions.size();
+    const auto consider = [&](Point a, Point b, std::size_t i) {
+        if (a.y > high.y || b.y < low.y || std::max(a.x,b.x) < low.x) return;
+        if (a.x == b.x || a.y == b.y) crossings.axis({a,b},i,width);
+        else crossings.collect({a,b},i,0,width);
+    };
+    const auto& index = regions.index_;
+    if (!index.bins.empty() && count == regions.size()) {
+        const auto first = index.bin(low.y), last = index.bin(high.y);
+        const auto test = [&](const RegionSet::IndexedEdge& entry) {
+            const auto& region = regions.regions_[entry.region];
+            if (region.low.x <= high.x) consider(entry.a,entry.b,entry.region);
+        };
+        for (const auto& entry : index.tall) test(entry);
+        for (auto k = first; k <= last; ++k)
+            for (const auto& entry : index.bins[k])
+                if (k == first || entry.first == k) test(entry);
+        sweep(events,active,output);
+        return true;
+    }
     for (std::size_t j = 0; j < count; ++j) {
         const auto i = selection ? (*selection)[j] : j;
         const auto& region = regions.regions_[i];
@@ -462,7 +566,7 @@ bool RegionScratch::intervals(const RegionSet& regions, const Row& row, int widt
             for (std::size_t j = 0; j < ring.size(); ++j) {
                 auto [a, b] = edge(ring, j);
                 if (std::tie(a.y, a.x) > std::tie(b.y, b.x)) std::swap(a, b);
-                crossings.collect({a, b}, i, 0, width);
+                consider(a,b,i);
             }
         });
     }

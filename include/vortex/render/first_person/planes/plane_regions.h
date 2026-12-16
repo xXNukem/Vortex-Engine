@@ -68,6 +68,20 @@ private:
         Point low, high;
         int winding;
     };
+    // Large planar snapshots reuse a conservative index for horizontal
+    // ray crossings. A row can touch several bins. Long edges live once.
+    struct IndexedEdge {
+        Point a, b;
+        std::size_t region, first;
+    };
+    struct Index {
+        double base{}, extent{};
+        std::vector<std::vector<IndexedEdge>> bins;
+        std::vector<IndexedEdge> tall;
+        std::size_t bin(double y) const;
+    };
+    void publish(std::vector<Region>& next);
+    Index index_;
     std::vector<Region> regions_;
     friend struct RegionScratch;
 };
@@ -77,7 +91,39 @@ private:
 struct Surface {
     const Texture* texture = nullptr;
     Rgb fallback{};
+    const std::vector<std::uint8_t>* opacity = nullptr; // Optional binary texel coverage.
+    bool absent = false; // No fragments or depth writes.
 };
+
+// Borrow a rectangular crop from an immutable RGB texture. It fills either
+// the upper half or the complete target, behind all depth-tested geometry.
+struct Backdrop {
+    const Texture* texture = nullptr;
+    int first{}, columns{}, rows{};
+    bool full{};
+    bool valid() const {
+        return texture && validTexture(*texture) && first >= 0 && columns > 0 && rows > 0 &&
+               columns <= texture->width - first && rows <= texture->height;
+    }
+};
+
+// Resolve binary cutouts with the same world sampling in both backends.
+template<class Emit>
+void visitCoverage(const Surface& surface, const Row& row, int first, int past, double repeat, Emit emit) {
+    if (surface.absent) return;
+    if (!surface.opacity) return emit(first,past);
+    const auto& image = *surface.texture;
+    int begin = first;
+    for (int x = first; x < past; ++x) {
+        const auto texel = plane_material::coordinates(std::fma(x,row.stepX,row.x),
+            std::fma(x,row.stepY,row.y),image.width,image.height,repeat);
+        if (!(*surface.opacity)[std::size_t(texel.y)*image.width+texel.x]) {
+            if (begin < x) emit(begin,x);
+            begin = x+1;
+        }
+    }
+    if (begin < past) emit(begin,past);
+}
 
 struct RegionMaterials {
     Surface floor, ceiling;
@@ -101,6 +147,7 @@ struct RegionLayer {
     // leaving the opaque scene and cutout surfaces empty. Borrow unchanged
     // through synchronous renderWithRegions. See docs/variable-heights.md.
     const std::vector<VerticalRange>* elevations = nullptr;
+    planes::Backdrop backdrop{};
 };
 } // namespace vortex::first_person
 

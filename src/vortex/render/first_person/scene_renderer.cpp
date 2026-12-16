@@ -185,9 +185,13 @@ bool validRegionalInputs(const View& view, const SceneStyle& style, const planes
     // Test the nearest possible wall with the rasterizer's own depth clamp.
     const auto nearest = projectWall(p.height, p.focal, p.eyeHeight, view.wallHeight, 0);
     if (!std::isfinite(nearest.unclippedBottom - nearest.unclippedTop)) return false;
+    if (regions.backdrop.texture && !regions.backdrop.valid()) return false;
     for (const auto& pair : regions.materials) {
-        if ((pair.floor.texture && !validTexture(*pair.floor.texture)) ||
-            (pair.ceiling.texture && !validTexture(*pair.ceiling.texture))) return false;
+        for (auto surface : {pair.floor,pair.ceiling}) {
+            if (surface.texture && !validTexture(*surface.texture)) return false;
+            if (surface.opacity && (!surface.texture ||
+                surface.opacity->size() != surface.texture->pixels.size())) return false;
+        }
     }
     if (style.maskedWalls && !style.maskedWalls->surfaces.empty() &&
         (!style.maskedWalls->mask || !style.wallMaterial)) return false;
@@ -231,6 +235,20 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         VORTEX_MEASURE(Setup);
         pixels.resize(std::size_t(p.width) * p.height);
         fillBackground(pixels, p.width, p.height, style.ceilingColor, style.floorColor);
+        if (regions && regions->backdrop.texture) {
+            const auto& b = regions->backdrop;
+            const auto rows = b.full ? p.height : p.height - p.height/2;
+            detail::forRanges(pool,rows,16,[&](std::size_t first, std::size_t past) {
+                for (auto y = first; y < past; ++y) {
+                    const auto v = (2*y+1)*b.rows/(2u*rows);
+                    const auto* line = b.texture->pixels.data()+v*b.texture->width+b.first;
+                    for (int x = 0; x < p.width; ++x) {
+                        auto c = line[(2ull*x+1)*b.columns/(2u*p.width)];
+                        pixels[y*p.width+x] = packOpaqueRgb(c.r,c.g,c.b);
+                    }
+                }
+            });
+        }
     }
     if (requiresDepth) {
         VORTEX_MEASURE(Depth);

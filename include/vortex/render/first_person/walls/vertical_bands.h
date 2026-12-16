@@ -23,6 +23,7 @@ struct VerticalBand {
     PreparedRaySurface surface;
     double bottom, top;
     bool masked = false;
+    double u = 0, du = 1, v = 0, dv = 1; // Normalized origin and signed U / positive V extents.
 };
 
 // Append visible, non-overlapping intervals facing origin. Prepare once per

@@ -10,7 +10,8 @@ namespace vortex::world {
 // Validate a complete publication before replacing a client's prior level.
 // Throws invalid_argument on malformed storage, links or non-finite quantities.
 // Native topology (including coincident vertices) is deliberately preserved.
-inline void validate(const Level& level) {
+// Hosts may retain the topology after transferring image storage to an asset bank.
+inline void validateLayout(const Level& level, Id imageCount) {
     const auto require = [](bool condition, const char* message) {
         if (!condition) throw std::invalid_argument(message);
     };
@@ -35,17 +36,25 @@ inline void validate(const Level& level) {
         material(value.ceiling);
         require(!value.heights || value.heights->valid(), "Invalid vertical range");
     };
+    const auto& view = level.presentation;
+    require(std::isfinite(view.wallHeight) && view.wallHeight > 0 &&
+            view.eyeFraction > 0 && view.eyeFraction < 1, "Invalid presentation scale");
+    require(view.start == none || view.start < level.entities.size(), "Invalid starting entity");
+    require(view.planeRepeat >= 0 && std::isfinite(view.planeRepeat), "Invalid plane period");
+    material(view.panorama);
+    require(view.horizontalFov >= 0 && view.horizontalFov < 3.141592653589793 &&
+            view.period >= 0 && view.columns >= 0 && view.rows >= 0 &&
+            std::isfinite(view.phase), "Invalid projection or backdrop");
     properties(level.properties);
-    for (const auto& image : level.images) {
-        require(validTexture(image.rgb), "Invalid texture");
-        require(image.opacity.empty() || image.opacity.size() == image.rgb.pixels.size(), "Invalid mask");
-    }
     for (const auto& binding : level.materials) {
-        require(binding.image == none || binding.image < level.images.size(), "Invalid image reference");
+        require(binding.image == none || binding.image < imageCount, "Invalid image reference");
+        require(binding.widthFraction > 0 && binding.widthFraction <= 1, "Invalid texture span");
         properties(binding.properties);
     }
     const auto& g = level.grid;
     point(g.origin);
+    require(!g.secondaryHeights || (g.secondaryHeights->valid() && !g.secondaryHeights->solid),
+            "Invalid secondary face interval");
     require(std::isfinite(g.spacing) && g.spacing > 0 && (g.width == 0) == (g.height == 0) &&
             (!g.height || g.width <= std::numeric_limits<std::size_t>::max() / g.height) &&
             g.width * g.height == g.cells.size(), "Invalid grid");
@@ -55,6 +64,7 @@ inline void validate(const Level& level) {
     for (const auto& cell : g.cells) {
         require(cell.shape >= CellShape::empty && cell.shape <= CellShape::inset, "Invalid cell shape");
         space(cell.space);
+        require(cell.secondaryMask <= 15, "Invalid secondary sides");
         for (Id id : cell.walls) material(id);
         for (Id id : cell.secondary) material(id);
     }
@@ -89,16 +99,43 @@ inline void validate(const Level& level) {
     for (const auto& entity : level.entities) {
         point(entity.position);
         require(std::isfinite(entity.z) && std::isfinite(entity.heading), "Invalid pose");
+        require(std::isfinite(entity.height) && entity.height >= 0, "Invalid entity height");
         region(entity.region);
         material(entity.material);
         properties(entity.properties);
     }
     for (const auto& item : level.dynamics) {
+        if (item.door)
+            require(item.door->valid() && item.boundary < level.boundaries.size() &&
+                    item.door->drive.initial == item.fraction, "Invalid door mechanism");
+        require(item.frames.empty() || item.door.has_value(), "Animation has no mechanism");
+        for (auto frame : item.frames) material(frame);
         point(item.position);
         require(item.fraction >= 0 && item.fraction <= 1, "Invalid progress");
         require(item.boundary == none || item.boundary < level.boundaries.size(), "Invalid dynamic boundary");
+        for (auto id : item.fragments)
+            require(item.boundary != none && id < level.boundaries.size() && id != item.boundary,
+                    "Invalid dynamic fragment");
         require(item.entity == none || item.entity < level.entities.size(), "Invalid dynamic entity");
         properties(item.properties);
+    }
+}
+
+inline void validate(const Level& level) {
+    validateLayout(level, level.images.size());
+    const auto& view = level.presentation;
+    if (view.panorama != none) {
+        const auto id = level.materials[view.panorama].image;
+        if (id == none) throw std::invalid_argument("Missing panorama image");
+        const auto& image = level.images[id].rgb;
+        if (view.columns > image.width || view.rows > image.height ||
+            (view.period && (!view.columns || view.period - 1 > image.width - view.columns)))
+            throw std::invalid_argument("Panorama crop outside image");
+    }
+    for (const auto& image : level.images) {
+        if (!validTexture(image.rgb)) throw std::invalid_argument("Invalid texture");
+        if (!image.opacity.empty() && image.opacity.size() != image.rgb.pixels.size())
+            throw std::invalid_argument("Invalid mask");
     }
 }
 

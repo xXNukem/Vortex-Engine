@@ -195,15 +195,18 @@ bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
                 auto* z = depth + offset;
                 const auto emit = [&](const Row& row, RegionInterval span, double) {
                     const auto& pair = regions->materials[span.region];
-                    int x = span.begin;
-                    while (x < span.end) {
-                        while (x < span.end && z[x] <= row.depth) ++x;
+                    const auto& surface = row.ceiling ? pair.ceiling : pair.floor;
+                    visitCoverage(surface,row,span.begin,span.end,repeatPeriod,[&](int firstPixel,int endPixel) {
+                    int x = firstPixel;
+                    while (x < endPixel) {
+                        while (x < endPixel && z[x] <= row.depth) ++x;
                         const int first = x;
-                        while (x < span.end && z[x] > row.depth) z[x++] = row.depth;
+                        while (x < endPixel && z[x] > row.depth) z[x++] = row.depth;
                         if (x != first)
                             renderRow(pixels.data()+offset,p.width,y,row,first,x,
-                                      row.ceiling ? pair.ceiling : pair.floor,sampling,nullptr,blocks,p.lighting());
+                                      surface,sampling,nullptr,blocks,p.lighting());
                     }
+                    });
                 };
                 if (!rows.visit(camera,p,y,emit)) {
                     valid.store(false,std::memory_order_relaxed);
@@ -237,8 +240,10 @@ bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
             }
             for (const auto& span : intervals) {
                 const auto& pair = regions->materials[span.region];
-                renderRow(target, p.width, y, *row, span.begin, span.end,
-                          row->ceiling ? pair.ceiling : pair.floor, sampling, coverage, blocks, p.lighting());
+                const auto& surface = row->ceiling ? pair.ceiling : pair.floor;
+                visitCoverage(surface,*row,span.begin,span.end,repeatPeriod,[&](int a,int b) {
+                    renderRow(target,p.width,y,*row,a,b,surface,sampling,coverage,blocks,p.lighting());
+                });
             }
         }
     });

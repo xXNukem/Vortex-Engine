@@ -97,6 +97,7 @@ private:
         const auto generation=bank ? bank->generation.value() : 0;
         const bool changed=dirty_ || bank!=bank_ || generation!=generation_ || extra!=extra_ ||
             std::any_of(sources.begin(),sources.end(),missing) || (global && absent(*global)) ||
+            (regions && regions->backdrop.texture && missing({regions->backdrop.texture})) ||
             (regions && std::any_of(regions->materials.begin(),regions->materials.end(),absent)) ||
             !flats_.count(packOpaqueRgb(fallback.r,fallback.g,fallback.b)) ||
             style.planes!=planes_ || (fillMissingPlanes_ &&
@@ -131,7 +132,9 @@ private:
             slots.reserve(regions->materials.size());
             for (const auto& pair:regions->materials)
                 slots.push_back({*slot(pair.floor),*slot(pair.ceiling)});
-            return renderer.renderWithRegions(view,style,*atlas_,resolve,&context,*regions,slots,post);
+            PlaneTile background{};
+            if (regions->backdrop.texture) background = atlas_->tile(*slot({regions->backdrop.texture}));
+            return renderer.renderWithRegions(view,style,*atlas_,resolve,&context,*regions,slots,post,background);
         }
         if (global) return renderer.render(view,style,*atlas_,resolve,&context,
             atlas_->tile(*slot(global->floor)),atlas_->tile(*slot(global->ceiling)),post);
@@ -161,6 +164,7 @@ private:
         if (extra) add({extra});
         for (auto color:colors_) add({nullptr,color});
         for (const auto& s:borrowed) add(s);
+        if (regions && regions->backdrop.texture) add({regions->backdrop.texture});
         if (regions) for (const auto& pair:regions->materials) {
             add(pair.floor);
             add(pair.ceiling);

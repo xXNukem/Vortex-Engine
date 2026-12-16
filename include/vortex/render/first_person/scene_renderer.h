@@ -11,6 +11,7 @@
 #include "vortex/render/first_person/walls/paired_strip.h"
 #include "vortex/render/first_person/walls/wall_raster.h"
 #include "vortex/render/first_person/walls/vertical_bands.h"
+#include "vortex/render/first_person/walls/moving_surfaces.h"
 
 #include <array>
 #include <cmath>
@@ -173,6 +174,7 @@ struct MaskedWallLayer {
     // outside it using a texture stretched over the full viewport height.
     // Order, mask ownership and depth comparisons are unchanged.
     bool outsideOpening = false;
+    const MovingSurfaces* moving = nullptr; // Borrowed, both uniform and elevated scenes.
 };
 
 struct SceneStyle {

@@ -571,3 +571,22 @@ This mode ignores the paired strip parameters. See
 ## Ordered indexed edits
 
 [IndexedPatches](../include/vortex/core/graphics/indexed_patches.h) publishes ordered rectangular edits for immutable, equally sized indexed tiles. Keep the base, dimensions and translation policy fixed until `clear()`. Sources always read the base, including self-copies. On a changed edit sequence the host receives a borrowed candidate plus a slot for a single change or an empty optional for multiple changes. Equal pixels skip publication. If the callback throws, the previous CPU state remains available for retry. The callback owns any device rollback. Serialize writes with users of the edited catalog and upload the selected current catalog when creating a backend. See [publication tests](../tests/vortex/indexed_patches.cpp).
+
+## Regional coverage and backdrops
+
+A regional `planes::Surface` may carry a byte opacity array with one entry per texel or explicitly omit coverage. Zero reveals the background. Nonzero draws the texel. The texture and optional mask stay alive throughout the call. Both regional paths use `visitCoverage` with the same world-space sampling for binary holes. The opaque path directly emits a span. The optional `RegionLayer::backdrop` selects a validated rectangle in a resident texture. The caller computes any heading offset. CPU fills independent rows and GPU blits the atlas crop before regional composition. The GPU path does not require frame readback.
+
+For large published region sets a private index partitions edges into bounded Y ranges. Long edges are held once. Each query visits an overlapping edge once and preserves the existing ordered contact and parity rules. A subset of regions at a distinct elevation still uses its explicit selection. For horizontal and vertical edges a candidate column is certified against adjacent fused multiply-add samples. Binary search handles repeated or extreme values. The acceleration data is immutable after publication. Worker scratch remains private to each range. The dense masked-wall path also rejects candidates outside each block of 32 columns. Small scenes retain direct iteration.
+
+The plane-region suite compares indexed rows against individual point location across shared edges and both scan directions. The vertical-region suite covers masks, absent surfaces and backdrops. Validate the installed room and actual hardware backend as well as portable tests when changing this path.
+
+## Moving leaves
+
+Use [MovingSurfaces](mechanisms.md#interchange-and-rendering) to submit
+sampled door faces and caps through the depth-aware wall layer. A moving
+leaf is excluded from static opaque walls. Reuse prepared static geometry
+across motion. The existing surface and sprite paths share its depth.
+
+## Views with pitch
+
+See [Perspective surfaces](perspective.md) for oriented quads, cutouts, per-pixel depth, matching ray queries, worker reuse and separate GPU geometry and catalog revisions. This path is optional. Existing scenes continue to use their selected first-person coverage and projection policies.

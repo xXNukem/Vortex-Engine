@@ -95,6 +95,7 @@ foreach(input IN LISTS vortex_inputs)
     string(APPEND vortex_manifest "${input_hash}  ${input}\n")
 endforeach()
 string(SHA256 VORTEX_SOURCE_FINGERPRINT "${vortex_manifest}")
+set_property(TARGET vortex_cpu PROPERTY VORTEX_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt" "${vortex_manifest}")
 install(FILES docs/architecture-contract.md "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/Vortex")

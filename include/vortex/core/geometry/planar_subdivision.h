@@ -212,9 +212,39 @@ public:
                     return {Error::capacity, i, {}, it->second.input, {}};
             }
         }
+        // Broad phase for large drawings. Keep the original pair order for
+        // exact construction, diagnostics and capacity failures.
+        struct Bounds { double left, right, low, high, prefix; std::size_t source; };
+        std::vector<Bounds> order;
+        const auto bounds = [&](std::size_t i) {
+            const auto [a,b] = lines[i];
+            const auto p = inputs_[a]->p, q = inputs_[b]->p;
+            return Bounds{std::min(p.x,q.x),std::max(p.x,q.x),std::min(p.y,q.y),std::max(p.y,q.y),0,i};
+        };
+        if (lines.size() >= 128) {
+            order.reserve(lines.size());
+            for (std::size_t i = 0; i < lines.size(); ++i) order.push_back(bounds(i));
+            std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){ return a.left < b.left; });
+            double end = order.front().right;
+            for (auto& range : order) range.prefix = end = std::max(end,range.right);
+        }
+        std::vector<std::size_t> candidates;
         for (std::size_t i = 0; i < lines.size(); ++i) {
             const auto [a, b] = lines[i];
-            for (std::size_t j = i + 1; j < lines.size(); ++j) {
+            if (!order.empty()) {
+                const auto box = bounds(i);
+                candidates.clear();
+                auto it = std::lower_bound(order.begin(),order.end(),box.left,
+                    [](const auto& entry,double x){ return entry.prefix < x; });
+                for (; it != order.end() && it->left <= box.right; ++it) {
+                    if (it->source > i && it->right >= box.left && it->high >= box.low && it->low <= box.high)
+                        candidates.push_back(it->source);
+                }
+                std::sort(candidates.begin(),candidates.end());
+            }
+            const auto count = order.empty() ? lines.size()-i-1 : candidates.size();
+            for (std::size_t n = 0; n < count; ++n) {
+                const auto j = order.empty() ? i+1+n : candidates[n];
                 const auto [c, d] = lines[j];
                 if (segmentContact(inputs_[a]->p, inputs_[b]->p, inputs_[c]->p, inputs_[d]->p)
                     != SegmentContact::crossing) continue;

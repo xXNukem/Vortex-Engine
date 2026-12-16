@@ -21,6 +21,16 @@ public:
         level.boundaries.push_back({{{0, 0}, {8, 0}}, tile, tile, 0});
         level.entities.push_back({"Float", {1.5, 2}, 1, 0, 0, tile});
         level.dynamics.push_back({"Tide", {1.5, 2}, .75, vortex::world::none, 0, {{"period", 3.5}}});
+        auto& gate = level.dynamics.emplace_back();
+        gate.kind = "Shutter";
+        gate.position = {4,0};
+        gate.boundary = 0;
+        auto& door = gate.door.emplace();
+        door.frame = level.boundaries.front().line;
+        door.motion = vortex::world::Motion::splitVertical;
+        door.bottom = -2;
+        door.top = 8;
+        door.thickness = .05;
         return level;
     }
 };

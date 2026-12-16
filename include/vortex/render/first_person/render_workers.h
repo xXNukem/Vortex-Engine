@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace vortex::detail { class WorkerPool; }
+namespace vortex::perspective { struct Frame; }
 
 namespace vortex::first_person {
 
@@ -59,6 +60,7 @@ public:
                               std::size_t atlasSize);
 
 private:
+    friend struct vortex::perspective::Frame;
     std::unique_ptr<detail::WorkerPool> pool_;
 };
 

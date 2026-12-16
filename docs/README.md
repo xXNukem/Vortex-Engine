@@ -8,8 +8,10 @@ The optional `Vortex::GPU` component provides hardware-accelerated rendering and
 |:--|:--|
 | [Architecture and ownership](architecture.md) | Library boundaries, data flow, application responsibilities and lifetime rules |
 | [ARCH-022](arch-022.md) | Read-only level catalogs, providers, inspection and shared systems across three clients |
+| [Moving geometry](mechanisms.md) | Door clocks, pose, grouped activation, swept obstruction and dynamic rendering |
 | [Planar subdivision](planar-subdivision.md) | Core segment intersections, shared vertices and fragment provenance |
 | [C++17 maintenance guide](cpp17.md) | Style, ownership, portability, diagnostic tools and review workflow |
+| [Perspective surfaces and level sessions](perspective.md) | Pitched views, depth, ray queries, resident batches and optional native sessions |
 | [Rendering](rendering.md) | Scene setup, rays, surfaces, textures, sprites, depth, planes and post-processing, with a compilable example |
 | [Audio](audio.md) | PCM, voices, loops, optional FM synthesis, sample rates, mixer control and SDL3 playback |
 | [SDL3 input](input.md) | Optional keyboard and mouse input, context changes, focus, capture and host ownership |

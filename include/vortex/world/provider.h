@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vortex/world/level.h"
+#include "vortex/world/trial.h"
 
 #include <filesystem>
 #include <memory>
@@ -15,5 +16,7 @@ using OpenLevelSource = std::unique_ptr<LevelSource>(const std::filesystem::path
 struct Provider {
     std::string_view name;
     OpenLevelSource* open;
+    std::string_view label{};
+    bool directory = false;
 };
 }

@@ -99,3 +99,39 @@ Each timing is the median of eight alternating paired Release runs, in milliseco
 | Z Reactor 2, 300 frames | 0.1969 | 0.1989 | 0.4866 | 0.4858 |
 
 Use `vortex_render_benchmark time 90 dense 4` and the non-warmup median of total time. I uses the arrival benchmark with planes and fisheye, 60 frames and the median queue time excluding present. Metal submission varied with the window system. W uses `video_benchmark` with `--no-present`, including scene and HUD. Z uses the executable's frame timer with capture and muted audio. These timers cover different work. Per-backend before/after BMPs matched byte for byte in the three measured scenes. I's RGB cross-backend comparison also matched all 2304000 pixels. Measurements of the smallest engine scene varied by about 0.0014 ms. No consistent large slowdown was observed.
+
+## External hosts and source presentation
+
+The [level contract](../include/vortex/world/level.h) also serves separately built tools. A provider can implement `title(ordinal)` to enumerate levels without decoding each snapshot. Its descriptor identifies whether the original location is a directory or a file. The default title is a one-based level number. New attributes are appended with defaults. Rebuild consumers when the snapshot layout changes.
+
+- `Presentation` declares native wall height, axis direction, initial entity, eye fraction, horizontal field of view in radians, plane repeat in world units and an optional backdrop material. A nonzero panorama period advances the left column with heading and phase. A full backdrop covers both halves. Use a valid rectangular crop and provide enough margin for the period.
+- A material can declare a billboard role, pixel anchor and visible horizontal fraction for padded wall images. Aliases share decoded storage by image ordinal. Entities preserve absolute Z, heading, height and flips. A zero height delegates sizing to the consumer.
+- Directed boundaries distinguish an opening from its current obstruction. A dynamic element can drive a primary boundary and further `fragments`, or reference an entity. Progress is descriptive. All state transitions stay with the owner of the simulation.
+- `Grid::secondaryHeights` describes an absolute decorative interval independent of the primary cell shape. `visitSecondaryFaces` emits each exposed cardinal side with material and cell ordinal. Bit positions in `secondaryMask` follow `CellSide`. The exterior lies on the left in native coordinates. Reverse the facing when reflecting the coordinate space.
+- Use `validate` before transferring image storage. A host retaining immutable metadata separately can call `validateLayout` with the original image count and validate the relocated resources through its own catalog.
+
+### Binding a provider
+
+Implement `open(const std::filesystem::path&)` in a namespace matching the target name. Link the provider against the public SDK and declare its static dependencies in link order. The [synthetic example](../examples/inspect/CMakeLists.txt) exercises the same path.
+
+```cmake
+vortex_add_level_provider(example_source source.cpp native_reader)
+vortex_export_level_provider(example_source "Example" FILE native_reader Vortex::Core)
+```
+
+Include the generated `example_source-Release.cmake` in a trusted host build using the same installed package. The descriptor names local archives and appends the imported target to `VORTEX_LEVEL_PROVIDERS`. Run `vortex_bind_level_providers(host ${VORTEX_LEVEL_PROVIDERS})` and include `providers.h` from that target. The generated registry supplies a key, factory, display name and path type. The descriptors compare the source fingerprint when published by this SDK. Match target ABI, architecture, toolchain and configuration separately. Resource locations remain runtime inputs. No archive or original resource is embedded in the engine package.
+
+ARCH-013 and ARCH-014 review for these additions is **COMPLIANT**. Core owns the portable declarations and validation. Providers own native I/O, interpretation and simulation policy. The host owns mutable representations, UI and persistence. Portable rendering stays with CPU and GPU. `vortex_world_queries` exercises grid exposure and invalid references. The example and external hosts test registration, independent lifetime and source substitution.
+
+## Optional typed motion
+
+A dynamic record can describe a [door](mechanisms.md) with its own closed
+frame, travel, grouping and optional material frames. The original boundary,
+fragment, entity and property links remain available independently. Validation
+checks the snapshot progress against the mechanism and checks material
+references. The independent provider in `examples/inspect` exercises both
+record forms. The host chooses how to edit, store or run a snapshot.
+
+## Optional native execution
+
+The [level session contract](perspective.md#arch-022-execution-extension) lets a source validate and bind temporary, source-indexed changes. Capture and playback use the consumer executable. An unsupported provider can keep the default empty response. Rebuild providers and hosts against the same installed headers.

@@ -202,7 +202,7 @@ foreach(system indexed_runs timeline pointer indexed_text display_layout map_vie
     add_test(NAME vortex_${system} COMMAND vortex_${system})
 endforeach()
 
-foreach(system light_field opening_system actor_system flight_system ray_world scene_resources tabulated_walls)
+foreach(system mechanisms light_field opening_system actor_system flight_system ray_world scene_resources tabulated_walls)
     add_executable(vortex_${system} ${system}.cpp)
     target_link_libraries(vortex_${system} PRIVATE Vortex::CPU)
     set_target_properties(vortex_${system} PROPERTIES CXX_EXTENSIONS NO)
@@ -226,3 +226,7 @@ add_test(NAME vortex_inspector COMMAND vortex_inspector synthetic all)
 add_executable(vortex_indexed_patches indexed_patches.cpp)
 target_link_libraries(vortex_indexed_patches PRIVATE Vortex::Core)
 add_test(NAME vortex_indexed_patches COMMAND vortex_indexed_patches)
+
+add_executable(vortex_perspective perspective.cpp)
+target_link_libraries(vortex_perspective PRIVATE Vortex::CPU)
+add_test(NAME vortex_perspective COMMAND vortex_perspective)

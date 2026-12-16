@@ -33,7 +33,8 @@ public:
     struct RegionSlots { std::size_t floor, ceiling; };
     bool renderWithRegions(const first_person::View&, const first_person::SceneStyle&, const Materials&,
                            ResolveWall, const void* context, const planes::RegionLayer&,
-                           const std::vector<RegionSlots>&, FisheyeEffect::Settings);
+                           const std::vector<RegionSlots>&, FisheyeEffect::Settings,
+                           PlaneTile background = {});
     // Changes only after replacing the resident sprite bank set.
     std::uint64_t spriteAtlasGeneration() const { return atlasGeneration_; }
     void clearPaint() { paint.clear(); }
@@ -41,7 +42,8 @@ public:
 private:
     bool renderScene(const first_person::View&, const first_person::SceneStyle&, const Materials&,
                      ResolveWall, const void*, PlaneTile, PlaneTile, FisheyeEffect::Settings,
-                     const std::vector<Planes::Group>*, bool elevated = false);
+                     const std::vector<Planes::Group>*, bool elevated = false,
+                     PlaneTile background = {}, bool full = false);
     std::unique_ptr<Materials> flatFloor;
     std::uint32_t flatFloorColor{};
     void collectBanks(const first_person::SceneStyle&);

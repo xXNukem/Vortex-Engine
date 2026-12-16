@@ -165,9 +165,17 @@ bool SceneRenderer::render(const first_person::View& v,const first_person::Scene
 bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_person::SceneStyle& style,
                                       const Materials& atlas,ResolveWall resolve,const void* context,
                                       const planes::RegionLayer& layer,const std::vector<RegionSlots>& slots,
-                                      FisheyeEffect::Settings settings) {
+                                      FisheyeEffect::Settings settings, PlaneTile background) {
     if (!first_person::validRegionalInputs(v,style,layer) || slots.size()!=layer.geometry.size())
         return SDL_SetError("Invalid regional scene or material count");
+    const auto& backdrop = layer.backdrop;
+    if (backdrop.texture) {
+        if (!atlas.contains(background) || background.width != Uint32(backdrop.texture->width) ||
+            background.height != Uint32(backdrop.texture->height)) return SDL_SetError("Invalid backdrop tile");
+        background.x += backdrop.first;
+        background.width = backdrop.columns;
+        background.height = backdrop.rows;
+    } else background = {};
     for (const auto& pair:slots)
         if (pair.floor>=atlas.tileCount() || pair.ceiling>=atlas.tileCount())
             return SDL_SetError("Unknown regional atlas slot");
@@ -175,6 +183,15 @@ bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_pe
     const auto& p=v.projection;
     const planes::Projection projection{p.width,p.height,v.planeAndSpriteFocal,p.eyeHeight,
                                         v.wallHeight,v.light,v.lightField};
+    const auto append = [&](Planes::Group& group, const planes::Row& row, planes::RegionInterval run,int y) {
+        const auto& materials = layer.materials[run.region];
+        const auto& surface = row.ceiling ? materials.ceiling : materials.floor;
+        planes::visitCoverage(surface,row,run.begin,run.end,style.planeRepeat,[&](int first,int past) {
+            planes::visitLightSpans(row,first,past,projection.lighting(),[&](int a,int b,unsigned gain) {
+                group.spans.push_back({Uint32(a),Uint32(b),Uint32(y),gain});
+            });
+        });
+    };
     // Ownership is disjoint before depth testing. Group even nonadjacent runs
     // using the same atlas slot, independent of region and side.
     if (layer.elevations) {
@@ -189,39 +206,36 @@ bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_pe
                 const auto index=indices.emplace(std::make_pair(id,distance),groups.size());
                 if (index.second) groups.push_back({atlas.tile(id),{},distance});
                 auto& group=groups[index.first->second];
-                planes::visitLightSpans(row,run.begin,run.end,projection.lighting(),[&](int a,int b,unsigned gain) {
-                    group.spans.push_back({Uint32(a),Uint32(b),Uint32(y),gain});
-                });
+                append(group,row,run,y);
             };
             if (!rows.visit(v.camera,projection,y,emit))
                 return SDL_SetError("Invalid elevated projection at row %d",y);
         }
-        return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups,true);
+        return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups,true,background,backdrop.full);
     }
     std::vector<Planes::Group> groups(atlas.tileCount());
+    planes::RegionScratch scratch;
     std::vector<planes::RegionInterval> intervals;
     for (int y=0;!slots.empty() && y<p.height;++y) {
         if (p.height%2 && y==p.height/2) continue;
         const auto row=planes::projectRow(v.camera,projection,y);
-        if (!row || !planes::regionIntervals(layer.geometry,*row,p.width,intervals))
+        if (!row || !scratch.intervals(layer.geometry,*row,p.width,intervals))
             return SDL_SetError("Regional projection failed at row %d",y);
         for (const auto& run:intervals) {
             const auto& pair=slots[run.region];
             const auto id=row->ceiling ? pair.ceiling : pair.floor;
             auto& group=groups[id];
             group.tile=atlas.tile(id);
-            planes::visitLightSpans(*row,run.begin,run.end,projection.lighting(),[&](int a,int b,unsigned gain) {
-                group.spans.push_back({Uint32(a),Uint32(b),Uint32(y),gain});
-            });
+            append(group,*row,run,y);
         }
     }
-    return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups);
+    return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups,false,background,backdrop.full);
 }
 
 bool SceneRenderer::renderScene(const first_person::View& v,const first_person::SceneStyle& style,
                                 const Materials& atlas,ResolveWall resolve,const void* context,
                                 PlaneTile floor,PlaneTile ceiling,FisheyeEffect::Settings settings,
-                                const std::vector<Planes::Group>* groups,bool elevated) {
+                                const std::vector<Planes::Group>* groups,bool elevated,PlaneTile background,bool full) {
     const auto& p=v.projection;
     if (!groups && style.maskedWalls && style.maskedWalls->bands)
         return SDL_SetError("Vertical bands require regional elevations");
@@ -254,7 +268,7 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
     const bool floorCovered=floor.width && floor.height && p.eyeHeight>0 &&
         style.planeRepeat>0 && std::isfinite(style.planeRepeat) &&
         v.planeAndSpriteFocal>0 && std::isfinite(v.planeAndSpriteFocal);
-    const bool fillFloor=!floorCovered && style.floorColor!=style.ceilingColor && height>1;
+    const bool fillFloor=!full && !floorCovered && style.floorColor!=style.ceilingColor && height>1;
     if(fillFloor && (!flatFloor || flatFloorColor!=style.floorColor)) {
         auto candidate=std::make_unique<Materials>(device);
         if(!candidate->initializeSamples(1,1,{style.floorColor})) return false;
@@ -294,6 +308,24 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
         SDL_BlitGPUTexture(cmd,&fill);
         color.cycle=false;
         color.load_op=SDL_GPU_LOADOP_LOAD;
+    }
+    if (background.width) {
+        if (color.load_op == SDL_GPU_LOADOP_CLEAR &&
+            !recordRenderPass(cmd,color,nullptr,[](SDL_GPURenderPass*){})) return cancel();
+        SDL_GPUBlitInfo fill{};
+        fill.source.texture = atlas.binding().texture;
+        fill.source.x = background.x;
+        fill.source.y = background.y;
+        fill.source.w = background.width;
+        fill.source.h = background.height;
+        fill.destination.texture = color.texture;
+        fill.destination.w = width;
+        fill.destination.h = full ? height : height-height/2;
+        fill.load_op = SDL_GPU_LOADOP_LOAD;
+        fill.filter = SDL_GPU_FILTER_NEAREST;
+        SDL_BlitGPUTexture(cmd,&fill);
+        color.cycle = false;
+        color.load_op = SDL_GPU_LOADOP_LOAD;
     }
     SDL_GPUDepthStencilTargetInfo z{};
     z.texture = depth;
