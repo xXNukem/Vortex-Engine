@@ -17,6 +17,9 @@ public:
         vortex::world::Level level;
         level.name = "Tidal station";
         const auto tile = level.addMaterial("Mosaic", {2, 1, {{24, 72, 81}, {112, 221, 193}}});
+        const auto alternate=level.addMaterial("Foam", {2,1,{{97,208,255},{75,140,172}}});
+        using namespace vortex::animation;
+        level.animations.emplace(tile,Clip({{Id(tile),100000},{Id(alternate),200000}}));
         auto& room = level.regions.emplace_back();
         room.vertices = {{0, 0}, {8, 0}, {0, 6}};
         room.polygons.push_back({{0, 1, 2}});

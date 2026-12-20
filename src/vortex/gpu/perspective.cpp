@@ -11,7 +11,8 @@ namespace {
 using namespace perspective;
 using Row=std::array<float,4>;
 Row pack(Vector v,double extra=0) { return {float(v.x),float(v.y),float(v.z),float(extra)}; }
-struct Instance { Row p[4],v; Tile tile; Uint32 tag; float depthScale; Uint32 face; };
+struct Instance { Row p[4],v; float depthScale; Uint32 face; };
+struct Selection { Tile tile; Uint32 tag; };
 struct View { Row eye,forward,right,up; Uint32 tags[4]; };
 constexpr auto format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 SDL_GPUShader* shader(SDL_GPUDevice* device,bool fragment) {
@@ -45,13 +46,16 @@ SDL_GPUGraphicsPipeline* pipeline(SDL_GPUDevice* device,bool overlays) {
         SDL_GPUGraphicsPipelineCreateInfo info{};
         info.vertex_shader=vs;
         info.fragment_shader=fs;
-        SDL_GPUVertexBufferDescription buffer{0,sizeof(Instance),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
+        SDL_GPUVertexBufferDescription buffers[]={
+            {0,sizeof(Instance),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0},
+            {1,sizeof(Selection),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0}};
         SDL_GPUVertexAttribute attributes[8]{};
-        for (Uint32 i=0;i<6;++i)
-            attributes[i]={i,0,i==5?SDL_GPU_VERTEXELEMENTFORMAT_UINT4:SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,i*16};
+        for (Uint32 i=0;i<5;++i)
+            attributes[i]={i,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,i*16};
+        attributes[5]={5,1,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,0};
         attributes[6]={6,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,offsetof(Instance,depthScale)};
         attributes[7]={7,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT,offsetof(Instance,face)};
-        info.vertex_input_state={&buffer,1,attributes,8};
+        info.vertex_input_state={buffers,2,attributes,8};
         info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.target_info=detail::colorTarget(&color,true);
         info.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_BACK;
@@ -84,7 +88,16 @@ struct Buffer {
 }
 struct Perspective::State {
     SDL_GPUDevice* device;
-    Buffer pixels,world,actors,probes;
+    Uploads totals;
+    Buffer pixels,world,actors,probes,worldTiles,actorTiles;
+    std::vector<Selection> selections;
+    bool select(SDL_GPUCommandBuffer* cmd,Buffer& buf,const Batch& batch) {
+        if (batch.size()>UINT32_MAX/sizeof(Selection)) return SDL_SetError("Too many tile bindings");
+        selections.clear();
+        selections.reserve(batch.size());
+        for (const auto& q:batch) selections.push_back({q.tile,q.tag});
+        return buf.send(cmd,selections.data(),selections.size()*sizeof(Selection),SDL_GPU_BUFFERUSAGE_VERTEX);
+    }
     const lighting::Map* active{};
     Uint32 firstActor{};
     std::uint64_t patchRevision{};
@@ -92,7 +105,7 @@ struct Perspective::State {
     SDL_GPUGraphicsPipeline* program{};
     Uint32 width{},height{};
     std::vector<Instance> staging;
-    explicit State(SDL_GPUDevice* d):device(d),pixels{d},world{d},actors{d},probes{d} {}
+    explicit State(SDL_GPUDevice* d):device(d),pixels{d},world{d},actors{d},probes{d},worldTiles{d},actorTiles{d} {}
     ~State() {
         if (color) SDL_ReleaseGPUTexture(device,color);
         if (depth) SDL_ReleaseGPUTexture(device,depth);
@@ -159,9 +172,7 @@ struct Perspective::State {
         for (std::size_t i=0;i<batch.size();++i) {
             auto& out=staging[i];
             const auto& q=batch[i];
-            out.tile=q.tile;
             out.face=offset+Uint32(i);
-            out.tag=q.tag;
             out.depthScale=q.depthScale();
             for (int j=0;j<4;++j) {
                 const auto& v=q.corners[j];
@@ -174,6 +185,7 @@ struct Perspective::State {
 };
 Perspective::Perspective(SDL_GPUDevice* device):state_(std::make_unique<State>(device)) {}
 Perspective::~Perspective()=default;
+Perspective::Uploads Perspective::uploads() const { return state_->totals; }
 SDL_GPUTexture* Perspective::target() const { return state_->color; }
 bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64_t images,
                          const Batch& fixed,std::uint64_t geometry,const Batch& moving,
@@ -183,6 +195,7 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
     if (!s.device || !valid(camera.width) || !valid(camera.height) || !(camera.focal>0))
         return SDL_SetError("Invalid perspective view");
     if (!s.prepare(Uint32(camera.width),Uint32(camera.height),catalog.overlayStart!=UINT32_MAX)) return false;
+    auto totals=s.totals;
     const auto ok=detail::submitCommands(s.device,[&](auto* cmd){
         const Uint32 empty=0;
         const auto& data=catalog.rgba;
@@ -197,6 +210,18 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
                        std::max<std::size_t>(1,data.size())*4,SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ)) return false;
         }
         if (s.firstActor!=fixed.size()) s.actors.revision.reset();
+        const auto select=[&](Buffer& tiles,const Batch& batch,bool changed) {
+            if (!changed && tiles.revision==catalog.selectionRevision) return true;
+            if (batch.empty()) return true;
+            ++totals.bindings;
+            totals.bindingBytes+=batch.size()*sizeof(Selection);
+            return s.select(cmd,tiles,batch);
+        };
+        totals.catalogs+=!same;
+        totals.geometry+=s.world.revision!=geometry && !fixed.empty();
+        totals.moving+=s.actors.revision!=motion && !moving.empty();
+        if (!select(s.worldTiles,fixed,s.world.revision!=geometry) ||
+            !select(s.actorTiles,moving,s.actors.revision!=motion)) return false;
         if (!s.lightingData(cmd,tint.lighting) || !s.upload(cmd,s.world,fixed,geometry) ||
             !s.upload(cmd,s.actors,moving,motion,Uint32(fixed.size()))) return false;
         SDL_GPUColorTargetInfo targetInfo{};
@@ -216,20 +241,22 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
             SDL_BindGPUGraphicsPipeline(pass,s.program);
             SDL_GPUBuffer* buffers[]={s.pixels.gpu,tint.lighting && s.probes.gpu?s.probes.gpu:s.pixels.gpu};
             SDL_BindGPUFragmentStorageBuffers(pass,0,buffers,2);
-            const auto draw=[&](Buffer& b,const Batch& batch) {
+            const auto draw=[&](Buffer& b,Buffer& tiles,const Batch& batch) {
                 if (batch.empty()) return;
-                const SDL_GPUBufferBinding binding{b.gpu,0};
-                SDL_BindGPUVertexBuffers(pass,0,&binding,1);
+                const SDL_GPUBufferBinding binding[]={{b.gpu,0},{tiles.gpu,0}};
+                SDL_BindGPUVertexBuffers(pass,0,binding,2);
                 SDL_DrawGPUPrimitives(pass,6,Uint32(batch.size()),0,0);
             };
-            draw(s.world,fixed);
-            draw(s.actors,moving);
+            draw(s.world,s.worldTiles,fixed);
+            draw(s.actors,s.actorTiles,moving);
         });
     });
     if (ok) {
+        s.totals=totals;
         s.firstActor=Uint32(fixed.size());
         s.active=tint.lighting;
         if (s.active) s.probes.revision=s.active->revision;
+        s.worldTiles.revision=s.actorTiles.revision=catalog.selectionRevision;
         s.patchRevision=catalog.patchRevision;
         s.pixels.revision=images; s.world.revision=geometry; s.actors.revision=motion; }
     return ok;

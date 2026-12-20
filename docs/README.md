@@ -31,3 +31,5 @@ The examples here are based on the public headers and independent consumers revi
 [Spatial lighting](lighting.md) covers the portable source model, temporal curves, visibility, per-surface response, perspective lighting, installed client, legacy exposure adapter and benchmarks.
 
 [ARCH-023 consolidation](arch-023-final.md) covers SDK identity, consumer validation, effect budgets and CPU/GPU frame diagnostics.
+
+See [Image sequences](image-animation.md) for shared playback, integer clocks, resident frames and the C++17 consumer.

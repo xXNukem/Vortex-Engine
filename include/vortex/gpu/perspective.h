@@ -15,6 +15,11 @@ public:
     bool render(const perspective::Camera&,const perspective::Catalog&,std::uint64_t catalogRevision,
                 const perspective::Batch& fixed,std::uint64_t fixedRevision,
                 const perspective::Batch& moving,std::uint64_t motionRevision,perspective::Tint={});
+    // Lifetime counters for successfully submitted buffers (excluding patches).
+    struct Uploads {
+        std::uint64_t catalogs{},geometry{},moving{},bindings{},bindingBytes{};
+    };
+    Uploads uploads() const;
     SDL_GPUTexture* target() const;
 private:
     struct State;

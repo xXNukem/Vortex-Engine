@@ -220,6 +220,7 @@ struct Field::State {
     std::vector<Face> faces;
     Index index, actors;
     std::optional<Id> fixedRevision;
+    Id selectionRevision{};
     std::size_t fixedCount{}, fixedMaterials{};
     template <class Callback> void visit(const Box& box, const Callback& callback) const {
         index.visit(box, callback);
@@ -231,6 +232,10 @@ struct Field::State {
     std::map<std::pair<Id, Id>, Contribution> cache;
     std::vector<std::vector<Contribution*>> inputs;
     std::vector<Patch> jobs;
+    // Serial scratch for the visibility key. Copy only on a cache miss,
+    // keeping each queued patch independent until all workers have joined.
+    std::vector<std::size_t> candidates;
+    std::size_t queued{};
     std::vector<unsigned char> dirty, pending;
     std::map<Id, Geometry> shapes;
     std::map<Id, Color> energies;
@@ -256,6 +261,30 @@ struct Field::State {
         faces.reserve(fixed.size() + moving.size());
         std::map<std::tuple<unsigned, unsigned, unsigned>, Id> masks;
         std::map<Id, unsigned> occurrences;
+        const auto signature = [&](const Face& f) {
+            const auto t = f.q.tile;
+            if (t.width && (!t.height || t.start > atlas.rgba.size() ||
+                            std::uint64_t(t.width) * t.height > atlas.rgba.size() - t.start))
+                throw std::invalid_argument("Invalid light mask tile");
+            auto it = masks.try_emplace({t.start, t.width, t.height}, 0);
+            if (it.second) {
+                auto& hash = it.first->second;
+                for (std::size_t k = 0; k < std::size_t(t.width) * t.height; ++k)
+                    if (!(atlas.rgba[t.start + k] & 255)) mix(hash, k + 1);
+                if (hash) {
+                    mix(hash, t.width);
+                    mix(hash, t.height);
+                }
+            }
+            Id stamp = f.key;
+            if (it.first->second) {
+                mix(stamp, it.first->second);
+                for (const auto& v : f.q.corners)
+                    mixPoint(stamp, {v.u, v.v, 0});
+            }
+            mixPoint(stamp, {f.policy.response.transmission.r, f.policy.response.transmission.g, f.policy.response.transmission.b});
+            return stamp;
+        };
         const auto append = [&](const Batch& batch, Index& tree, Id domain) {
             occurrences.clear();
             const auto first = faces.size();
@@ -277,27 +306,7 @@ struct Field::State {
                 mix(f.key, rule.billboard);
                 mix(f.key, occurrences[f.key]++);
                 if (m.cast && !rule.billboard && !(m.transmission == white)) {
-                    const auto t = q.tile;
-                    if (t.width && (!t.height || t.start > atlas.rgba.size() ||
-                                    std::uint64_t(t.width) * t.height > atlas.rgba.size() - t.start))
-                        throw std::invalid_argument("Invalid light mask tile");
-                    auto it = masks.try_emplace({t.start, t.width, t.height}, 0);
-                    if (it.second) {
-                        auto& hash = it.first->second;
-                        for (std::size_t k = 0; k < std::size_t(t.width) * t.height; ++k)
-                            if (!(atlas.rgba[t.start + k] & 255)) mix(hash, k + 1);
-                        if (hash) {
-                            mix(hash, t.width);
-                            mix(hash, t.height);
-                        }
-                    }
-                    f.mask = f.key;
-                    if (it.first->second) {
-                        mix(f.mask, it.first->second);
-                        for (const auto& v : c)
-                            mixPoint(f.mask, {v.u, v.v, 0});
-                    }
-                    mixPoint(f.mask, {m.transmission.r, m.transmission.g, m.transmission.b});
+                    f.mask = signature(f);
                 }
                 if (!(m.emission == Color{})) {
                     Light l;
@@ -334,6 +343,27 @@ struct Field::State {
             changedMasks->add(box.lo);
             changedMasks->add(box.hi);
         };
+        if (shared && selectionRevision!=atlas.selectionRevision) {
+            for (std::size_t i=0;i<fixedCount;++i) {
+                auto& f=faces[i];
+                const auto t=fixed[i].tile;
+                auto& old=f.q.tile;
+                if (old.start==t.start && old.width==t.width && old.height==t.height) continue;
+                if (!f.mask) {
+                    old = t; // visible() can also query non-shadow-casting faces.
+                    continue;
+                }
+                // Keep the receiver key, static BVH and light probes. Only
+                // contributions crossing a changed cutout can be stale.
+                old = t;
+                const auto stamp = signature(f);
+                if (f.mask != stamp) {
+                    f.mask = stamp;
+                    include(f.box);
+                }
+            }
+        }
+        selectionRevision=atlas.selectionRevision;
         // Include both ends of a move, including disappearing leaves. Reordering
         // or a changed count only makes the bounds more conservative.
         for (std::size_t k = 0; k < std::max(movingMasks.size(), nextMasks.size()); ++k) {
@@ -375,7 +405,8 @@ struct Field::State {
             if (memory > settings.cacheBytes)
                 throw std::length_error("Light cache budget reached. Increase spacing.");
             auto& entry = cache[{light.id, f.key}];
-            Patch p{i, e, &entry, {}, light.softness > 0 ? 4u : 1u};
+            const unsigned taps = light.softness > 0 ? 4u : 1u;
+            candidates.clear();
             Id key = f.key;
             if (reuseVisibility && !moved && entry.samples.size() == count) {
                 // Both the light geometry and this receiver key are unchanged.
@@ -396,14 +427,14 @@ struct Field::State {
                     const auto& other = faces[k];
                     if (k == i || !other.mask || !other.box.meets(b)) return;
                     if (dot(light.position - other.q.corners[0].position, other.normal) < -r) return;
-                    p.blockers.push_back(k);
+                    candidates.push_back(k);
                 });
-                std::sort(p.blockers.begin(), p.blockers.end());
-                for (auto k : p.blockers)
+                std::sort(candidates.begin(), candidates.end());
+                for (auto k : candidates)
                     mix(key, faces[k].mask);
             }
             if (moved || entry.key != key || entry.samples.size() != count) {
-                if (settings.work && stats.rays && stats.rays + count * p.taps > settings.work) {
+                if (settings.work && stats.rays && stats.rays + count * taps > settings.work) {
                     ++stats.pending;
                     pending[i] = 1;
                     dirty[i] = true;
@@ -411,8 +442,14 @@ struct Field::State {
                 }
                 entry.samples.resize(count);
                 entry.key = key;
-                stats.rays += count * p.taps;
-                jobs.push_back(std::move(p));
+                stats.rays += count * taps;
+                if (queued == jobs.size()) jobs.push_back({i, e, &entry, {}, taps});
+                auto& job = jobs[queued++];
+                job.face = i;
+                job.source = e;
+                job.result = &entry;
+                job.taps = taps;
+                job.blockers.assign(candidates.begin(), candidates.end());
                 ++stats.misses;
                 dirty[i] = true;
             } else
@@ -525,7 +562,11 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
     if (rebuild) {
         s.revision.reset();
         s.stats = {};
-        s.jobs.clear();
+        s.queued = 0;
+        if (reset && !shared) {
+            s.jobs.clear();
+            s.candidates.clear();
+        }
         s.pending.assign(count, 0);
         s.inputs.resize(count);
         for (auto& list : s.inputs)
@@ -543,6 +584,7 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
                       settings, memory, reuseVisibility);
             next.emplace(l.id, l);
         }
+        s.jobs.erase(s.jobs.begin() + s.queued, s.jobs.end());
         for (auto it = s.cache.begin(); it != s.cache.end();) {
             if (!it->second.used) {
                 if (it->second.index < count) s.dirty[it->second.index] = 1;

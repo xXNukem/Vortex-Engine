@@ -28,6 +28,8 @@ struct Catalog {
     // First catalog word containing straight-alpha surface overlays. Draw
     // these after their opaque receivers. The default retains binary masks.
     std::uint32_t overlayStart = UINT32_MAX;
+    // Bump after changing only the tile descriptors of a published batch.
+    std::uint64_t selectionRevision{};
     Tile append(const Texture&,const std::vector<std::uint8_t>& mask={});
     std::uint32_t sample(Tile,double u,double v) const;
 };

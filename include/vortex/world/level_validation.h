@@ -28,6 +28,14 @@ inline void validateLayout(const Level& level, Id imageCount) {
     const auto material = [&](Id id) {
         require(id == none || id < level.materials.size(), "Invalid material reference");
     };
+    for (const auto& entry:level.animations) {
+        require(entry.first<level.materials.size() && level.materials[entry.first].image<imageCount,
+                "Invalid animated material");
+        for (auto frame:entry.second.frames())
+            require(frame.image<level.materials.size() && level.materials[frame.image].image<imageCount &&
+                    level.materials[entry.first].billboard==level.materials[frame.image].billboard,
+                    "Invalid animation frame image");
+    }
     const auto region = [&](Id id) {
         require(id == none || id < level.regions.size(), "Invalid region reference");
     };

@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include "vortex/core/geometry/cell.h"
 #include "vortex/core/geometry/vertical_range.h"
@@ -142,6 +143,9 @@ struct Level {
     std::vector<Material> materials{};
     std::vector<Image> images{};
     Presentation presentation{};
+    // Optional source clips. Keys and frame image IDs refer to material slots.
+    // Always use the raw image in that slot, never recursively sample a clip.
+    std::map<Id,animation::Clip> animations{};
 
     // Append a decoded material. Aliases may reference an existing image directly.
     Id addMaterial(std::string label, Texture image, Properties metadata = {}) {

@@ -19,7 +19,7 @@ private:
     SDL_Renderer* owner_{};
     using RenderKey = std::tuple<double, double, double, double, double, double, double, double, double,
                                  double, double, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t,
-                                 std::uint32_t, std::uint32_t, Backend>;
+                                 std::uint32_t, std::uint32_t, Backend, std::uint64_t>;
     std::optional<RenderKey> rendered_;
 
 public:
@@ -50,7 +50,7 @@ public:
                             view.forward.x, view.forward.y, view.forward.z,
                             view.right.x,   view.right.y,   geometry,
                             motion,         images,         tint.lighting ? tint.lighting->revision : 0,
-                            tint.hover,     tint.selected,  backend};
+                            tint.hover,     tint.selected,  backend, atlas.selectionRevision};
         if (rendered_ == key && texture && error.empty()) return true;
         rendered_.reset();
         const auto device = [&]() -> SDL_GPUTexture* {

@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/render/first_person/animation.h"
 #include "vortex/render/lighting.h"
 #include "vortex/render/first_person/render_workers.h"
 #include "vortex/render/first_person/walls/leaf_quads.h"
@@ -15,6 +16,7 @@ namespace vortex::perspective {
 struct Finish {
     Tile tile;
     lighting::Surface policy;
+    animation::Id track{};
 };
 struct Skin {
     first_person::LeafUV uv;
@@ -48,6 +50,9 @@ struct SceneData {
     lighting::Color ambient;
     double attenuation = 1;
     std::vector<Emitter> emitters;
+    Tracks tracks;
+    std::map<std::uint32_t,animation::Id> bindings; // stable surface tag to track
+
 };
 
 inline lighting::Transform leafFrame(const world::Door& d, const world::Pose& pose, std::size_t part) {
@@ -76,6 +81,9 @@ struct Scene {
     std::uint64_t geometry{}, motion{}, images{};
 
 protected:
+    bool bound_{};
+    AnimationBatch playback_;
+    std::map<std::uint64_t,double> phases_;
     std::vector<Vector> centres_;
     std::unique_ptr<first_person::RenderWorkers> workers_;
     std::uint64_t shapeStamp_{}, lightStamp_{}, doorRevision_{};
@@ -97,6 +105,9 @@ protected:
 
 public:
     void bind(const SceneData& data) {
+        bound_=false;
+        playback_={};
+        phases_.clear();
         fixed = data.fixed;
         atlas = data.atlas;
         policies_ = data.policies;
@@ -109,11 +120,12 @@ public:
     }
     void sync(const SceneData& data, const world::Mechanisms& doors, const Camera& view) {
         actors.resize(dynamicCount_);
-        if (doorRevision_ == doors.revision) {
+        if (bound_ && doorRevision_ == doors.revision) {
             if (direction_.x != view.right.x || direction_.y != view.right.y) orient(data, view.right);
             return;
         }
         actors.clear();
+        auto bindings=data.bindings;
         policies_.resize(data.policies.size());
         for (const auto& pair : data.skins) {
             const auto id = pair.first;
@@ -121,6 +133,7 @@ public:
             const auto frame = world::frameIndex(doors.system.state(id).fraction, skin.frames.size() + 1);
             appendLeaves(actors, doors.pose(id), skin.uv, [&](std::size_t, auto, unsigned slot) {
                 const auto& finish = frame && slot < 2 ? skin.frames.at(frame - 1) : skin.slots.at(slot);
+                if (finish.track) bindings[std::uint32_t(policies_.size())]=finish.track;
                 policies_.push_back(finish.policy);
                 return std::make_pair(finish.tile, std::uint32_t(policies_.size() - 1));
             });
@@ -128,10 +141,23 @@ public:
         for (const auto& b : data.sprites)
             actors.push_back(b.quad);
         orient(data, view.right);
+        const auto key=[&](const Quad& q) {
+            const auto it=bindings.find(q.tag);
+            return it==bindings.end()?0u:it->second;
+        };
+        playback_.bind(data.tracks,fixed,actors,key,key);
+        bound_=true;
         dynamicCount_ = actors.size();
         doorRevision_ = doors.revision;
         ++motion;
         ++shapeStamp_;
+    }
+    // Call after sync, before draw. illuminate does this even for unlit scenes.
+    void sampleAnimations(const SceneData& data,double seconds) {
+        if (data.tracks.empty()) return;
+        for (const auto& emitter:data.emitters)
+            phases_[emitter.light.id]=emitter.light.animation.cycle(seconds-emitter.light.birth);
+        if (playback_.publish(fixed,actors,atlas,seconds,{0,0,&phases_})) ++shapeStamp_;
     }
     void appendTransient(const Batch& extra) {
         // All untagged transient quads are shaded at their centre. Rotation and
@@ -155,6 +181,7 @@ public:
                     const std::vector<lighting::Light>& extra) {
         lit = false;
         lightError.clear();
+        sampleAnimations(data,seconds);
         if (!data.enabled) return;
         lighting::Settings settings;
         settings.ambient = data.ambient;

@@ -10,6 +10,10 @@ vortex_export_level_provider(synthetic_source "Synthetic" FILE
 vortex_add_level_inspector(independent_inspector synthetic_source)
 enable_testing()
 add_test(NAME independent_read COMMAND independent_inspector synthetic all)
-set_tests_properties(independent_read PROPERTIES PASS_REGULAR_EXPRESSION "entities=1 dynamics=2.*texels=2")
+set_tests_properties(independent_read PROPERTIES PASS_REGULAR_EXPRESSION "entities=1 dynamics=2.*texels=4")
 add_test(NAME invalid_ordinal COMMAND independent_inspector synthetic 1)
 set_tests_properties(invalid_ordinal PROPERTIES WILL_FAIL TRUE)
+
+add_executable(playback playback.cpp)
+target_link_libraries(playback PRIVATE Vortex::CPU)
+add_test(NAME shared_playback COMMAND playback)

@@ -1,3 +1,8 @@
+add_executable(vortex_animation animation.cpp)
+target_link_libraries(vortex_animation PRIVATE Vortex::CPU)
+set_target_properties(vortex_animation PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_animation COMMAND vortex_animation)
+
 add_executable(vortex_particle_visuals particle_visuals.cpp)
 target_link_libraries(vortex_particle_visuals PRIVATE Vortex::CPU)
 set_target_properties(vortex_particle_visuals PROPERTIES CXX_EXTENSIONS NO)

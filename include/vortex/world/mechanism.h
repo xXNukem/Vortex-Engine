@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/animation.h"
 
 #include "vortex/core/geometry/opening_geometry.h"
 #include "vortex/core/geometry/vertical_range.h"
@@ -219,8 +220,7 @@ inline Pose pose(const Door& d,double fraction) {
 
 // A sequence covers [0,1). The open endpoint has no visible leaf.
 inline std::size_t frameIndex(double fraction,std::size_t count) {
-    if (!count || !(fraction > 0)) return 0;
-    return fraction >= 1 ? count-1 : std::min(count-1,std::size_t(fraction*count));
+    return animation::progressFrame(fraction,count);
 }
 
 struct Cylinder { Point center; double radius,bottom,top; };
