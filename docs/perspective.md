@@ -56,3 +56,92 @@ The child checks `running` on its main loop, pumps events while the host's pause
 ## Ownership and checks
 
 ARCH-013 and ARCH-014 review verdict **COMPLIANT**. Core owns intersections and decomposition. CPU owns projection, coverage, sampling and workers. GPU owns commands and storage. World supplies source and session contracts. Consumers build semantic surfaces and run native logic. No engine dependency on an editing UI, game loader or document format was added. Keep first-person compatibility tests alongside `vortex_perspective` for clipping, holes, masks, trace, serial/parallel results and session round trips. Downstream tests exercise the installed package, presentation, native session lifetimes and unsupported edits.
+
+## Directed liquid and persistent overlays
+
+The public entry points are `vortex/effects/impact_response.h` and
+`vortex/render/first_person/decals/perspective_paint.h`. Effects owns simulation
+and accumulation. CPU and GPU Perspective consume the same world quads, UVs,
+catalog words and illumination. A host owns collision queries, event timing,
+materials, wall identities and any short sprite sequence. These are optional
+extensions inside the existing modules under ARCH-013 and ARCH-022. Neither
+a document format nor a gameplay policy is part of the interface.
+
+```cpp
+namespace fx = vortex::effects;
+auto response = fx::directedSplash(0.25, 0, 8);
+fx::Limits limits{384, 360, true, 8192};
+limits.paint.tileWorld = 24;
+fx::System liquid(limits);
+fx::Spray event{{10,20,24}, {1,0,.16}, .42, .09, 1, 19};
+fx::emitSpray(liquid, event, response.contact);
+// Only when the host reaches its separate release event
+response.burst(liquid, {10,20,24}, {1,0}, 0, 27);
+```
+
+The factory returns editable value data. Supply a positive finite length scale,
+first material index and nonempty contiguous variant count. Scale distances,
+speed, gravity, jitter and mark sizes together. Set the paint cell size to
+96 times the same scale. The host chooses strength and radiality in [0,1],
+a positive count gain (capped at 3), materials and seed. The burst axis
+points from the observer to the event. Fallback angles are radians.
+`emitSpray` returns the requested and admitted counts. `burst` returns the
+number admitted. `emitImpact` and `SplashProfile::hit` retain the historical
+damage adapter for source compatibility.
+
+For a continuous source, keep one `EmissionClock` per emitter. Call
+`clock.emit(pool, pattern, particlesPerSecond, seconds)` once per fixed tick.
+The rate replaces the burst count. The clock retains only the fractional
+remainder and seed sequence. Capacity rejects whole particles immediately.
+Pause by skipping calls. Reset the clock and clear the pool on restart.
+Use `ParticleScene::emissionBatch` for direct access to a scene's emitter.
+A disabled scene drops its marks and particles and retains the visual bank.
+
+`System::step` and `ParticleScene::step` take a `ContactProfile` for the
+whole pool. The default removes on first contact. Choose `rest` for a
+stationary fragment until expiry, or `bounce` to reflect normal velocity,
+retain a fraction of tangential velocity and sweep the residual time.
+Each sweep tests a chord. Use smaller ticks for strongly curved trajectories.
+A saturated contact budget discards residual travel and ages the full tick.
+Rest is in world coordinates. Only marks track moving surfaces. Disable
+paint for sparks or override the mark shape for a specific material.
+
+An optional distinct secondary pool admits the configured burst along the
+contact normal under its own capacity. No recursive step occurs. Advance
+that pool on its own clock. Borrow it for the call only, inside its own
+emission batch if it belongs to a scene. Collision callbacks must leave
+both pools untouched. See `tests/vortex/particle_profiles.cpp` for examples.
+
+Run update at a fixed interval. Return the actual impact normal for incidence.
+On a rotating wall also return a stable attachment ID, restPoint in length
+units, and restNormal in that local frame. Zero retains the world basis for
+translation-only clients. Resolve surfaces after movement and emission,
+including frames with no simulation ticks. The resolver supplies the world
+pose of each tile centre. Extrapolate past finite edges before cropping.
+Assign distinct surface IDs to unrelated surfaces and stacked heights.
+
+After populating a Catalog, call PaintAtlas::reset with its maximum tile count
+and an owned copy of the material vector. Advance the normal image revision
+at setup. Each reserved tile needs 4 KiB in the catalog. Keep one atlas per
+catalog, prepare on the simulation owner thread, then publish to the renderer
+once per frame. Finish readers before changing data again. Reset using a
+freshly populated catalog when replacing materials. The live mark count must
+fit the reservation. Invalid capacities throw. Append after opaque receivers
+and masked geometry. A stable PaintClip tests texels for irregular boundaries.
+A live PaintCrop intersects the visible rectangle with the tile UV domain.
+For example a sliding panel can hide a section without stretching the image
+or changing a single texel. Both callbacks borrow their context during append.
+
+The renderer culls back faces and offscreen tiles before conversion. Coverage
+times material opacity supplies straight alpha. The eight-step ramp matches
+the raycast material. CPU and GPU shade RGB before compositing. A zero alpha
+sample still discards. Accepted samples depth-write. This path is intended
+for thin overlays on an already drawn receiver. It does not sort transparent
+volumes. Ray queries still treat nonzero coverage as a hit. Unreserved
+catalogs keep the original binary policy and GPU pipeline. Only changed
+ranges are transferred on sequential revisions. A missed revision, failed
+upload or image replacement forces a complete refresh on the next draw.
+
+See the installed room example, `gore_v8_regressions.cpp` for scaled trajectories,
+texel equivalence, local axes, live cropping and resource reuse, and
+`perspective.cpp` in the tests for coverage and the common triangle edge.

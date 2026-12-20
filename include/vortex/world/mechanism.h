@@ -265,3 +265,17 @@ inline void appendBarriers(const Pose& sample,double bottom,double top,std::vect
     }
 }
 }
+
+namespace vortex::world {
+// Canonical directed sides. The end directions are independent of mirror UVs.
+enum class LeafSide { front, back, endA, endB, top, bottom };
+inline Segment leafEdge(const std::array<Point,4>& ring,LeafSide face) {
+    switch (face) {
+    case LeafSide::front:return {ring[3],ring[2]};
+    case LeafSide::back:return {ring[1],ring[0]};
+    case LeafSide::endA:return {ring[0],ring[3]};
+    case LeafSide::endB:return {ring[2],ring[1]};
+    default:return {};
+    }
+}
+}

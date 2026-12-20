@@ -6,6 +6,10 @@ namespace vortex {
 struct PlaneBank {
     Texture floor;
     Texture ceiling;
+    // Optional immutable overrides for the synchronous draw. Both may borrow
+    // the same image. Retain the owners until all render workers return.
+    const Texture* floorView = nullptr;
+    const Texture* ceilingView = nullptr;
 };
 
 namespace plane_material {

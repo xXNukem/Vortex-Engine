@@ -128,6 +128,7 @@ FrameTexture createFrameTexture(SDL_Renderer*,int width,int height,
 // (null fills the viewport). Returns false with the SDL error on failure.
 bool drawFrame(SDL_Renderer*,SDL_Texture*,const void* pixels,int pitch,const SDL_FRect* destination=nullptr);
 // Draw a resident texture into a centred viewport of the given aspect.
+// Round the extent to whole pixels. An odd spare pixel goes right or below.
 // Zero aspect fills the current viewport. This function never uploads data.
 // Both functions borrow renderer and texture on the SDL main thread. The
 // queued variant uploads tightly packed RGBA once. Present after return.

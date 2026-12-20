@@ -20,11 +20,18 @@ int main() {
     std::vector<Hit> hits;
     trace(fixed,atlas,front.ray({50.5,50.5}),hits);
     if (!frame.render(front,atlas,fixed,{}) || hits.size()!=1 || hits.front().depth!=2 ||
+        hits.front().rgba!=frame.rgba[5100] ||
         frame.rgba[5100]!=face.tile.start) return 2;
     vortex::first_person::RenderWorkers workers(3);
     Frame parallel;
     if (!parallel.render(front,atlas,fixed,{},{},&workers) || frame.rgba!=parallel.rgba ||
         frame.depth!=parallel.depth) return 5;
+    // A half-coverage overlay onto the opaque receiver, including the shared diagonal.
+    Catalog paint;
+    paint.overlayStart=0;
+    paint.rgba={0x00000080};
+    Frame composite;
+    if (!composite.render(front,paint,{face},{masked}) || composite.rgba[5100]!=0x664411ff) return 7;
     std::vector<vortex::Segment> rings{{{0,0},{0,6}},{{6,6},{6,0}},{{2,2},{2,4}},{{4,4},{4,2}}};
     double area=0;
     if (!vortex::spatial::trapezoids(rings,[&](auto q){area+=(q[1].x-q[0].x)*(q[2].y-q[0].y);}) ||

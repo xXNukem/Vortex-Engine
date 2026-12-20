@@ -5,6 +5,7 @@
 #include "vortex/core/graphics/texture.h"
 #include "vortex/render/first_person/planes/plane_renderer.h"
 
+#include "vortex/core/geometry/region.h"
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -62,12 +63,10 @@ public:
     // First closed surface containing world, or nullopt for exterior/nonfinite points.
     std::optional<std::size_t> locate(Point world) const;
 
+    // Borrowed until the next successful replace. Preserve index order.
+    const std::vector<regions::Footprint>& footprints() const { return regions_; }
 private:
-    struct Region {
-        Contour vertices;
-        Point low, high;
-        int winding;
-    };
+    using Region = regions::Footprint;
     // Large planar snapshots reuse a conservative index for horizontal
     // ray crossings. A row can touch several bins. Long edges live once.
     struct IndexedEdge {

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -51,17 +52,59 @@ struct PaintProfile {
     double dropletDistanceMin = 1.15, dropletDistanceMax = 2.15;
     double dropletRadiusMin = .045, dropletRadiusMax = .17;
     double edgeRoughness = .47;
+    double tileWorld = 96.; // Length of one 32-texel side in the host's world units.
 };
 
-// Separate budgets, backward compatible with existing clients. maxPaintTiles=0
-// keeps the legacy maxDecals cap. maxPaintTiles=SIZE_MAX explicitly allows
-// persistent world paint to grow until the game clears the level. Other values
-// set an independent finite tile budget for constrained platforms.
+enum class DecalOverflow { retireOldest, reject };
+
+// Accumulation stores one mark per tile instead of individual decals.
+// Zero maxPaintTiles inherits maxDecals. Set atlasTiles to the renderer
+// capacity (zero disables paint). Full tiles still accept new strokes.
 struct Limits {
     std::size_t maxParticles = 256, maxDecals = 512;
     bool accumulateStains = false;
     std::size_t maxPaintTiles = 0;
     PaintProfile paint{};
+    // Payload excludes container overhead, indices and renderer allocations.
+    // Particle capacity is charged first, then marks and their owned layers.
+    std::size_t maxPayloadBytes = SIZE_MAX, atlasTiles = SIZE_MAX;
+    DecalOverflow overflow = DecalOverflow::retireOldest;
+};
+
+struct Usage {
+    std::size_t particles{}, marks{}, tiles{}, bytes{};
+};
+struct Statistics {
+    Usage current{}, peak{};
+    std::uint64_t rejectedParticles{}, rejectedMarks{}, retiredMarks{}, repaints{};
+    std::uint64_t secondaryEmitted{}, secondaryRejected{};
+};
+
+class System;
+
+// Options for one homogeneous pool per simulation tick. Contact mode
+// 'stop' matches update(). 'rest' keeps the particle until expiry and
+// 'bounce' consumes the remaining tick after each hit. Rest is in world
+// coordinates. Moving-surface attachment is a property of decals.
+enum class ContactMode { stop, rest, bounce };
+struct ContactProfile {
+    ContactMode mode=ContactMode::stop;
+    bool paint=true;
+    std::optional<MarkShape> markShape{}; // unset selects the incidence-based mix
+    double restitution=.5, tangentRetention=.8; // [0,1] normal and tangential speed retained
+    double restSpeed=0; // world units/second
+    double separation=1e-6; // world units along the outward normal
+    unsigned contactLimit=4; // per particle per step, 1..32
+    // Optional distinct, borrowed pool. The burst points away from the
+    // surface. A zero seed derives a stream from the source particle.
+    // Only emission occurs, so the caller controls the secondary clock.
+    System* secondary=nullptr;
+    Burst onContact{};
+    std::size_t maxSecondaryPerStep=SIZE_MAX; // excess is dropped, never deferred
+};
+struct StepReport {
+    bool accepted=false;
+    std::size_t contacts=0, bounces=0, resting=0, saturated=0, emitted=0, rejected=0;
 };
 
 class System {
@@ -77,15 +120,24 @@ public:
                          const Burst* jets,std::size_t count);
     // Particle stepping and impact creation. The caller chooses the fixed gameplay timestep.
     void update(double seconds, CollisionQuery collision = {});
+    // Exclusive mutation. Supply seconds and a synchronous nearest-hit
+    // query with finite world points and surface normals. The query must
+    // not mutate either pool. Invalid profiles leave both pools untouched.
+    // Results describe this step only. See tests/vortex/particle_profiles.cpp.
+    StepReport step(double seconds,CollisionQuery collision,const ContactProfile& profile);
     // Called after host moving surfaces update, once per frame. Cost is O(attached decals).
     void updateSurfaces(SurfaceQuery surfaces);
+    // Resets level statistics, attachments, tiles and deterministic sequence.
     void clear();
+    Statistics statistics() const;
     const std::vector<Particle>& particles() const { return particles_; }
     const std::vector<Decal>& decals() const { return decals_; }
     const Limits& limits() const { return limits_; }
 
 private:
     Limits limits_;
+    Statistics stats_{};
+    void recordUsage();
     std::vector<Particle> particles_;
     std::vector<Decal> decals_;
     struct TileKey {
@@ -103,8 +155,23 @@ private:
     };
     std::unordered_map<TileKey,std::size_t,TileHash> stainIndex_;
     std::uint32_t sequence_ = 1;
-    void deposit(const Particle& particle, const Impact& impact);
+    template<bool profiled>
+    StepReport integrate(double seconds,CollisionQuery collision,const ContactProfile& profile);
+    void deposit(const Particle& particle, const Impact& impact, std::optional<MarkShape> shape);
     void stamp(const Decal& mark);
+};
+
+// One caller-owned clock per emitter. The caller chooses when to run it.
+// Whole counts rejected by the pool are dropped (no catch-up backlog).
+// Each non-empty tick derives a new deterministic seed from the template.
+// Use a fixed simulation step for reproducible positions and random numbers.
+// See tests/vortex/particle_profiles.cpp.
+class EmissionClock {
+    double carry_=0;
+    std::uint32_t ordinal_=0;
+public:
+    void reset() { carry_=0; ordinal_=0; }
+    unsigned emit(System& system, const Burst& source, double particlesPerSecond, double seconds);
 };
 
 } // namespace vortex::effects

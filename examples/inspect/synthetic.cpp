@@ -8,6 +8,9 @@ namespace synthetic_source {
 namespace {
 class Synthetic final : public vortex::world::LevelSource {
 public:
+    vortex::world::LightProfile lighting() const override {
+        return {"Neutral material response, no original emitters"};
+    }
     std::size_t count() const override { return 1; }
     vortex::world::Level read(vortex::world::Id index) const override {
         if (index) throw std::out_of_range("Unknown level");

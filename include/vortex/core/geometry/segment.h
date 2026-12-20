@@ -103,4 +103,9 @@ std::optional<double> nearestSegmentDistance(const Segments& segments,Point star
     }
     return nearest;
 }
+// Inclusive finite sight segment. No culling. Borrow only for this call.
+template<class Segments>
+bool unobstructed(const Segments& segments,Point a,Point b) {
+    return !nearestSegmentDistance(segments,a,{b.x-a.x,b.y-a.y},1.);
+}
 } // namespace vortex

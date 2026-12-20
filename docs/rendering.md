@@ -590,3 +590,7 @@ across motion. The existing surface and sprite paths share its depth.
 ## Views with pitch
 
 See [Perspective surfaces](perspective.md) for oriented quads, cutouts, per-pixel depth, matching ray queries, worker reuse and separate GPU geometry and catalog revisions. This path is optional. Existing scenes continue to use their selected first-person coverage and projection policies.
+
+## Spatial lighting
+
+[Lighting](lighting.md) documents the optional Perspective lightmap, thread and update contract, CPU and GPU composition, mask sampling, diagnostics and the intensity slice for the original ray paths. The original lighting and palette controls remain available independently. Do not bind a map prepared for different geometry.

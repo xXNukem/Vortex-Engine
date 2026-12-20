@@ -81,6 +81,7 @@ Texel coordinates(double worldX, double worldY, int width, int height, double re
 
 const Texture& select(const PlaneBank& bank, bool ceiling)
 {
+    if (const auto* view = ceiling ? bank.ceilingView : bank.floorView) return *view;
     return ceiling ? bank.ceiling : bank.floor;
 }
 } // namespace vortex::plane_material

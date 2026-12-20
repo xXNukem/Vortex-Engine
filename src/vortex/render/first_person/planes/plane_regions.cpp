@@ -93,40 +93,10 @@ std::optional<std::size_t> interiorEdge(const Contour& ring, const Contour& othe
     return {};
 }
 
-// View one component at a time. A nonzero winding denotes the original single
-// implicitly closed ring. Zero denotes a sequence of independently closed rings.
-// A simple ring cannot revisit its first vertex before its closing copy.
-struct Ring {
-    const Point* points;
-    std::size_t count;
-    std::size_t size() const { return count; }
-    Point operator[](std::size_t i) const { return points[i]; }
-};
+using regions::Ring;
+using regions::visitRings;
+using regions::classifySurface;
 
-template<class Visit>
-void visitRings(const Contour& vertices, int direction, Visit visit) {
-    if (direction) {
-        visit(Ring{vertices.data(), vertices.size()});
-        return;
-    }
-    for (std::size_t begin = 0; begin < vertices.size();) {
-        auto end = begin + 1;
-        while (end < vertices.size() && !same(vertices[begin], vertices[end])) ++end;
-        visit(Ring{vertices.data() + begin, end - begin});
-        begin = end + 1;
-    }
-}
-
-ContourLocation classifySurface(const Contour& vertices, int direction, Point p, Point toward) {
-    bool inside = false, boundary = false;
-    visitRings(vertices, direction, [&](Ring ring) {
-        const auto location = classifyContour(ring, p, toward);
-        if (location == ContourLocation::boundary) boundary = true;
-        if (location == ContourLocation::inside) inside = !inside;
-    });
-    if (boundary) return ContourLocation::boundary;
-    return inside ? ContourLocation::inside : ContourLocation::outside;
-}
 
 // Verify the published topology without computing intersections or walking
 // faces again. Source chains and contact maps are not used by the plane pass.
@@ -348,8 +318,7 @@ bool RegionSet::replaceFaces(const PlanarSubdivision& graph, const PlanarFaces& 
 std::optional<std::size_t> RegionSet::locate(Point world) const {
     for (std::size_t i = 0; i < size(); ++i) {
         const auto& region = regions_[i];
-        if (!inSegmentBounds(region.low, region.high, world)) continue;
-        if (classifySurface(region.vertices, region.winding, world, world) != ContourLocation::outside)
+        if (region.contains(world))
             return i;
     }
     return {};

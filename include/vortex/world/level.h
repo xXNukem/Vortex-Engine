@@ -208,9 +208,18 @@ void visitSecondaryFaces(const Grid& grid, Visit visit) {
 // A catalog is stable for the provider's lifetime. Read serially on its
 // owner thread. Failure throws and leaves previously returned values intact.
 // A snapshot owns all data and can be shared for concurrent const queries.
+// Native appearance metadata and optional trial support. Pitch is in level
+// coordinates. Multiply by displayUnits to convert native XY to renderer XY.
+struct LightProfile {
+    std::string description;
+    double pitch{},displayUnits=1;
+    bool invertY=false;
+    int selectorChannel=-1;
+};
 class LevelSource {
 public:
     virtual ~LevelSource() = default;
+    virtual LightProfile lighting() const { return {}; }
     virtual std::size_t count() const = 0;
     virtual Level read(Id ordinal) const = 0;
     // Optional native process. Translate supported edits to a temporary trial

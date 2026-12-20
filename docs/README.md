@@ -27,3 +27,7 @@ For a new application, build and install Vortex as described in [CMake integrati
 The repository's [`tests/vortex/cpu_scene.cpp`](../tests/vortex/cpu_scene.cpp), [`tests/vortex/audio_consumer.cpp`](../tests/vortex/audio_consumer.cpp) and [`tests/vortex/audio_sdl.cpp`](../tests/vortex/audio_sdl.cpp) are additional, executable usage examples.
 
 The examples here are based on the public headers and independent consumers reviewed on 20 November 2026. Implementation-dependent behaviour not expressed by those APIs is deliberately not specified.
+
+[Spatial lighting](lighting.md) covers the portable source model, temporal curves, visibility, per-surface response, perspective lighting, installed client, legacy exposure adapter and benchmarks.
+
+[ARCH-023 consolidation](arch-023-final.md) covers SDK identity, consumer validation, effect budgets and CPU/GPU frame diagnostics.

@@ -4,6 +4,7 @@
 #include <vortex/core/math/random.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,11 +12,9 @@
 #include <limits>
 #include <memory>
 #include <utility>
-#include <vector>
 
 namespace vortex::effects {
 namespace {
-constexpr double tileWorld = 96.0;
 using math::pi;
 constexpr int resolution=StainLayer::resolution;
 
@@ -35,17 +34,20 @@ UV coords(Vec3 p, Vec3 normal, Surface surface)
 void paintBrush(StainLayer& layer, std::int64_t tileU, std::int64_t tileV,
                 double x, double y, double radiusX, double radiusY, double rotation,
                 std::uint32_t material, unsigned intensity, std::uint8_t shade,
-                std::uint32_t seed, double edgeRoughness)
+                std::uint32_t seed, double edgeRoughness, double tileWorld)
 {
     if (!(radiusX>0) || !(radiusY>0)) return;
     const double cx=(x-tileU*tileWorld)/tileWorld*resolution;
     const double cy=(y-tileV*tileWorld)/tileWorld*resolution;
     const double rx=radiusX/tileWorld*resolution,ry=radiusY/tileWorld*resolution;
     const double extent=std::max(rx,ry)*1.5+1;
-    const int left=std::max(0,int(std::floor(cx-extent)));
-    const int right=std::min(resolution,int(std::ceil(cx+extent+1)));
-    const int top=std::max(0,int(std::floor(cy-extent)));
-    const int bottom=std::min(resolution,int(std::ceil(cy+extent+1)));
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(extent) ||
+        !std::isfinite(edgeRoughness)) return;
+    const auto bound=[](double t) { return int(std::clamp(t,0.,double(resolution))); };
+    const int left=bound(std::floor(cx-extent));
+    const int right=bound(std::ceil(cx+extent+1));
+    const int top=bound(std::floor(cy-extent));
+    const int bottom=bound(std::ceil(cy+extent+1));
     const double c=std::cos(rotation),s=std::sin(rotation);
     for(int iy=top;iy<bottom;++iy)for(int ix=left;ix<right;++ix) {
         const double xx=ix+.5-cx,yy=iy+.5-cy;
@@ -89,14 +91,15 @@ std::size_t System::TileHash::operator()(const TileKey& key) const noexcept {
 
 void System::stamp(const Decal& mark)
 {
-    if(mark.surface==Surface::Other) return;
+    const double tileWorld=limits_.paint.tileWorld;
+    if(mark.surface==Surface::Other || !(tileWorld>0) || !std::isfinite(tileWorld)) return;
     const Vec3 origin=mark.attached?mark.restPoint:mark.point;
     const UV hit=coords(origin,mark.normal,mark.surface);
     const double radius=std::max(mark.width,mark.height)*.68;
     if(!std::isfinite(hit.u)||!std::isfinite(hit.v)||!std::isfinite(radius)||
        !(radius>0)||radius>10000)return;
     // Check both ends of each footprint before converting to tile coordinates.
-    const auto tileRange = [radius](double position, std::int64_t& first, std::int64_t& last) {
+    const auto tileRange = [radius,tileWorld](double position, std::int64_t& first, std::int64_t& last) {
         constexpr double limit = std::numeric_limits<std::int32_t>::max();
         const double low = (position - 2.2 * radius) / tileWorld;
         const double high = (position + 2.2 * radius) / tileWorld;
@@ -109,12 +112,15 @@ void System::stamp(const Decal& mark)
     if (!tileRange(hit.u, u0, u1) || !tileRange(hit.v, v0, v1)) return;
 
     // One deterministic pattern per impact across ALL touched tiles. This
-    // avoids visible seams and reproduces Outpost 33's shared seed behavior.
+    // avoids visible seams and preserves the shared seed across cells.
     struct Stroke {double u,v,rx,ry,angle; unsigned strength; std::uint8_t shade;std::uint32_t seed;};
     const auto& profile=limits_.paint;
-    const unsigned lobeCount=std::min(profile.lobeCount,64u);
-    const unsigned dropletCount=std::min(profile.satelliteCount,64u);
-    std::vector<Stroke> strokes(1u+lobeCount+dropletCount);
+    constexpr unsigned maxGroup=64;
+    const unsigned lobeCount=std::min(profile.lobeCount,maxGroup);
+    const unsigned dropletCount=std::min(profile.satelliteCount,maxGroup);
+    // One bounded scratch buffer per impact, with only the active prefix filled.
+    const unsigned strokeCount=1u+lobeCount+dropletCount;
+    std::array<Stroke,1+2*maxGroup> strokes;
     std::uint32_t rng=mark.variation;
     const double a=mark.rotation;
     const double sx=std::clamp(mark.width/std::max(mark.width,mark.height),.32,1.0);
@@ -125,7 +131,7 @@ void System::stamp(const Decal& mark)
         strokes[slot]={hit.u+x*c-y*s,hit.v+x*s+y*c,rx*sx,ry*sy,a+pi*(random01(rng)-.5)*.24,
             strength,std::uint8_t(shade),xorShift32(rng)};
     };
-    // Outpost 33's one center, eight displaced lobes and twelve satellites.
+    // One center, eight displaced lobes and twelve satellites.
     // Smaller center / stronger asymmetry prevents a dominant oval silhouette.
     const double core=std::clamp(profile.centerRadius,.05,1.0);
     place(0,0,0,radius*core,radius*core*.78,235);
@@ -149,7 +155,8 @@ void System::stamp(const Decal& mark)
     for(std::int64_t v=v0;v<=v1;++v)for(std::int64_t u=u0;u<=u1;++u){
         // Skip empty tiles: only allocate if some stroke intersects this tile.
         bool intersects=false;
-        for(const auto& stroke:strokes) {
+        for(unsigned i=0;i<strokeCount;++i) {
+            const auto& stroke=strokes[i];
             const double rr=std::max(stroke.rx,stroke.ry)*1.6;
             if(stroke.u+rr>=u*tileWorld && stroke.u-rr<=(u+1)*tileWorld &&
                stroke.v+rr>=v*tileWorld && stroke.v-rr<=(v+1)*tileWorld) {
@@ -162,10 +169,14 @@ void System::stamp(const Decal& mark)
                           std::int16_t(mark.surface==Surface::Wall?orientation(mark.normal.y):0)};
         const auto found=stainIndex_.find(key);
         std::size_t slot;
-        if(found!=stainIndex_.end())slot=found->second;
-        else {
-            const auto maxTiles=limits_.maxPaintTiles ? limits_.maxPaintTiles : limits_.maxDecals;
-            if(stainIndex_.size()>=maxTiles)continue;
+        if(found!=stainIndex_.end()) {
+            slot=found->second;
+            ++stats_.repaints;
+        } else {
+            if(stainIndex_.size()>=limits_.maxPaintTiles) {
+                ++stats_.rejectedMarks;
+                continue;
+            }
             Decal tile=mark;
             tile.tileU=u;tile.tileV=v;
             tile.stain=std::make_shared<StainLayer>();
@@ -183,13 +194,21 @@ void System::stamp(const Decal& mark)
             if(mark.attached)tile.visible=true;
             decals_.push_back(std::move(tile));
             slot=decals_.size()-1;
-            stainIndex_.emplace(key,slot);
+            try {
+                stainIndex_.emplace(key,slot);
+            } catch (...) {
+                decals_.pop_back();
+                throw;
+            }
+            recordUsage();
         }
         auto& layer=*decals_[slot].stain;
-        for(const auto& stroke:strokes)
+        for(unsigned i=0;i<strokeCount;++i) {
+            const auto& stroke=strokes[i];
             paintBrush(layer,u,v,stroke.u,stroke.v,stroke.rx,stroke.ry,stroke.angle,
                        mark.material,stroke.strength,stroke.shade,stroke.seed,
-                       std::clamp(profile.edgeRoughness,0.0,.95));
+                       std::clamp(profile.edgeRoughness,0.0,.95),tileWorld);
+        }
         ++layer.revision;
     }
 }

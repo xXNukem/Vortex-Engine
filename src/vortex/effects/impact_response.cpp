@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <cstdint>
 
 namespace vortex::effects {
@@ -26,8 +27,6 @@ bool validEvent(const DamageEvent& event) {
 bool validPreset(const ImpactPreset& preset) {
     return preset.minParticles <= preset.maxParticles && preset.hardCap &&
            preset.coneMin >= 0 && preset.coneMax >= preset.coneMin && preset.coneMax <= pi &&
-           std::isfinite(preset.referenceImpulse) && preset.referenceImpulse > 0 &&
-           std::isfinite(preset.referenceExplosionRadius) && preset.referenceExplosionRadius > 0 &&
            preset.backSprayFraction >= 0 && preset.backSprayFraction <= 1 &&
            emission::validRanges(preset, preset.firstMaterial);
 }
@@ -42,8 +41,8 @@ Vec3 normalized(Vec3 v)
 
 ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset& p)
 {
-    ImpactResponse result;
-    if (!validEvent(e) || !validPreset(p)) return result;
+    if (!validEvent(e) || !std::isfinite(p.referenceImpulse) || p.referenceImpulse<=0 ||
+        !std::isfinite(p.referenceExplosionRadius) || p.referenceExplosionRadius<=0) return {};
 
     const double maximum=std::max(1.0,e.maximumHealth),damage=std::max(0.0,e.damage);
     const double relative=clamp01(damage/maximum);
@@ -51,11 +50,21 @@ ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset
     const double impulse=clamp01(std::max(0.0,e.impulse)/p.referenceImpulse);
     const double explosion=clamp01(std::max(0.0,e.explosionRadius)/p.referenceExplosionRadius);
     const double hits=clamp01(double(std::max(1u,e.hitCount))/10.0);
-    // Port of Outpost 33's weighted response calculation (0.40/0.20/0.15/0.15/0.10).
-    result.severity=clamp01(relative*.40+overkill*.20+impulse*.15+explosion*.15+hits*.10);
-    result.radiality=clamp01(std::max(e.radiality,explosion));
+    const auto weight=clamp01(relative*.40+overkill*.20+impulse*.15+explosion*.15+hits*.10);
+    return emitSpray(system,{e.point,e.direction,weight,clamp01(std::max(e.radiality,explosion)),
+                             e.intensity,e.seed},p);
+}
+
+ImpactResponse emitSpray(System& system,const Spray& e,const ImpactPreset& p)
+{
+    ImpactResponse result;
+    if (!emission::finite(e.point) || !emission::finite(e.direction) ||
+        !(e.strength>=0 && e.strength<=1) || !(e.radiality>=0 && e.radiality<=1) ||
+        !std::isfinite(e.gain) || e.gain<=0 || !validPreset(p)) return result;
+    result.severity=e.strength;
+    result.radiality=e.radiality;
     const double total = lerp(double(p.minParticles), double(p.maxParticles), result.severity) *
-                         std::clamp(e.intensity, 0.0, 3.0);
+                         std::clamp(e.gain, 0.0, 3.0);
     // A 32-bit long cannot represent the full unsigned particle budget.
     result.requested = static_cast<unsigned>(std::llround(std::min(total, double(p.hardCap))));
     if (!result.requested) return result;
@@ -104,5 +113,61 @@ ImpactResponse emitImpact(System& system,const DamageEvent& e,const ImpactPreset
         result.emitted+=system.emit(burst);
     }
     return result;
+}
+
+
+SplashProfile directedSplash(double scale, std::uint32_t firstMaterial, unsigned variants) {
+    if (!(scale>0) || !std::isfinite(scale) || !variants || firstMaterial>UINT32_MAX-(variants-1))
+        throw std::invalid_argument("Invalid splash scale or material range");
+    SplashProfile result;
+    result.axisTolerance*=scale;
+    auto& p=result.contact;
+    p.minParticles=22; p.maxParticles=48; p.hardCap=56;
+    p.backSprayFraction=.45; p.originJitter=8*scale; p.maxProjectedPixels=5;
+    p.speedMin=170*scale; p.speedMax=420*scale;
+    p.lifetime=.62; p.gravity=260*scale; p.horizontalDamping=2.3;
+    p.markSizeMin=10*scale; p.markSizeMax=29*scale; p.decalChance=.92;
+    p.coneMin=.08; p.coneMax=.60;
+    p.firstMaterial=firstMaterial; p.materialVariants=variants;
+    const auto jet=[&](Vec3 axis, unsigned count, double cone, double slow, double fast,
+                       double lifetime, double gravity, double small, double large,
+                       double chance, std::uint32_t salt) {
+        Burst b;
+        b.direction=axis; b.count=count; b.coneRadians=cone;
+        b.speedMin=slow*scale; b.speedMax=fast*scale;
+        b.lifetime=lifetime; b.gravity=gravity*scale;
+        b.markSizeMin=small*scale; b.markSizeMax=large*scale;
+        b.decalChance=chance; b.material=firstMaterial; b.materialVariants=variants;
+        b.seed=salt;
+        return b;
+    };
+    result.release={{
+        jet({-1,0,.35},46,1.05,520,930,1.10,230,28,78,.94,0),
+        jet({.32,.95,.34},18,.82,720,1260,.86,240,12,41,.92,0x6a09e667u),
+        jet({.78,-.40,.48},12,1.05,650,1130,.94,210,13,49,.87,0xbb67ae85u)
+    }};
+    return result;
+}
+
+ImpactResponse SplashProfile::hit(System& system, Vec3 point, double heading, double damage,
+                                  double before, double maximum, std::uint32_t seed) const {
+    DamageEvent event;
+    event.point=point;
+    event.direction={std::cos(heading),std::sin(heading),directionZ};
+    event.damage=damage;
+    event.healthBefore=before;
+    event.maximumHealth=maximum;
+    event.impulse=damage*impulsePerUnit;
+    event.radiality=radiality;
+    event.intensity=damage>=before ? fatalIntensity : 1.;
+    event.seed=seed;
+    return emitImpact(system,event,contact);
+}
+
+std::size_t SplashProfile::burst(System& system, Vec3 point, Point axis, double fallback,
+                                 std::uint32_t seed) const {
+    auto jets=release;
+    for (auto& jet:jets) jet.seed=(seed^jet.seed)|1u;
+    return system.emitJets(point,axis,fallback,axisTolerance,jets.data(),jets.size());
 }
 } // namespace vortex::effects

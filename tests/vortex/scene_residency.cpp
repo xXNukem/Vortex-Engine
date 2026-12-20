@@ -584,6 +584,32 @@ bool absentSpriteSlot(SDL_GPUDevice* device) {
     return pass.updateImage(1,present);
 }
 
+bool planeBoundary(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
+    using namespace vortex;
+    namespace fp=first_person;
+    PreparedRayScene scene;
+    constexpr double pi=3.14159265358979323846;
+    const auto projection=fp::standardProjection(384,150,pi/2,165,70*pi/180,320,320);
+    fp::View view{{500,2300,pi/2},projection.columns,256,projection.planeAndSpriteFocal,scene};
+    fp::SceneStyle style;
+    PlaneBank planes;
+    planes.ceiling={128,128,{}};
+    for (unsigned i=0;i<128*128;++i) planes.ceiling.pixels.push_back({Uint8(i%128),0,0});
+    TextureBank bank;
+    fp::WallCatalog walls{&bank,nullptr,{},Rgb{42,43,44}};
+    walls.bind(style);
+    style.planeRepeat=400;
+    style.planes=&planes;
+    gpu::SceneMaterials atlas(device,{});
+    gpu::SceneRenderer renderer(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    fp::RenderBuffers buffers;
+    std::vector<Uint32> pixels;
+    // 500 - 37.5 * 91 / 45.5 = 425, exactly texel 8 of the next repeat.
+    return fp::render(view,style,pixels,buffers) && (pixels[29*384+154]>>24)==8 &&
+        atlas.renderCatalog(renderer,view,style,walls,{1,0}) &&
+        centre(device,renderer.colorTarget(),transfer,8,0,154,29);
+}
+
 bool regionalPlanes(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     namespace fp=first_person;
@@ -1073,7 +1099,7 @@ int main(int argc,char** argv) {
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
          mappedPanorama(device,transfer) && gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
          pairedTiles(device,transfer) && editedGridSlot(device,transfer) && materialPatches(device,transfer) &&
-         catalogPlayback(device,transfer) && regionalPlanes(device,transfer) && elevatedRegions(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
+         catalogPlayback(device,transfer) && planeBoundary(device,transfer) && regionalPlanes(device,transfer) && elevatedRegions(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

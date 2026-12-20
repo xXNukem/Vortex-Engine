@@ -41,6 +41,7 @@ int main()
     Texture target{2,2,std::vector<Rgb>(4)}, source{1,1,{{1,2,3}}};
     if (!copyTextureRegion(target, 1, 1, source) || target.pixels[3].b != 3) return 4;
     if (copyTextureRegion(target, 2, 1, source) || target.pixels[2].b != 0) return 5;
+    if (rgbaPixel({255,170,54},distanceShade(420))!=rgbaPixel({178,119,37})) return 70;
     if (distanceShade(700) != 0.2 + 0.8 / 2 || distanceShade(100, {0.5,100}) != .75) return 7;
     const sprites::Image image{{1,1,{{255,255,255}}},0,0,{1}};
     sprites::Instance sprite{1,0,0,100,0};

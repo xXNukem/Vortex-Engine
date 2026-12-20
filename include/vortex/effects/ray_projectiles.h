@@ -29,6 +29,16 @@ struct RayLaunch {
 
 enum class RaySurface { wall, leaf, target };
 struct RayTarget { std::size_t id; double distance; };
+// Closest point on a finite horizontal ray, with strict radial grazing.
+// The caller chooses target, vertical eligibility and axial separation.
+inline std::optional<RayTarget> closestRayTarget(std::size_t id,Point origin,Point ray,double range,
+                                                 Point centre,double radius,double separation) {
+    if (!(range>=0 && radius>0 && separation>=0)) return {};
+    const auto t=closestSegmentFraction(origin,{origin.x+ray.x*range,origin.y+ray.y*range},centre)*range;
+    if (std::hypot(centre.x-(origin.x+t*ray.x),centre.y-(origin.y+t*ray.y))<radius)
+        return RayTarget{id,std::max(0.,t-separation)};
+    return {};
+}
 struct RayContact {
     double distance; // Committed travel within this step, including separation.
     RaySurface surface;

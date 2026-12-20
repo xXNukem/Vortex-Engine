@@ -1,5 +1,6 @@
 #include <vortex/render/first_person/perspective.h>
 #include <vortex/render/first_person/render_workers.h>
+#include "vortex/render/lighting.h"
 #include "../worker_pool.h"
 #include <stdexcept>
 #include <limits>
@@ -66,7 +67,8 @@ void trace(const Batch& batch,const Catalog& catalog,spatial::Ray ray,std::vecto
             if (!h || h->t<Camera::nearDepth) continue;
             const auto u=a.u+(b.u-a.u)*h->u+(c.u-a.u)*h->v;
             const auto v=a.v+(b.v-a.v)*h->u+(c.v-a.v)*h->v;
-            if (catalog.sample(q.tile,u,v)&255) hits.push_back({h->t,ray.point(h->t),i,h->t/q.depthScale()});
+            const auto rgba=catalog.sample(q.tile,u,v);
+            if (rgba&255) hits.push_back({h->t,ray.point(h->t),i,h->t/q.depthScale(),rgba});
             break;
         }
     }
@@ -78,7 +80,7 @@ std::uint32_t tintColor(std::uint32_t rgba,std::uint32_t tag,Tint tint) {
     return (((rgba>>2)&0x3f3f3f3fu)*3+((color>>2)&0x3f3f3f3fu))|255u;
 }
 void raster(Frame& frame,const Camera& camera,const Catalog& catalog,Tile tile,std::uint32_t tag,Tint tint,
-            const Vertex& a,const Vertex& b,const Vertex& c,float depthScale,int first,int last) {
+            const Vertex& a,const Vertex& b,const Vertex& c,float depthScale,std::size_t index,int first,int last) {
     const auto p=a.position,q=b.position,r=c.position;
     if (std::min({p.y,q.y,r.y})>=last || std::max({p.y,q.y,r.y})<first) return;
     const double area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
@@ -97,10 +99,20 @@ void raster(Frame& frame,const Camera& camera,const Catalog& catalog,Tile tile,s
             const auto d=l+m+n;
             const auto test=d*depthScale;
             if (test<=frame.depth[i]) continue;
-            const auto rgba=catalog.sample(tile,(l*a.u+m*b.u+n*c.u)/d,(l*a.v+m*b.v+n*c.v)/d);
-            if (!(rgba&255)) continue;
+            auto rgba=catalog.sample(tile,(l*a.u+m*b.u+n*c.u)/d,(l*a.v+m*b.v+n*c.v)/d);
+            const unsigned alpha=rgba&255;
+            if (!alpha) continue;
+            if (tint.lighting) rgba=tint.lighting->shade(index,(l*a.s+m*b.s+n*c.s)/d,
+                                                        (l*a.t+m*b.t+n*c.t)/d,rgba);
             frame.depth[i]=test;
-            frame.rgba[i]=tintColor(rgba,tag,tint);
+            rgba=tintColor(rgba,tag,tint);
+            if (alpha!=255 && tile.width && tile.start>=catalog.overlayStart) {
+                const auto channel=[&](unsigned shift) {
+                    return (((rgba>>shift)&255)*alpha+((frame.rgba[i]>>shift)&255)*(255-alpha)+127)/255;
+                };
+                rgba=packOpaqueRgb(channel(24),channel(16),channel(8));
+            }
+            frame.rgba[i]=rgba;
         }
     }
 }
@@ -112,35 +124,56 @@ bool Frame::render(const Camera& camera,const Catalog& atlas,const Batch& fixed,
     rgba.resize(count);
     depth.resize(count);
     triangles_.clear();
+    std::size_t index=0;
+    if (tint.lighting && tint.lighting->words.size()<(fixed.size()+moving.size())*2) return false;
     for (auto batch:{&fixed,&moving}) for (const auto& face:*batch) {
-        Vertex clipped[6];
-        int n=0;
-        auto prev=face.corners.back();
-        auto z=dot(prev.position-camera.eye,camera.forward);
+        const auto faceIndex=index++;
         constexpr auto nearZ=Camera::nearDepth;
-        for (const auto& cur:face.corners) {
-            const auto d=dot(cur.position-camera.eye,camera.forward);
-            if ((z<nearZ)!=(d<nearZ)) {
-                const auto k=(nearZ-z)/(d-z);
-                clipped[n++]={prev.position+(cur.position-prev.position)*k,
-                              prev.u+(cur.u-prev.u)*k,prev.v+(cur.v-prev.v)*k};
+        // A trapezoid's light coordinates are piecewise affine. Preserve
+        // the hardware diagonal across clipping at the eye plane.
+        const auto emit=[&](int first,int last) {
+            Vertex clipped[6];
+            int n=0;
+            const auto vertex=[&](int i) {
+                auto p=face.corners[i];
+                p.s=i==1 || i==2;
+                p.t=i>=2;
+                return p;
+            };
+            auto prev=vertex(last);
+            auto z=dot(prev.position-camera.eye,camera.forward);
+            for (int i=first-1;i<=last;++i) {
+                const auto cur=vertex(i<first?0:i);
+                const auto d=dot(cur.position-camera.eye,camera.forward);
+                if ((z<nearZ)!=(d<nearZ)) {
+                    const auto k=(nearZ-z)/(d-z);
+                    clipped[n++]={prev.position+(cur.position-prev.position)*k,
+                                  prev.u+(cur.u-prev.u)*k,prev.v+(cur.v-prev.v)*k,
+                                  prev.s+(cur.s-prev.s)*k,prev.t+(cur.t-prev.t)*k};
+                }
+                if (d>=nearZ) clipped[n++]=cur;
+                prev=cur;
+                z=d;
             }
-            if (d>=nearZ) clipped[n++]=cur;
-            prev=cur;
-            z=d;
-        }
-        for (int j=0;j<n;++j) {
-            auto& p=clipped[j].position;
-            p=camera.project(p);
-            p.z=1/std::max(p.z,nearZ);
-        }
-        for (int j=2;j<n;++j) {
-            const auto a=clipped[0].position,b=clipped[j-1].position,c=clipped[j].position;
-            if (std::max({a.x,b.x,c.x})<0 || std::min({a.x,b.x,c.x})>=camera.width ||
-                std::max({a.y,b.y,c.y})<0 || std::min({a.y,b.y,c.y})>=camera.height ||
-                (b.x-a.x)*(c.y-a.y)>=(b.y-a.y)*(c.x-a.x)) continue;
-            triangles_.push_back({clipped[0],clipped[j-1],clipped[j],face.tile,face.tag,face.depthScale()});
-        }
+            for (int j=0;j<n;++j) {
+                auto& p=clipped[j].position;
+                p=camera.project(p);
+                p.z=1/std::max(p.z,nearZ);
+            }
+            for (int j=2;j<n;++j) {
+                const auto a=clipped[0].position,b=clipped[j-1].position,c=clipped[j].position;
+                if (std::max({a.x,b.x,c.x})<0 || std::min({a.x,b.x,c.x})>=camera.width ||
+                    std::max({a.y,b.y,c.y})<0 || std::min({a.y,b.y,c.y})>=camera.height ||
+                    (b.x-a.x)*(c.y-a.y)>=(b.y-a.y)*(c.x-a.x)) continue;
+                triangles_.push_back({clipped[0],clipped[j-1],clipped[j],face.tile,face.tag,face.depthScale(),faceIndex});
+            }
+        };
+        if (tint.lighting && std::any_of(face.corners.begin(),face.corners.end(),[&](const Vertex& v) {
+                return dot(v.position-camera.eye,camera.forward)<nearZ;
+            })) {
+            emit(1,2);
+            emit(2,3);
+        } else emit(1,3);
     }
     detail::forRanges(workers?workers->pool_.get():nullptr,std::size_t(camera.height),48,
         [&](std::size_t first,std::size_t last) {
@@ -148,7 +181,7 @@ bool Frame::render(const Camera& camera,const Catalog& atlas,const Batch& fixed,
             std::fill(rgba.begin()+w*first,rgba.begin()+w*last,0x1b2533ffu);
             std::fill(depth.begin()+w*first,depth.begin()+w*last,0.);
             for (const auto& t:triangles_)
-                raster(*this,camera,atlas,t.tile,t.tag,tint,t.a,t.b,t.c,t.depthScale,int(first),int(last));
+                raster(*this,camera,atlas,t.tile,t.tag,tint,t.a,t.b,t.c,t.depthScale,t.index,int(first),int(last));
         });
     return true;
 }

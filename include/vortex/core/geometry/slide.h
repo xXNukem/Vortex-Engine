@@ -55,7 +55,10 @@ inline std::optional<Hit> firstHit(const std::vector<Segment>& world, Point star
 
 }
 // Move against ordered borrowed segments. Equal contacts retain enumeration order.
-inline Point slideCircle(const std::vector<Segment>& world, Point start, Point displacement, const SlideSettings& settings)
+// Visit each accepted leg of the slide, before the next change of normal.
+template<class Visit>
+Point slideCirclePath(const std::vector<Segment>& world, Point start, Point displacement,
+                      const SlideSettings& settings,Visit visit)
 {
     using namespace slide_detail;
     if (!std::isfinite(displacement.x) || !std::isfinite(displacement.y) ||
@@ -65,13 +68,26 @@ inline Point slideCircle(const std::vector<Segment>& world, Point start, Point d
         const double distance = length(displacement);
         if (distance < settings.motionTolerance || distance == 0) break;
         const auto hit = firstHit(world, start, displacement, settings);
-        if (!hit) return add(start, displacement);
+        if (!hit) {
+            const auto next=add(start,displacement);
+            visit(start,next);
+            return next;
+        }
         const double travel = std::max(0.0, hit->time - settings.skin / distance);
-        start = add(start, scale(displacement, travel));
+        const auto next=add(start,scale(displacement,travel));
+        visit(start,next);
+        start=next;
         displacement = scale(displacement, 1 - travel);
         const double inward = dot(displacement, hit->normal);
         if (inward < 0) displacement = subtract(displacement, scale(hit->normal, inward));
     }
     return start; // Never apply untested residual motion when the contact budget is exhausted.
+}
+}
+
+namespace vortex {
+inline Point slideCircle(const std::vector<Segment>& world,Point start,Point displacement,
+                         const SlideSettings& settings) {
+    return slideCirclePath(world,start,displacement,settings,[](Point,Point){});
 }
 }

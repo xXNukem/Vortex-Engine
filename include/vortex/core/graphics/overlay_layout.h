@@ -6,10 +6,40 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
 namespace vortex {
+// Resolve equal-size frames in declaration order. Zero or the current key
+// exposes the next backing pixel. Its value participates in subsequent steps.
+// Subranges use linear offsets. Unaffected pixels are copied from the input.
+struct KeyedBacking {
+    const std::vector<std::uint32_t>& pixels;
+    std::uint32_t key=0;
+};
+inline bool composeKeyed(const std::vector<std::uint32_t>& input,
+                         std::initializer_list<KeyedBacking> layers,
+                         std::vector<std::uint32_t>& output,
+                         std::size_t first=0,std::size_t count=SIZE_MAX) {
+    if (&input==&output || first>input.size()) return false;
+    if (count==SIZE_MAX) count=input.size()-first;
+    if (count>input.size()-first) return false;
+    for (const auto& layer:layers)
+        if (&output==&layer.pixels || layer.pixels.size()!=input.size()) return false;
+    output.resize(input.size());
+    std::copy_n(input.begin(),first,output.begin());
+    const auto end=first+count;
+    for (auto i=first;i<end;++i) {
+        auto pixel=input[i];
+        for (const auto& layer:layers)
+            if (!pixel || pixel==layer.key) pixel=layer.pixels[i];
+        output[i]=pixel;
+    }
+    std::copy(input.begin()+end,input.end(),output.begin()+end);
+    return true;
+}
+
 struct OverlayInset {
     // Physical destination origin, source dimensions in texels and integer magnification.
     // The inset uses a full logical canvas (viewRows == logicalRows).

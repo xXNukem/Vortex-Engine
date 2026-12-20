@@ -8,6 +8,7 @@
 namespace vortex::gpu {
 struct SurfaceEffectStats {
     size_t visible{}, tileBytes{}, paletteBytes{}, frameBytes{}, deviceBytes{};
+    size_t residentTiles{}, atlasBytes{}; // occupied storage, excluding spare capacity
     Uint64 paintUpdateNS{}; // Revision scanning and source encoding on dirty layers.
 };
 // The device outlives this render-thread owner. Supply marks in CPU composition

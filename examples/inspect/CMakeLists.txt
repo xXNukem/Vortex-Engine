@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 project(LevelClient LANGUAGES CXX)
-find_package(Vortex CONFIG REQUIRED COMPONENTS Core)
+find_package(Vortex CONFIG REQUIRED COMPONENTS Core CPU)
+add_executable(exposure exposure.cpp)
+target_link_libraries(exposure PRIVATE Vortex::CPU)
+add_test(NAME exposure_read COMMAND exposure)
 vortex_add_level_provider(synthetic_source synthetic.cpp)
 vortex_export_level_provider(synthetic_source "Synthetic" FILE
     Vortex::Core)

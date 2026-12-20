@@ -12,6 +12,18 @@ using namespace vortex;
 using Pixels=std::vector<std::uint32_t>;
 using vortex_test::check;
 
+void keyed() {
+    const Pixels input{0,7,9,0,4,0},captured{7,1,1,0,1,9};
+    const Pixels middle{9,7,1,0,0,1},background{6,5,4,3,2,1};
+    Pixels out;
+    check(composeKeyed(input,{{captured},{middle,7},{background,9}},out) &&
+        out==Pixels{6,7,4,3,4,1},"ordered fallback and captured backing");
+    check(composeKeyed(input,{{middle,7},{background,7}},out,1,3) &&
+        out==Pixels{0,5,9,3,4,0},"coincident keys and subrange");
+    check(!composeKeyed(input,{{out}},out) && !composeKeyed(input,{},out,2,SIZE_MAX-1),
+          "no aliasing or wraparound");
+}
+
 void modal() {
     OverlayFrame view;
     OverlayRequest pass{{2,1,2,1,2,false},OverlayKey::capturedWorld};
@@ -120,6 +132,7 @@ void composition() {
 }
 
 int main() try {
+    keyed();
     modal();
     worldOnly();
     composition();

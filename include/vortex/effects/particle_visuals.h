@@ -46,6 +46,7 @@ public:
     explicit ParticleScene(Limits limits={},bool enabled=true) : system_(limits),enabled_(enabled) {}
     // Disabling drops live particles and marks immediately. The configured
     // visual bank survives and can be reused without another upload.
+    Statistics statistics() const { return system_.statistics(); }
     bool enabled() const { return enabled_; }
     void setEnabled(bool value) {
         if (enabled_ && !value) clear();
@@ -71,6 +72,15 @@ public:
         if (system_.particles().empty()) return;
         dirty_=true;
         system_.update(seconds,query);
+    }
+    // Same borrowing and lifetime rules as System::step. An optional
+    // secondary System may be borrowed inside its scene's emissionBatch.
+    StepReport step(double seconds,CollisionQuery query,const ContactProfile& profile) {
+        if (!enabled_) return {};
+        const bool active=!system_.particles().empty();
+        const auto report=system_.step(seconds,query,profile);
+        if (active && report.accepted) dirty_=true;
+        return report;
     }
     void updateSurfaces(SurfaceQuery query) { system_.updateSurfaces(query); }
     // Run after publishing geometry. First move live particles and deposit

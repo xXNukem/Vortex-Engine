@@ -135,3 +135,9 @@ record forms. The host chooses how to edit, store or run a snapshot.
 ## Optional native execution
 
 The [level session contract](perspective.md#arch-022-execution-extension) lets a source validate and bind temporary, source-indexed changes. Capture and playback use the consumer executable. An unsupported provider can keep the default empty response. Rebuild providers and hosts against the same installed headers.
+
+## Optional light profile and trial exposure
+
+A source may describe its original lighting, grid selector channel and native intensity conversion with `LevelSource::lighting()`. The default has no native conversion. Hosts must check compatibility before requesting `Trial::exposure`. [The lighting guide](lighting.md) documents the units, optional trailer, limitations and independent client. A provider interprets its own original data. Source and consumer must be rebuilt together for the expanded C++ interface.
+
+For the current package and binding procedure, use the [ARCH-023 identity contract](arch-023-final.md). The fingerprints and revision status recorded above describe the original validation run.

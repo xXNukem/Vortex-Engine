@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/indexed_light_grid.h"
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -25,6 +26,9 @@ struct Trial {
     std::filesystem::path resources;
     std::size_t ordinal{};
     std::vector<Edit> changes;
+    // Optional one-time luminance projection for indexed renderers. Coordinates
+    // are in provider rendering units. Empty keeps the native lighting route.
+    IndexedLightField exposure{};
     // Caller owns a private temporary directory. One writer, read after close.
     void write(const std::filesystem::path& file) const {
         std::ofstream out(file);
@@ -35,6 +39,13 @@ struct Trial {
         for (const auto& e:changes) {
             out<<int(e.kind)<<" "<<e.id<<" "<<e.slot;
             for (double v:e.values) out<<" "<<v;
+            out<<'\n';
+        }
+        if (!exposure.pixels().empty()) {
+            const auto& g=exposure.grid();
+            out<<"Exposure1 "<<g.width<<" "<<g.height<<" "<<g.cellSize<<" "
+               <<g.originX<<" "<<g.originY<<" "<<unsigned(g.outside)<<'\n';
+            for (auto v:exposure.pixels()) out<<unsigned(v)<<" ";
             out<<'\n';
         }
         out.close();
@@ -57,7 +68,24 @@ struct Trial {
             for (auto& v:e.values) if (!(in>>v) || !std::isfinite(v))
                 throw std::runtime_error("Invalid trial coordinate");
         }
-        if (in>>magic) throw std::runtime_error("Trailing trial data");
+        if (in>>magic) {
+            LightGrid grid;
+            unsigned outside{};
+            if (magic!="Exposure1" || !(in>>grid.width>>grid.height>>grid.cellSize>>grid.originX>>
+                grid.originY>>outside) || outside>255 || grid.width<1 || grid.height<1 ||
+                std::uint64_t(grid.width)*grid.height>16777216)
+                throw std::runtime_error("Invalid trial exposure");
+            grid.outside=std::uint8_t(outside);
+            grid.pitch=grid.width;
+            std::vector<std::uint8_t> pixels(std::size_t(grid.width)*grid.height);
+            for (auto& pixel:pixels) {
+                unsigned v{};
+                if (!(in>>v) || v>255) throw std::runtime_error("Invalid exposure gain");
+                pixel=std::uint8_t(v);
+            }
+            run.exposure.publish(grid,pixels.data(),std::array<LightEmitter,0>{});
+            if (in>>magic) throw std::runtime_error("Trailing trial data");
+        }
         return run;
     }
 };
@@ -89,6 +117,8 @@ public:
         return false;
     }
     void presented() const {
+        // Optional capture diagnostic. Publish the decoded request before Ready.
+        if (capture && std::filesystem::exists(directory/"receipt")) input.write(directory/"received");
         report("Ready level="+std::to_string(input.ordinal)+" changes="+std::to_string(input.changes.size()));
     }
 };

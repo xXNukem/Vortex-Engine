@@ -13,10 +13,12 @@ add_library(vortex_cpu STATIC
     effects/impact_response.cpp
     effects/stain_accumulation.cpp
     render/worker_pool.cpp
+    render/lighting.cpp
     render/first_person/scene_renderer.cpp
     render/first_person/perspective.cpp
     render/first_person/indexed_grid.cpp
     render/first_person/decals/decal_renderer.cpp
+    render/first_person/decals/perspective_paint.cpp
     render/first_person/raycast/tabulated_projection.cpp
     render/first_person/raycast/projected_segment.cpp
     render/first_person/raycast/grid_traversal.cpp

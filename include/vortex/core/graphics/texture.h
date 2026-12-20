@@ -94,3 +94,40 @@ inline bool copyTextureRegion(Texture& target, int x, int y, const Texture& sour
     return true;
 }
 } // namespace vortex
+
+namespace vortex {
+// Convert tightly packed straight-alpha RGBA8 to RGB + binary visibility.
+// Threshold and treatment of RGB below fully transparent texels are policy.
+struct MaskInfo {bool holes=false,fractional=false,empty=true;};
+inline MaskInfo splitMask(Texture& out,std::vector<std::uint8_t>& indices,
+                          const std::vector<std::uint8_t>& bytes,int width,int height,
+                          std::uint8_t threshold,bool black) {
+    if (width<1 || height<1 || std::uint64_t(width)*height*4!=bytes.size())
+        throw std::invalid_argument("Invalid RGBA dimensions");
+    out.width=width;
+    out.height=height;
+    out.pixels.resize(bytes.size()/4);
+    indices.resize(bytes.size()/4);
+    MaskInfo info;
+    for (std::size_t i=0;i<indices.size();++i) {
+        const auto* p=bytes.data()+4*i;
+        const auto alpha=p[3];
+        indices[i]=alpha>=threshold;
+        info.holes|=!indices[i];
+        info.empty&=!indices[i];
+        info.fractional|=alpha!=0 && alpha!=255;
+        out.pixels[i]=black && !alpha?Rgb{}:Rgb{p[0],p[1],p[2]};
+    }
+    return info;
+}
+// Write one tightly packed RGBA8 row. The caller supplies width valid
+// pixels and room for 4*width bytes, plus a binary mask of the same width.
+inline void composeMask(std::uint8_t* row,const Rgb* pixels,const std::uint8_t* mask,int width) {
+    for (int x=0;x<width;++x) {
+        *row++=pixels[x].r;
+        *row++=pixels[x].g;
+        *row++=pixels[x].b;
+        *row++=mask[x]?255:0;
+    }
+}
+}

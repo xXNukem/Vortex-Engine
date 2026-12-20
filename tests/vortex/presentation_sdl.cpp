@@ -1,3 +1,4 @@
+#include <cmath>
 #include "vortex/platform/sdl_presentation.h"
 #include <vortex/core/graphics/frame_operations.h>
 #include <vortex/core/graphics/indexed_material.h>
@@ -160,6 +161,10 @@ bool drawFrames(SDL_Renderer* renderer) {
     if (!SDL_RenderClear(renderer) || !drawFrameTexture(renderer,tex.get(),8,4,1) ||
         !check(1,0,10,20) || !check(2,0,255,0) || !check(5,3,0,255) || !check(6,3,10,20)) return false;
     if (!drawFrameTexture(renderer,tex.get(),0,0,0) || !check(0,0,255,0) || !check(7,3,0,255)) return false;
+    // A fit one float ULP short used to lose the last scanline in software.
+    if (!SDL_RenderClear(renderer) ||
+        !drawFrameTexture(renderer,tex.get(),8,4,std::nextafter(2.f,3.f)) ||
+        !check(7,3,0,255) || !check(7,1,255,0)) return false;
     FrameTarget output;
     if (output.beginGpu() || output.queue() || output.prepare(renderer,0,1) ||
         !output.prepare(renderer,2,2)) return false;

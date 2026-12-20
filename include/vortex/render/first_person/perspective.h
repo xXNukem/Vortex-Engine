@@ -2,6 +2,7 @@
 #include "vortex/core/geometry/spatial.h"
 #include "vortex/core/graphics/texture.h"
 
+namespace vortex::lighting { struct Map; }
 namespace vortex::first_person { class RenderWorkers; }
 namespace vortex::perspective {
 using spatial::Vector;
@@ -14,10 +15,19 @@ struct Camera {
     Vector project(Vector point) const; // z is signed depth. Ignore xy behind near.
     spatial::Ray ray(Point canvas) const;
 };
-struct Vertex { Vector position; double u{},v{}; };
+struct Vertex { Vector position; double u{},v{},s{},t{}; };
 struct Tile { std::uint32_t start{},width{},height{}; }; // Width zero denotes solid RGBA8888 in start.
 struct Catalog {
     std::vector<std::uint32_t> rgba;
+    // Optional dirty word ranges for overwriting reserved tiles in place.
+    // Replace ranges and increment once per published update. Missing a
+    // revision causes a full upload. Normal append/reset uses images as usual.
+    struct Range { std::size_t start, end; };
+    std::vector<Range> patches{};
+    std::uint64_t patchRevision{};
+    // First catalog word containing straight-alpha surface overlays. Draw
+    // these after their opaque receivers. The default retains binary masks.
+    std::uint32_t overlayStart = UINT32_MAX;
     Tile append(const Texture&,const std::vector<std::uint8_t>& mask={});
     std::uint32_t sample(Tile,double u,double v) const;
 };
@@ -30,7 +40,13 @@ struct Quad {
     float depthScale() const { return 1.f-float(layer)*0x1p-18f; }
 };
 using Batch=std::vector<Quad>;
-struct Hit { double depth; Vector position; std::size_t index; double orderDepth; };
+struct Hit {
+    double depth;
+    Vector position;
+    std::size_t index;
+    double orderDepth;
+    std::uint32_t rgba{}; // Sampled material before lighting or selection tint.
+};
 // Set deterministic tie order for parallel quads in [first,end). Normal
 // must be unit length. Caller owns reusable scratch, one per concurrent call.
 class ParallelLayers {
@@ -39,7 +55,7 @@ class ParallelLayers {
 public:
     void assign(Batch&,std::size_t first,Vector normal);
 };
-struct Tint { std::uint32_t hover{},selected{}; };
+struct Tint { std::uint32_t hover{},selected{}; const lighting::Map* lighting{}; };
 // Append in submission order, then stable-sort by orderDepth across batches if
 // required. The same near plane, winding and alpha test apply to rasterization.
 void trace(const Batch&,const Catalog&,spatial::Ray,std::vector<Hit>&);
@@ -50,7 +66,7 @@ struct Frame {
     // tiles from this catalog. Read-only inputs may be shared across threads.
     bool render(const Camera&,const Catalog&,const Batch&,const Batch&,Tint={},first_person::RenderWorkers* workers=nullptr);
 private:
-    struct Triangle { Vertex a,b,c; Tile tile; std::uint32_t tag; float depthScale; };
+    struct Triangle { Vertex a,b,c; Tile tile; std::uint32_t tag; float depthScale; std::size_t index; };
     std::vector<Triangle> triangles_;
 };
 }

@@ -241,13 +241,7 @@ std::vector<Rgb> mixStainInks(const Material* materials, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
         const auto& m = materials[i];
         for (unsigned shade = 0; shade < shadesPerMaterial; ++shade) {
-            const unsigned mix = 48 + shade * 23;
-            const auto channel = [mix](unsigned a, unsigned b) {
-                return std::uint8_t((a * mix + b * (255 - mix) + 127) / 255);
-            };
-            inks[i * shadesPerMaterial + shade] = {channel(m.primary.r, m.secondary.r),
-                                                   channel(m.primary.g, m.secondary.g),
-                                                   channel(m.primary.b, m.secondary.b)};
+            inks[i * shadesPerMaterial + shade] = m.shade(shade);
         }
     }
     return inks;

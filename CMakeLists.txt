@@ -34,6 +34,36 @@ if(BUILD_TESTING)
     add_subdirectory(tests/vortex)
 endif()
 
+# The source fingerprint distinguishes local builds that share a version or Git HEAD.
+file(GLOB_RECURSE vortex_inputs CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "include/vortex/*" "src/vortex/*" "cmake/*")
+list(APPEND vortex_inputs "CMakeLists.txt" "docs/architecture-contract.md")
+list(SORT vortex_inputs)
+set(vortex_manifest "")
+foreach(input IN LISTS vortex_inputs)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
+    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${input}" input_hash)
+    string(APPEND vortex_manifest "${input_hash}  ${input}\n")
+endforeach()
+string(SHA256 VORTEX_SOURCE_FINGERPRINT "${vortex_manifest}")
+set_property(TARGET vortex_cpu PROPERTY VORTEX_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt" "${vortex_manifest}")
+# Source consumers need the same identity even when installation is disabled.
+vortex_toolchain_id(VORTEX_TOOLCHAIN)
+set(VORTEX_VARIANT "version=${PROJECT_VERSION}|api=1|abi=2|${VORTEX_TOOLCHAIN}|cpu=1")
+foreach(cap GPU FM SDL3)
+    if(VORTEX_ENABLE_${cap})
+        string(APPEND VORTEX_VARIANT "|${cap}=1")
+    else()
+        string(APPEND VORTEX_VARIANT "|${cap}=0")
+    endif()
+endforeach()
+set_target_properties(vortex_core PROPERTIES
+    VORTEX_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}"
+    VORTEX_VARIANT "${VORTEX_VARIANT}" VORTEX_TOOLCHAIN "${VORTEX_TOOLCHAIN}")
+set(Vortex_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}")
+set(Vortex_VARIANT "${VORTEX_VARIANT}")
+
 option(VORTEX_INSTALL "Install the Vortex libraries, headers and CMake package" ON)
 if(NOT VORTEX_INSTALL)
     return()
@@ -56,6 +86,14 @@ foreach(component Core CPU Audio GPU AudioSDL InputSDL PresentationSDL)
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+        if(NOT component STREQUAL "Core")
+            # Hash the installed static archive, after any platform install rules.
+            install(CODE "
+                set(product \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${target}>\")
+                set(identity \"${VORTEX_SOURCE_FINGERPRINT}|${VORTEX_VARIANT}|$<CONFIG>\")
+                include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/VortexProducts.cmake\")
+            ")
+        endif()
         install(EXPORT Vortex${component}Targets NAMESPACE Vortex::
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex)
     endif()
@@ -83,20 +121,6 @@ install(DIRECTORY include/vortex/
         PATTERN "*.tpp"
 )
 
-# The source fingerprint distinguishes local builds that share a version or Git HEAD.
-file(GLOB_RECURSE vortex_inputs CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
-    "include/vortex/*" "src/vortex/*" "cmake/*")
-list(APPEND vortex_inputs "CMakeLists.txt" "docs/architecture-contract.md")
-list(SORT vortex_inputs)
-set(vortex_manifest "")
-foreach(input IN LISTS vortex_inputs)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
-    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${input}" input_hash)
-    string(APPEND vortex_manifest "${input_hash}  ${input}\n")
-endforeach()
-string(SHA256 VORTEX_SOURCE_FINGERPRINT "${vortex_manifest}")
-set_property(TARGET vortex_cpu PROPERTY VORTEX_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt" "${vortex_manifest}")
 install(FILES docs/architecture-contract.md "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/Vortex")
 
@@ -115,7 +139,7 @@ write_basic_package_version_file(
 
 install(FILES
     cmake/VortexShaders.cmake cmake/VortexEmbedBytes.cmake
-    cmake/VortexInspector.cmake cmake/inspect_level.cpp
+    cmake/VortexInspector.cmake cmake/VortexProducts.cmake cmake/inspect_level.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/VortexConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Vortex

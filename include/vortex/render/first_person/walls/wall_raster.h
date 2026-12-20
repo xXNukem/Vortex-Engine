@@ -71,6 +71,7 @@ inline int projectedTextureRow(int y, const ProjectedColumn& column, int rows) {
     return y < center ? half - 1 - step : half + step;
 }
 
+// Binary32 multiplication followed by truncation, matching the GPU wall pass.
 std::uint32_t rgbaPixel(Rgb color, double shade = 1.0);
 
 // Fractional lighting combines attenuation with the byte gain in Q16.

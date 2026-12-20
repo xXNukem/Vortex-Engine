@@ -302,7 +302,12 @@ bool drawFrameTexture(SDL_Renderer* renderer,SDL_Texture* texture,int outputWidt
     if (aspect == 0) return SDL_RenderTexture(renderer,texture,nullptr,nullptr);
     const auto frame=centeredFrame(outputWidth,outputHeight,aspect);
     if (frame.width == 0) return SDL_SetError("Invalid presentation viewport");
-    const SDL_FRect dst{frame.x,frame.y,frame.width,frame.height};
+    // SDL software truncates a fractional extent while hardware rasterizes
+    // pixel centres. Publish one integral rectangle to both paths, including
+    // fits a single float ULP short of the full output.
+    const float w=std::max(1.f,std::round(frame.width));
+    const float h=std::max(1.f,std::round(frame.height));
+    const SDL_FRect dst{std::floor((outputWidth-w)*.5f),std::floor((outputHeight-h)*.5f),w,h};
     return SDL_RenderTexture(renderer,texture,nullptr,&dst);
 }
 bool queueFrameTexture(SDL_Renderer* renderer,SDL_Texture* texture,const std::uint32_t* pixels,

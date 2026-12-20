@@ -23,6 +23,11 @@ target_link_libraries(vortex_stain_accumulation PRIVATE Vortex::CPU)
 set_target_properties(vortex_stain_accumulation PROPERTIES CXX_EXTENSIONS NO)
 add_test(NAME vortex_stain_accumulation COMMAND vortex_stain_accumulation)
 
+add_executable(vortex_particle_profiles particle_profiles.cpp)
+target_link_libraries(vortex_particle_profiles PRIVATE Vortex::CPU)
+set_target_properties(vortex_particle_profiles PROPERTIES CXX_EXTENSIONS NO)
+add_test(NAME vortex_particle_profiles COMMAND vortex_particle_profiles)
+
 add_executable(vortex_impact_response impact_response.cpp)
 target_link_libraries(vortex_impact_response PRIVATE Vortex::CPU)
 set_target_properties(vortex_impact_response PROPERTIES CXX_EXTENSIONS NO)
@@ -42,7 +47,7 @@ add_test(NAME vortex_cpu_decals COMMAND vortex_cpu_decals)
 # for optimized builds without changing compilation of the engine itself.
 foreach(test IN ITEMS vortex_particle_visuals vortex_effect_attachments vortex_paint_atlas_v9
                       vortex_gore_v8_regressions vortex_stain_accumulation vortex_impact_response
-                      vortex_effect_system vortex_cpu_decals)
+                      vortex_effect_system vortex_cpu_decals vortex_particle_profiles)
     if(MSVC)
         target_compile_options(${test} PRIVATE /UNDEBUG)
     else()
@@ -227,6 +232,31 @@ add_executable(vortex_indexed_patches indexed_patches.cpp)
 target_link_libraries(vortex_indexed_patches PRIVATE Vortex::Core)
 add_test(NAME vortex_indexed_patches COMMAND vortex_indexed_patches)
 
+if(VORTEX_BUILD_RENDER_BENCHMARK)
+    add_executable(vortex_lighting_benchmark lighting_bench.cpp)
+    target_link_libraries(vortex_lighting_benchmark PRIVATE Vortex::CPU)
+endif()
+
+add_executable(vortex_lighting lighting.cpp)
+target_link_libraries(vortex_lighting PRIVATE Vortex::CPU)
+add_test(NAME vortex_lighting COMMAND vortex_lighting)
+
 add_executable(vortex_perspective perspective.cpp)
 target_link_libraries(vortex_perspective PRIVATE Vortex::CPU)
 add_test(NAME vortex_perspective COMMAND vortex_perspective)
+
+add_executable(vortex_leaf_faces leaf_faces.cpp)
+target_link_libraries(vortex_leaf_faces PRIVATE Vortex::CPU)
+add_test(NAME vortex_leaf_faces COMMAND vortex_leaf_faces)
+
+add_executable(vortex_walk_space walk_space.cpp)
+target_link_libraries(vortex_walk_space PRIVATE Vortex::Core)
+add_test(NAME vortex_walk_space COMMAND vortex_walk_space)
+# The exact-field reference evaluates each multiplication separately.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(vortex_leaf_faces PRIVATE -ffp-contract=off)
+endif()
+
+add_executable(vortex_runtime runtime.cpp)
+target_link_libraries(vortex_runtime PRIVATE Vortex::CPU)
+add_test(NAME vortex_runtime COMMAND vortex_runtime)

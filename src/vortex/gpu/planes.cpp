@@ -95,8 +95,8 @@ void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ca
     if (!(period>0 && std::isfinite(period) && p.focal>0 && std::isfinite(p.focal))) return;
     // Reduce the camera origin in double before sending periodic coordinates to the shader.
     struct Frame { float screen[4], camera[4], heights[4]; PlaneTile floor, ceiling; };
-    Frame frame{{p.width*0.5f,p.height*0.5f,float(p.focal),float(1/period)},
-        {float(std::remainder(camera.x,period)/period),float(std::remainder(camera.y,period)/period),
+    Frame frame{{p.width*0.5f,p.height*0.5f,float(p.focal),float(period)},
+        {float(std::remainder(camera.x,period)),float(std::remainder(camera.y,period)),
          float(std::cos(camera.angle)),float(std::sin(camera.angle))},
         {float(p.eyeHeight),float(p.ceilingHeight-p.eyeHeight),float(std::min(1e-9/period,1e-9/256)),0},
         floor,ceiling};
@@ -135,7 +135,8 @@ void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ca
         for (const auto& group:*groups) {
             if (group.spans.empty()) continue;
             frame.floor=frame.ceiling=group.tile;
-            if (group.elevation>0) frame.heights[0]=frame.heights[1]=float(group.elevation);
+            frame.heights[0]=float(group.elevation>0 ? group.elevation : p.eyeHeight);
+            frame.heights[1]=float(group.elevation>0 ? group.elevation : p.ceilingHeight-p.eyeHeight);
             SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
             for (auto span:group.spans) emit(span);
             flush();

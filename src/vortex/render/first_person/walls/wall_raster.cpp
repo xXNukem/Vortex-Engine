@@ -127,8 +127,11 @@ double distanceShade(double depth, WallAttenuation attenuation)
 
 std::uint32_t rgbaPixel(Rgb color, double shade)
 {
-    return packOpaqueRgb(std::uint32_t(color.r * shade), std::uint32_t(color.g * shade),
-                         std::uint32_t(color.b * shade));
+    // Wall columns publish binary32 attenuation to the scene shader.
+    // Quantize the product in that same domain before dropping fractions.
+    const auto factor=static_cast<float>(shade);
+    return packOpaqueRgb(std::uint32_t(color.r * factor), std::uint32_t(color.g * factor),
+                         std::uint32_t(color.b * factor));
 }
 
 std::pair<int, int> rasterizeWallColumn(

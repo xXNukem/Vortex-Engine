@@ -3,6 +3,7 @@
 #include "vortex/render/first_person/walls/vertical_bands.h"
 #include "vortex/world/mechanism.h"
 
+#include "vortex/render/first_person/walls/leaf_faces.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -38,29 +39,30 @@ struct MovingSurfaces {
         faces.clear();
         caps.clear();
     }
+    // Transfer full opaque untransformed faces to the dynamic ray pass.
+    // Remaining intervals preserve order for the masked composition pass.
+    void promote(std::vector<PreparedRaySurface>& opaque,double floor,double ceiling) {
+        const auto eligible=[&](const VerticalBand& f) {
+            if (f.masked || f.bottom!=floor || f.top!=ceiling || f.u!=0 || f.du!=1 || f.v!=0 || f.dv!=1)
+                return false;
+            opaque.push_back(f.surface);
+            return true;
+        };
+        faces.erase(std::remove_if(faces.begin(),faces.end(),eligible),faces.end());
+    }
     void append(const world::Pose& pose,Point origin,const LeafMaterials& materials) {
-        const double sign = materials.mirror ? -1 : 1;
-        const double du = sign*materials.repeatU;
-        const double u = materials.offsetU + (materials.mirror ? 1 : 0);
-        for (const auto& leaf : pose) {
-            const auto face = [&](Point a,Point b,FaceMaterial m,double start,double span) {
-                const auto ray = prepareRaySurface(a,b,origin,m.material,1);
-                if (ray.facesCamera) faces.push_back({ray,leaf.bottom,leaf.top,m.masked,
-                    u+du*start,du*span,materials.offsetV+materials.repeatV*leaf.v,materials.repeatV*leaf.height});
-            };
-            const auto ring = leaf.corners();
-            face(ring[3],ring[2],materials.front,leaf.u,leaf.span);
-            face(ring[1],ring[0],materials.back,1-leaf.u-leaf.span,leaf.span);
-            if (!leaf.thickness) continue;
-            face(ring[0],ring[3],materials.side,0,1);
-            face(ring[2],ring[1],materials.side,0,1);
-            const auto n = leaf.normal();
-            const auto length = std::hypot(leaf.line.a.x-leaf.line.b.x,leaf.line.a.y-leaf.line.b.y);
-            for (const auto top : {true,false})
-                caps.push_back({{ring[3].x-origin.x,ring[3].y-origin.y},{n.y,-n.x},n,
-                    length,leaf.thickness,top ? leaf.top : leaf.bottom,top ? materials.top : materials.bottom,
-                    u+du*leaf.u,du*leaf.span,materials.offsetV,materials.repeatV,top});
-        }
+    const LeafUV uv{materials.repeatU,materials.repeatV,materials.offsetU,materials.offsetV,materials.mirror};
+    visitLeafFaces(pose,uv,[&](const LeafWall& f) {
+        const auto m=f.side==LeafSide::front ? materials.front :
+                     f.side==LeafSide::back ? materials.back : materials.side;
+        const auto ray=vortex::prepareRaySurface(f.a,f.b,origin,m.material,1);
+        if (ray.facesCamera) faces.push_back({ray,f.bottom,f.top,m.masked,f.u,f.du,f.v,f.dv});
+    },[&](const LeafCap& f) {
+        const bool top=f.side==LeafSide::top;
+        const auto start=f.ring[3];
+        caps.push_back({{start.x-origin.x,start.y-origin.y},{f.normal.y,-f.normal.x},f.normal,
+            f.length,f.thickness,f.z,top?materials.top:materials.bottom,f.u,f.du,f.v,f.dv,top});
+    });
     }
 };
 }

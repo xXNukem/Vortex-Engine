@@ -37,12 +37,24 @@ Pixel fs(Vertex v) {
     uint4 tile = offset < 0 ? ceilingTile : floorTile;
     if (offset==0 || elevation<=0 || any(tile.zw==0)) discard;
     float distance = elevation*screen.z/abs(offset);
-    float side = (pos.x-screen.x)/screen.z;
-    float2 ray = mad(float2(camera.w,-camera.z),side,camera.zw);
-    float2 uv = frac(mad(ray,distance*screen.w,camera.xy));
-    uv.x = uv.x < heights.z || uv.x > 1-heights.z ? 0 : uv.x;
-    uv.y = uv.y < heights.z || uv.y > 1-heights.z ? 0 : uv.y;
-    uint2 texel = min(uint2(uv*tile.zw),tile.zw-1);
+    // Keep the common denominator through the texel decision. Dividing
+    // earlier can place an exact edge in the preceding cell. Check the
+    // remainder against the nearest edge before wrapping negative indices.
+    float2 size = float2(tile.zw);
+    float2 side = float2(camera.w,-camera.z);
+    float2 ray = mad(side,pos.x-screen.x,camera.zw*screen.z);
+    float2 numerator = mad(ray,elevation,camera.xy*abs(offset))*size;
+    float denominator = screen.w*abs(offset);
+    float2 edge = round(numerator/denominator);
+    float2 error = mad(-edge,denominator,numerator);
+    float2 index = edge+(step(float2(0,0),error)-1);
+    float2 wrapped = fmod(index,size);
+    if (wrapped.x<0) wrapped.x+=size.x;
+    if (wrapped.y<0) wrapped.y+=size.y;
+    float2 seam = heights.z*denominator*size;
+    uint2 texel = uint2(wrapped);
+    if (wrapped.x==size.x-1 && error.x<0 && -error.x<seam.x) texel.x=0;
+    if (wrapped.y==size.y-1 && error.y<0 && -error.y<seam.y) texel.y=0;
     uint w,h;
     atlas.GetDimensions(w,h);
     Pixel p;

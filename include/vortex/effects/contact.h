@@ -13,6 +13,9 @@ struct Impact {
     // Optional attachment to a moving surface, with a rest-frame position.
     bool attached = false;
     Vec3 restPoint{};
+    // Optional unit normal in the same frame as restPoint for accumulated
+    // paint on rotating faces. Incidence still uses the world normal.
+    Vec3 restNormal{};
 };
 using Trace = std::optional<Impact> (*)(void* context, Vec3 from, Vec3 to);
 struct CollisionQuery { Trace trace = nullptr; void* context = nullptr; };

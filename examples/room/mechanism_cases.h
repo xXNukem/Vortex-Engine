@@ -10,6 +10,8 @@
 #include <vortex/effects/directed_projectiles.h>
 #include <vortex/effects/indexed_starfield.h>
 #include <vortex/effects/particle_visuals.h>
+#include <vortex/effects/impact_response.h>
+#include <vortex/render/first_person/decals/perspective_paint.h>
 #include <vortex/effects/sprite_burst.h>
 #include <vortex/effects/surface_query.h>
 #include <vortex/render/first_person/sprites/image_animation.h>
@@ -309,6 +311,25 @@ inline void flightAndBurst() {
     check(image()==8,"last impact image");
     flights.advance(1,1);
     check(flights.available()==1 && !image(),"release impact");
+    {
+        auto style = vortex::effects::directedSplash(.25,0,1);
+        style.contact.decalChance=1;
+        vortex::effects::Limits budget{160,32,true};
+        budget.paint.tileWorld=24;
+        vortex::effects::System fluid(budget);
+        check(style.hit(fluid,{0,0,1},0,3,3,3,44).emitted>0,"contact");
+        check(style.burst(fluid,{0,0,1},{1,0},0,33)==76,"release");
+        fluid.update(.05,{[](void*, vortex::effects::Vec3, vortex::effects::Vec3)
+            -> std::optional<vortex::effects::Impact> {
+            return vortex::effects::Impact{{24,0,0},{0,0,1},1,vortex::effects::Surface::Floor};
+        },nullptr});
+        vortex::perspective::PaintAtlas paint;
+        vortex::perspective::Catalog atlas;
+        vortex::perspective::Batch marks;
+        paint.reset(atlas,32,{{}});
+        paint.append(atlas,marks,fluid.decals(),{{0,0,12},0,-.4,320,200,160});
+        check(!marks.empty() && !atlas.patches.empty(),"perspective accumulated paint");
+    }
     SpriteBurstStyle flash;
     flash.layers.push_back({0,{0,1},{{0,0,.5}}});
     SpriteBurst burstEffect;

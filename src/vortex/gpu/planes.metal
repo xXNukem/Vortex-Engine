@@ -18,12 +18,24 @@ fragment Pixel fs(Vertex v [[stage_in]], constant Frame& f [[buffer(0)]], textur
     uint4 tile = offset < 0 ? f.ceilingTile : f.floorTile;
     if (offset==0 || elevation<=0 || any(tile.zw==0)) discard_fragment();
     float distance = elevation*f.screen.z/abs(offset);
-    float side = (pos.x-f.screen.x)/f.screen.z;
-    float2 ray = fma(float2(f.camera.w,-f.camera.z),side,f.camera.zw);
-    float2 cycles = fma(ray,distance*f.screen.w,f.camera.xy);
-    float2 uv = cycles-floor(cycles);
-    uv = select(uv,float2(0),uv < f.heights.z || uv > 1-f.heights.z);
-    uint2 texel = min(uint2(uv*float2(tile.zw)),tile.zw-1);
+    // Keep the common denominator through the texel decision. Dividing
+    // earlier can place an exact edge in the preceding cell. Check the
+    // remainder against the nearest edge before wrapping negative indices.
+    float2 size = float2(tile.zw);
+    float2 side = float2(f.camera.w,-f.camera.z);
+    float2 ray = fma(side,pos.x-f.screen.x,f.camera.zw*f.screen.z);
+    float2 numerator = fma(ray,elevation,f.camera.xy*abs(offset))*size;
+    float denominator = f.screen.w*abs(offset);
+    float2 edge = round(numerator/denominator);
+    float2 error = fma(-edge,denominator,numerator);
+    float2 index = edge+(step(float2(0,0),error)-1);
+    float2 wrapped = fmod(index,size);
+    if (wrapped.x<0) wrapped.x+=size.x;
+    if (wrapped.y<0) wrapped.y+=size.y;
+    float2 seam = f.heights.z*denominator*size;
+    uint2 texel = uint2(wrapped);
+    if (wrapped.x==size.x-1 && error.x<0 && -error.x<seam.x) texel.x=0;
+    if (wrapped.y==size.y-1 && error.y<0 && -error.y<seam.y) texel.y=0;
     float4 color=atlas.read(tile.xy+texel);
     if (v.gain!=255) color.rgb=float3(uint3(round(color.rgb*255))*v.gain/255u)/255;
     return {color,1/(1+distance)};

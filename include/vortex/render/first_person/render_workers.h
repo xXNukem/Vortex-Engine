@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace vortex::detail { class WorkerPool; }
+namespace vortex::lighting { class Field; }
 namespace vortex::perspective { struct Frame; }
 
 namespace vortex::first_person {
@@ -61,6 +62,7 @@ public:
 
 private:
     friend struct vortex::perspective::Frame;
+    friend class vortex::lighting::Field;
     std::unique_ptr<detail::WorkerPool> pool_;
 };
 

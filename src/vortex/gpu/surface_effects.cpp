@@ -235,6 +235,8 @@ void SurfaceEffects::clear() {
     s.cached = false;
     s.colors.clear();
     s.paletteChanges.clear();
+    s.geometryCache.clear();
+    s.visibleIndices.clear();
     s.slots.clear();
     s.individual.clear();
     std::vector<Pair>().swap(s.samples);
@@ -289,6 +291,15 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
     auto& p=view.projection;
     s.statistics={};
     if(!s.pipeline[1] || depth.size()!=size_t(p.width)) return SDL_SetError("Invalid surface effects view");
+    // A paint publication grows by appending tiles. A shorter or replaced
+    // publication starts a new lifetime, even without an intervening empty frame.
+    if(!s.slots.empty()) {
+        if(marks.size()<s.geometryCache.size()) clear();
+        else if(marks.size()!=s.geometryCache.size() || !s.cached) {
+            for(size_t i=0;i<s.geometryCache.size();++i)
+                if(s.geometryCache[i].layer!=marks[i].stain.get()) { clear(); break; }
+        }
+    }
     if(marks.empty() || materials.empty()) {s.instances.clear();s.batches.clear();s.cached=false;return true;}
     auto pack=[](Rgb c){return Uint32(c.r)|(Uint32(c.g)<<8)|(Uint32(c.b)<<16);};
     bool resized=materials.size()!=s.colors.size();
@@ -301,7 +312,15 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
     std::array<double,13> key{double(p.width),double(p.height),view.camera.x,view.camera.y,view.camera.angle,
         p.forwardX,p.forwardY,p.plane,p.focal,p.eyeHeight,view.wallHeight,view.planeAndSpriteFocal,double(materials.size())};
     bool reuse=s.cached && key==s.viewKey && marks.size()==s.geometryCache.size();
-    if(reuse) for(size_t i=0;i<marks.size();++i) if(!(State::geometry(marks[i])==s.geometryCache[i])) {reuse=false;break;}
+    if(marks.size()==s.geometryCache.size() && s.cached) {
+        for(size_t i=0;i<marks.size();++i) {
+            if(s.geometryCache[i].layer!=marks[i].stain.get()) {
+                clear();
+                return prepare(view,marks,materials,depth);
+            }
+            if(reuse && !(State::geometry(marks[i])==s.geometryCache[i])) reuse=false;
+        }
+    }
     if(reuse) {
         for(auto index:s.visibleIndices) if(marks[index].stain) s.source(marks[index]);
         s.statistics.visible=s.instances.size();
@@ -433,6 +452,8 @@ void SurfaceEffects::draw(SDL_GPUCommandBuffer* cmd,SDL_GPURenderPass* pass) con
 SurfaceEffectStats SurfaceEffects::stats() const {
     const auto& s=*state_;
     auto result=s.statistics;
+    result.residentTiles=s.slots.size();
+    result.atlasBytes=s.samples.size()*sizeof(Pair);
     result.deviceBytes=size_t(s.ink.capacity)+s.palette.capacity+s.vertices.capacity+
                        s.columns.capacity+s.maps.capacity+s.transferSize;
     return result;

@@ -135,3 +135,13 @@ struct Instance {
 };
 
 }
+
+namespace vortex::sprites {
+// Straight RGBA8 to RGB plus binary index plane. Input is borrowed.
+// The threshold is inclusive. Dimensions in pixels, tightly packed rows.
+inline Image fromRgba(const std::vector<std::uint8_t>& bytes,int width,int height,std::uint8_t threshold=128) {
+    Image image;
+    splitMask(image.texture,image.indices,bytes,width,height,threshold,false);
+    return image;
+}
+}

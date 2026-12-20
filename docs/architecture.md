@@ -8,6 +8,8 @@ The [installed C++17 room](../examples/room/main.cpp) exercises linked openings,
 
 The [ARCH-022 review](arch-022.md) traces world queries, rendering, material publication, PCM and platform services to their production clients. The optional level catalog uses Core values and normal host libraries. Native runtime storage remains authoritative.
 
+The [portable walking and scene guide](arch-023-56.md) covers body profiles, door poses, contact identity, immutable plane views and per-view device ownership.
+
 ## Libraries
 
 | Target | Main entry points | Requires SDL3? |
