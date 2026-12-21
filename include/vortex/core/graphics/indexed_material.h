@@ -18,19 +18,23 @@ struct IndexedMaterial {
     const std::uint8_t* translation{};
     int key=-1;
     bool keyAfterTranslation=false;
+    // Optional byte per texel, in the same order as indices. Nonzero
+    // restores the authored source index in a lit indexed grid pass.
+    const std::uint8_t* emission{};
     std::uint32_t rgba(std::uint8_t source) const {
         const auto mapped=translation?translation[source]:source;
         const auto color=palette[mapped];
         return (keyAfterTranslation?mapped:source)==key ? color & ~255u : color;
     }
-    std::uint8_t repeatedIndex(int x,int y) const {
+    std::size_t repeatedOffset(int x, int y) const {
         const auto wrap=[](int v,int size) {
             if (unsigned(v)<unsigned(size)) return v;
             const int r=v%size;
             return r<0 ? r+size : r;
         };
-        return indices[std::size_t(wrap(y,height))*width+wrap(x,width)];
+        return std::size_t(wrap(y, height)) * width + wrap(x, width);
     }
+    std::uint8_t repeatedIndex(int x, int y) const { return indices[repeatedOffset(x, y)]; }
     std::uint32_t repeated(int x,int y) const {
         return rgba(repeatedIndex(x,y));
     }

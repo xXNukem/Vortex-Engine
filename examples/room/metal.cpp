@@ -40,6 +40,12 @@ void indexed(SDL_GPUDevice* device) {
     for (bool right:{false,true}) {
         scene.prepare(right);
         check(scene,indexedReference(right));
+        scene.prepare(right,{nullptr,[](const void*,vortex::Receiver,int,int,unsigned,double u,double) {
+            return u<.5 ? 0x804020u : 0x2080ffu;
+        }});
+        const auto lit=scene.cpu();
+        require(lit!=indexedReference(right),"missing indexed gain");
+        check(scene,lit);
     }
     std::uint64_t generation{};
     for (unsigned i=0;i<6;++i) {
@@ -48,6 +54,19 @@ void indexed(SDL_GPUDevice* device) {
         require(standard.draw(field.view,field.style,nullptr,&field.wall)==fieldReference(i,false),"field RGB geometry");
         if (i) require(generation==standard.atlasGeneration(),"light must not invalidate shared sprites");
         generation=standard.atlasGeneration();
+    }
+    scene.masked = true;
+    require(spans.replace(
+                3, scene.lighting(), [&](auto shape) { return std::optional{scene.material(shape)}; },
+                scene.material(0), 0),
+            "masked indexed materials");
+    scene.prepare(false);
+    check(scene, indexedReference(false));
+    for (double t : {0., 1.}) {
+        scene.pulse(t);
+        check(scene, scene.cpu());
+        scene.pulse(t, true);
+        check(scene, scene.cpu());
     }
     GridScene grid;
     require(spans.replace(4,grid.tables(),[&](auto slot) {

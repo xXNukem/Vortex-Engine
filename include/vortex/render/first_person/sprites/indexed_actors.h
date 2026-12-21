@@ -19,6 +19,7 @@ struct IndexedActor {
     std::optional<std::uint8_t> selector{};
     std::optional<unsigned> fallbackTable{};
     std::optional<std::uint8_t> oddCellColor{};
+    bool selfLit{}; // Bypass incident radiance, retain explicit indexed shade.
 };
 struct IndexedActorBatch {
     const Bank& bank;
@@ -68,6 +69,7 @@ private:
         std::optional<std::uint8_t> selector;
         std::optional<unsigned> fallbackTable;
         std::optional<std::uint8_t> oddCellColor;
+        bool selfLit;
     };
     std::vector<Attributes> attributes_;
     std::vector<IndexedBillboard> sprites_;

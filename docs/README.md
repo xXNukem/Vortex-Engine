@@ -28,6 +28,8 @@ The repository's [`tests/vortex/cpu_scene.cpp`](../tests/vortex/cpu_scene.cpp), 
 
 The examples here are based on the public headers and independent consumers reviewed on 20 November 2026. Implementation-dependent behaviour not expressed by those APIs is deliberately not specified.
 
+[Lighting snapshots and profiles](lighting-profiles.md) describe the optional provider baseline and partial authoring exchange.
+
 [Spatial lighting](lighting.md) covers the portable source model, temporal curves, visibility, per-surface response, perspective lighting, installed client, legacy exposure adapter and benchmarks.
 
 [ARCH-023 consolidation](arch-023-final.md) covers SDK identity, consumer validation, effect budgets and CPU/GPU frame diagnostics.

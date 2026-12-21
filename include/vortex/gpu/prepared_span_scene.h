@@ -1,4 +1,5 @@
 #pragma once
+#include <vortex/core/graphics/indexed_radiance.h>
 
 #include <vortex/core/graphics/indexed_material.h>
 #include <vortex/gpu/materials.h>
@@ -30,6 +31,7 @@ struct MaterialRowSpan {
     MaterialHandle material;
     std::optional<MaterialHandle> alternate;
     HorizontalUV uv, alternateUV;
+    SpanLight light{};
 };
 
 // Prepared horizontal spans followed by ordered vertical spans on an
@@ -54,8 +56,8 @@ public:
     // Parallel workers may append intervals for distinct row pairs.
     void appendGridPlane(int horizon,const first_person::GridPlaneInterval& span,
                          MaterialHandle floor,MaterialHandle ceiling,std::optional<MaterialHandle> sky) {
-        row(horizon-1-span.row).push_back({span.begin,span.end,span.begin,ceiling,sky,span.uv,span.skyUV});
-        row(horizon+span.row).push_back({span.begin,span.end,span.begin,floor,{},span.uv,{}});
+        row(horizon-1-span.row).push_back({span.begin,span.end,span.begin,ceiling,sky,span.uv,span.skyUV,span.ceilingLight});
+        row(horizon+span.row).push_back({span.begin,span.end,span.begin,floor,{},span.uv,{},span.floorLight});
     }
     // Append in painter order for each column. Span offset is relative to
     // its chosen block. The entire visible sampling range must fit the block.
@@ -94,6 +96,7 @@ public:
     // destruction. Device-thread only, like submit(); failed draws may be retried.
     // Opaque output uses the palette RGB channels. See tests/vortex/scene_residency.cpp.
     bool submitIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette);
+    bool resolveIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette, bool exposure);
 private:
     friend class IndexedGridScene;
     std::vector<std::int32_t> skyColumns_;

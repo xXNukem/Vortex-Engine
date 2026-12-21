@@ -594,3 +594,5 @@ See [Perspective surfaces](perspective.md) for oriented quads, cutouts, per-pixe
 ## Spatial lighting
 
 [Lighting](lighting.md) documents the optional Perspective lightmap, thread and update contract, CPU and GPU composition, mask sampling, diagnostics and the intensity slice for the original ray paths. The original lighting and palette controls remain available independently. Do not bind a map prepared for different geometry.
+
+The [indexed RGB path](lighting.md#rgb-on-indexed-receivers) adds an optional receiver callback to the shared grid preparation. Use the indexed resolve for its packed gains. This retains the host projection, palette, keying and authored depth tables.

@@ -16,6 +16,8 @@ struct OverlayLayers {
     const std::vector<Uint32>* backdrop{};
     Uint32 backdropKey{},channelMaximum{};
     bool logicalTarget{}; // render directly at the overlay's logical resolution
+    bool indexedLight{}; // Internal indexed RGB gain encoding, see lighting.md.
+    bool indexedExposure{}; // Optional modulation of indexed material colour.
 };
 class OverlayPass {
 public:

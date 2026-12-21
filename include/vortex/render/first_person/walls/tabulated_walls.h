@@ -34,12 +34,14 @@ struct GridWallHit {
     int x,y,kind,slot,column,depth,scale;
     unsigned face;
     std::uint8_t light;
+    std::optional<std::uint16_t> contact{}; // Unquantized transverse Q16 coordinate.
 };
 struct GridBandHit {
     int cell;
     unsigned face;
     int column,depth,boundary;
     std::uint8_t light;
+    std::optional<std::uint16_t> contact{};
 };
 struct GridWallCell {
     int kind{}; // Nonzero application tag on a solid shape.

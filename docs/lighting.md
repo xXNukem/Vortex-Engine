@@ -72,3 +72,109 @@ A caller that retains the immutable batch can supply Settings::fixedRevision and
 For each changed mask, the field accumulates a conservative box covering both its previous and current bounds. An unchanged light outside this box with a matching receiver and completed sample array can reuse the contribution without another blocker traversal or sort. A new light, moved light, new face, pending work, changed sampling or a new static batch takes the normal dependency path. A changed order can enlarge the box. It cannot narrow the affected set. This optimization does not change atlas sampling, visibility tests, probe spacing or shading.
 
 The differential test in tests/vortex/lighting.cpp compares moving receivers, door panels, changed transmission, changed light positions and fixed revision changes against independent full field construction. No consumer must enable a new mode.
+
+### RGB on indexed receivers
+
+`IndexedLighting::withRadiance` accepts a borrowed [IndexedRadiance](../include/vortex/core/graphics/indexed_radiance.h) callback for the prepared grid path. Rebuild consumers against matching headers and libraries because the prepared span layouts gained two 32-bit words. Unset callbacks and unmarked zero gains retain ordinary indexed color. Encoded zero in the optional exposure response represents darkness. Existing depth tables, remaps, color keys and priority selectors stay in their owners.
+
+1. Update a `lighting::Field` with the current geometry, masks, lights and revisions. Use the same lease and invalidation rules as for Perspective. Validate the receiver-to-face mapping when binding geometry. `Map::radiance(face,u,v)` takes an existing face index and finite normalized coordinates in corner order, clamped to the face, and returns incident RGB packed as 0xRRGGBB. A one-probe receiver is constant.
+2. Connect the host's material orientation and placement IDs through the callback. Cell coordinates are zero-based. Floor, ceiling and actor coordinates increase with grid X and Y. Wall and band IDs are grid faces and their normalized coordinates follow displayed material columns and rows. Panel IDs are placement ordinals. Actor selector overrides still select their authored shade table before incident light. Return zero for unbound or excluded receivers. The callback and context must be safe for parallel reads and remain valid until preparation and drawing finish. Never update or release the field during a draw.
+3. Bind this lighting to the trace supplied to `IndexedGridFrame::prepare`. The default plane traversal samples both ends of each covered cell interval. Native pairs retain a common texture sample. Exposure can vary across the pair. Wall projection samples the upper and lower intervals separately and can split them again at intermediate anchors. Masked subintervals retain their position in the gradient. Billboards can supply three vertical samples at their world anchor. The legacy callback still supports a constant value. Hardware and software use the same integer interpolation, rounded after weighting in 256ths. The approximation is linear between endpoints. Use the full Perspective map for fragment-level sampling.
+4. Compose via `IndexedGridFrame::render` or `gpu::IndexedGridScene::render`. The CPU looks up a shared 64 KiB table. The indexed GPU passes carry the translated index in R and gains in GBA of the intermediate target. Alpha 255 means ordinary unlit data, so blue gain saturates at 254 on both paths. Sky fallback bypasses gains. The indexed overlay resolve decodes the palette before combining each byte c with its gain g using `c + ((g * (255-c) * min(c+8,64) + 8192) >> 14)`. This private encoding requires the indexed resolve. Ordinary RGBA passes leave gains at zero. Subsequent overlays see the final world color.
+
+Preparation remains synchronous. Handle update exceptions before drawing and rebuild invalid inputs before retrying. Check GPU submission results and keep device owners alive through final resource destruction. No second atlas or light-grid upload is needed for this path. See the [independent indexed client](../examples/room/indexed_scene.h), [CPU cases](../examples/room/cases.cpp), [Metal readback](../examples/room/metal.cpp) and [mask and interpolation checks](../tests/vortex/light_field.cpp). Run `ctest -R 'vortex_light_field|vortex_installed_room'` in the engine build.
+
+### Local environments and transient lights
+
+The original field already supports point, directional, rectangular, cone and beam sources, animation tracks, absolute birth and lifetime, material emission, visibility masks, fixed batches, worker queues and the indexed radiance callback. The following additions are optional. Rebuild clients against matching headers and libraries. Source defaults preserve the earlier paths. These additions change public structure layouts.
+
+- A caller owns an [Environment](../include/vortex/render/lighting.h) and passes its address in `Settings::environment` during `Field::update`. The field snapshots cells and connections. Supply a positive width, height, pitch and rise. Cells are row major from the minimum XYZ origin. Ambient, reflectance, exposure, occlusion and bounce are in [0,1]. Disabled cells contribute zero. Advance the environment revision when changing cell contents. Use a separate scene revision for masks and geometry. Keep both inputs immutable during an update.
+- [DiffuseGrid](../src/vortex/render/light_environment.h) exchanges energy with four neighbours. Three offset rays cross each edge and sample actual alpha and material transmission. Incidence biases diffuse sky by receiver normal. Accessibility attenuates only local ambient. A single reflected term uses neighbour sky and ambient, bounded by reflectance and the bounce coefficient. There is no recursive feedback or indirect energy from point lights. This is a local approximation. Narrow slits can fall between taps. Incidence supplies a directional bias without infinite shadow rays. Local emitters still cast shadows.
+- The field retains graph links across updates. A cell revision refreshes affected neighbours. A moving mask marks a conservative region including both poses. A stable layout with an environment, unchanged isolation and synchronous work allows detached or changed light patches to be updated separately. Energy changes reuse geometry. The field still enumerates input lights, face flags and changed grid cells. A changed receiver layout or fixed revision may rebuild the index. Environment storage scales with the number of cells, in addition to the reported patch cache.
+- `Field::sample(point, atlas)` returns normalized RGB for a point without a surface normal, including the environment and direct light. Use the same immutable atlas as the last successful update. Queries iterate shapes, reject distant ones and trace local candidates. Use this for selected anchors. For dense receivers use `Map::radiance`. `Field::slice` includes local fill in its intensity conversion. `Field::visible` now respects cast and transmission. Public segment queries exclude endpoints. Surface probes include a different blocker touching the target to prevent a closed leaf bleeding through interpolation.
+- `Settings::indirectOnly` and `occlusionOnly` isolate environment terms. `Mode::Visibility` displays unweighted visibility gain. `Color::rgb()` saturates and packs RGB bytes. Single-writer updates must complete before concurrent read-only sampling. The atlas and samplers remain caller-owned.
+- [Pulses](../include/vortex/core/graphics/light.h) owns a vector of finite-lived `Light` values. Submit a valid light with nonzero lifetime, resubmit its ID to replace it, cancel by ID or retire at the same absolute seconds used for update. Retire compares against `Light::expired`. Birth, decay, colour and repetition still use `Light::energy`. Change radius or position through replacement. Storage grows with concurrency and retains capacity on retirement. Operations are linear in the active set. Serialize mutations and finish reading `lights()` before mutating again. Keep long-lived mobile sources with the owning entities.
+
+A small host can exercise these features with no resources beyond the library.
+
+```cpp
+using namespace vortex::lighting;
+Environment room;
+room.width = room.height = 1;
+room.sky = {.12f, .18f, .24f};
+room.cells.push_back({{}, white, 1, true});
+Settings settings;
+settings.ambient = {};
+settings.environment = &room;
+Light light;
+light.id = 7;
+light.position = {.3, .5, .5};
+light.lifetime = light.animation.duration = .25;
+light.animation.repeat = Repeat::Once;
+light.animation.tracks[0].keys = {{0, 1}, {1, 0}};
+Pulses pulses;
+pulses.submit(light);
+vortex::perspective::Catalog atlas;
+Field field;
+for (double seconds : {0., .125, .25}) {
+    pulses.retire(seconds);
+    field.update({}, {}, atlas, {}, 1, pulses.lights(), seconds, settings);
+    const auto gain = field.sample({.5, .5, .5}, atlas).rgb();
+    (void)gain;
+}
+```
+
+### Indexed receiver extensions
+
+An optional byte per source texel in `IndexedMaterial::emission` protects selected indices from lookup-table dimming when a lit receiver opts in. Keep mask storage valid as long as the borrowed image. Preserve raw colour keys. The resident material atlas uses its second channel for the emissive variant. The ordinary indexed resolve always reads the first channel. RGB gain is still combined once at palette resolution. Rebuild the atlas after changing a mask.
+
+`IndexedRadiance::billboard` returns top, middle and bottom gains and an optional row-major emission mask at the actor position. The anchor stays stable with camera yaw. `emitting` gates self-emission by receiver. `subdivisions` requests up to 64 partitions per axis for planes with internal blockers, preserving native paired samples. Keep functions read-only through frame completion. The prepared CPU and GPU passes share span boundaries and preserve the emission marker when splitting clipped columns.
+
+`IndexedPiece::gain` carries a per-piece response into the overlay cache key. Source indices select reflectance even when a shade table resolves to black. A zero gain takes the original path. This operation is applied during preparation of the overlay shared by CPU and GPU.
+
+[Field tests](../tests/vortex/lighting.cpp) cover transmission, centred leaves, origin changes, pulsed and moving lights, reference rebuilds and timing. The [installed client](../examples/room/indexed_scene.h) exercises environment sampling, replacement of masked materials, unlit fallback and pulse expiry through both renderers. Run the tests above together with `vortex_lighting`. No application-specific assets are required.
+
+## Continuity at shared edges
+
+### Existing field and new reconstruction
+
+`Field::update` still evaluates finite receivers, caches geometric contributions and replaces energy separately. `Map::radiance` and Perspective share the same bilinear lookup. Perspective projects normalized receiver coordinates independently of repeating UVs. Probe spacing is a world length. An aligned subdivision preserving that lattice samples the same function. Different sample phases can change interpolation error inside a patch. An arbitrarily coarse receiver cannot reconstruct an unresolved peak.
+
+Previously adjacent faces could weight the local environment differently at the same world location. A second error appeared when an inward epsilon moved a grazing visibility ray to a different side of a corner. The environment now reconstructs each quadrant from the centre, two edge midpoints and a common corner. Bidirectional clear links share values. Partial transmission carries filtered energy through the existing transport step. A blocked link cannot import the unfiltered centre across it. At a corner the participating centres are selected from the incident topology, including inset and L-shaped obstructions. Dependency updates include the neighbouring stencil. The diffuse estimate remains one bounded transfer. It is not a multi-bounce solver.
+
+`alignJoints` indexes coincident vertices with equal normals during fixed geometry preparation. Where both tangents have incident geometry on both sides, the ray endpoint keeps its normal offset but loses the conflicting tangential bias. Perimeters retain an inward offset. This targets aligned orthogonal meshes. An intervening leaf, one-sided material, cutout or genuine change in normal can produce different values at adjacent samples. Never merge unrelated surfaces by position alone. `Field::throughput(from,to,atlas)` returns the per-channel trace response. `visible` accepts any transmitted energy. Require white throughput when transporting an unfiltered attachment point.
+
+### Indexed exposure response
+
+Use matching headers and library binaries. Producers may set the trailing `IndexedRadiance::exposure` option. In this response choose a base translation that accounts for distance once and supply incident RGB including local ambience. Source indices, keying, palette animation and texture sampling remain independent. A black sample is meaningful. `IndexedRadiance::encode` adds the modulation marker. An ordinary zero word remains the legacy bypass. Pass raw RGB from callbacks, encode a standalone `IndexedPiece` explicitly and leave nonparticipants at zero.
+
+```cpp
+vortex::IndexedRadiance receiver{};
+receiver.context = &field;
+receiver.exposure = true;
+receiver.read = [](const void* ctx, vortex::Receiver, int, int, unsigned, double u, double v) {
+    // One bound face with matching corner order for this example.
+    return static_cast<const vortex::lighting::Field*>(ctx)->map().radiance(0, u, v);
+};
+receiver.subdivisions = [](const void*, int, int) { return 4u; };
+auto lighting = base.withRadiance(receiver);
+```
+
+`subdivisions` was already optional. Request the number of intervals along a cell for the grid to split modern horizontal spans at the next U or V boundary. The local parameter is computed in fixed point and capped at 64 subdivisions. Legacy paired rows keep native texel coverage. Endpoints sample the first and last covered positions. The indexed span linearly interpolates those gains with eight fractional bits. This is a linear approximation to a bilinear field along an oblique line. On a wall use the fractional ray hit independent of the integer texel column. Quarter-height breakpoints are active with exposure on tall primary walls. Projected panels carry horizontal hit fractions. Emission runs keep the source palette index at unit gain. Clip the runs before mask access and process transparent ceilings even over emissive floors. Set `selfLit` for an actor that retains its authored translation.
+
+For one palette channel `c` and gain `g`, CPU lookup and GPU resolve use the rounded sum of two terms (each rounded separately).
+
+```text
+base = c * min(g,128) / 128
+extra = max(0,g-128) * (255-c) * min(c+10,64) / 8192
+```
+
+Gain 128 reproduces the base. The upper range lifts detail with a bounded shoulder. Blue reserves 255 for the packed path. The curve operates on palette code values, without linear-light display calibration. `SpanLight::apply` uses an immutable 64 KiB table per response. `IndexedGridScene` forwards the frame mode through indexed resolution. The optional overlay flag selects the same arithmetic in the GPU resolve. Existing submit signatures and the default response remain available. No extra scene-sized texture or readback is required. New public members require rebuilding clients.
+
+`Catalog::appendSelection` optionally masks RGB without changing opacity. Supply either a null pointer for all, an empty vector for black, or one selection byte per texel. It copies into the catalog immediately. Keep externally supplied alpha separate. A mismatched nonempty selection throws before publishing. See [provider exchange](lighting-profiles.md) for snapshot ownership.
+
+All callbacks are borrowed through the synchronous prepare and draw. Use immutable, parallel-readable data, finish readers before mutating a field, and maintain atlas and revision validity with the scene owner. Scratch, worker scheduling and dirty upload ranges remain with their current owners. A higher split count costs extra endpoint lookups and spans, especially on long receding floors. Camera motion alone does not rebuild fixed visibility.
+
+### Reproduction
+
+Run `ctest -R 'vortex_(continuity|lighting|grid_planes|tabulated_walls|installed_room|installed_inspect)'`. [Continuity tests](../tests/vortex/continuous_lighting.cpp) compare aligned wall and plane subdivisions from one quad to 64 by 64 at pitch 0.25, off-phase seams, moving lights, shadow barriers, openings, animated emission and mask selection. Pass an output CSV path to `vortex_continuity` for motion tracks. A frontal wall with a 1×1 texture compares actual CPU Perspective pixels against indexed gain spans over the same field. One code of tolerance accounts for quantized endpoints and interpolation. Full renderer colors need not match when material and palette responses differ. The installed room exercises both CPU and accelerated exposure with no external assets.

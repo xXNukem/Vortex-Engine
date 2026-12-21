@@ -28,12 +28,29 @@ bool sameDescriptors(const std::vector<T>& left,const std::vector<T>& right) {
 // Only reuse a rectangle when the key cannot change any alpha. A translated
 // key can be present without an equal source byte, so keep it independent.
 bool sameTile(const IndexedMaterial& a,const IndexedMaterial& b,std::size_t count) {
-    if (a.indices!=b.indices || a.width!=b.width || a.height!=b.height ||
-        a.palette!=b.palette || a.translation!=b.translation) return false;
+    if (a.indices != b.indices || a.width != b.width || a.height != b.height || a.palette != b.palette ||
+        a.translation != b.translation || a.emission != b.emission)
+        return false;
     if (a.key==b.key && a.keyAfterTranslation==b.keyAfterTranslation) return true;
     if (a.keyAfterTranslation || b.keyAfterTranslation || (a.key>=0 && b.key>=0)) return false;
     const auto key=std::max(a.key,b.key);
     return key<0 || (key<=255 && !std::memchr(a.indices,key,count));
+}
+
+void store(const IndexedMaterial& image, Uint32* dest, std::size_t stride) {
+    image.write(dest, stride);
+    if (!image.emission) return;
+    for (int y = 0; y < image.height; ++y)
+        for (int x = 0; x < image.width; ++x) {
+            const auto i = std::size_t(y) * image.width + x;
+            if (image.emission[i]) {
+                auto& word = dest[y * stride + x];
+                // Green carries the source, blue differs from red only on
+                // emissive texels in a grayscale indexed atlas.
+                word = (word & 0xff0000ffu) | (Uint32(image.indices[i]) << 16) |
+                       (((word >> 24) ^ 255u) << 8);
+            }
+        }
 }
 
 const IndexedMaterial* indexedImage(const SpanMaterial& source) {
@@ -118,9 +135,9 @@ bool PreparedSpanScene::replaceMaterials(const std::vector<SpanMaterial>& source
         if (shared[i]) continue;
         const Region& region=regions[i];
         if (auto* tile=std::get_if<IndexedTile>(&sources[i])) {
-            tile->image.write(pixels.data()+region.tile.y*width+region.tile.x,width);
+            store(tile->image, pixels.data() + region.tile.y * width + region.tile.x, width);
         } else if (auto* block=std::get_if<IndexedBlock>(&sources[i])) {
-            block->image.write(pixels.data()+region.base,block->image.width);
+            store(block->image, pixels.data() + region.base, block->image.width);
         } else if (auto* colors=std::get_if<ColorBlock>(&sources[i])) {
             std::copy_n(colors->pixels,colors->count,pixels.data()+region.base);
         }
@@ -168,7 +185,8 @@ bool PreparedSpanScene::updateSamples(const std::vector<SpanMaterial>& sources,c
             }
             pixels.resize(offset+region.count);
         } else continue;
-        if (const auto* image=indexedImage(sources[i])) image->write(pixels.data()+offset,image->width);
+        if (const auto* image = indexedImage(sources[i]))
+            store(*image, pixels.data() + offset, image->width);
         else std::copy_n(std::get<ColorBlock>(sources[i]).pixels,region.count,pixels.data()+offset);
     }
     return copies.empty() || detail::uploadPacked(device_,copies.data(),copies.size(),pixels.data(),pixels.size());
@@ -189,6 +207,10 @@ void PreparedSpanScene::appendColumnSpan(int x,MaterialHandle block, first_perso
 }
 
 bool PreparedSpanScene::submitIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette) {
+    return resolveIndexed(target, palette, false);
+}
+
+bool PreparedSpanScene::resolveIndexed(SDL_GPUTexture* target,const std::array<std::uint32_t,256>& palette, bool exposure) {
     if (!target || rows_.empty() || columns_.empty()) return SDL_SetError("Incomplete indexed scene");
     const int width=int(columns_.size()), height=int(rows_.size());
     if (width!=indexWidth_ || height!=indexHeight_) {
@@ -216,6 +238,8 @@ bool PreparedSpanScene::submitIndexed(SDL_GPUTexture* target,const std::array<st
     }
     OverlayLayers lookup;
     lookup.channels=&channels;
+    lookup.indexedLight=true;
+    lookup.indexedExposure = exposure;
     const OverlayLayout layout{width,height,width,height,height,false};
     return resolve_->draw(indexTarget_.get(),target,layout,margins_,lookup);
 }
@@ -229,7 +253,7 @@ bool PreparedSpanScene::submit(SDL_GPUTexture* target) {
             (s.alternate && (*s.alternate>=regions_.size() || !regions_[*s.alternate].tile.width)))
             return SDL_SetError("Invalid prepared plane material");
         horizontal_.push_back({y,s.begin,s.end,s.origin,regions_[s.material].tile,
-            s.alternate ? regions_[*s.alternate].tile : PlaneTile{},s.uv,s.alternateUV});
+            s.alternate ? regions_[*s.alternate].tile : PlaneTile{},s.uv,s.alternateUV,s.light});
     }
     batch_.reset();
     for (const auto& column:columns_) {

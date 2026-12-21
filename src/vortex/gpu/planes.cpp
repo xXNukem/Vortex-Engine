@@ -66,13 +66,14 @@ bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal) {
             p.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
         }
         p.target_info = detail::colorTarget(&color, !horizontal);
-        static_assert(sizeof(HorizontalSpan)==80);
+        static_assert(sizeof(HorizontalSpan)==88);
         SDL_GPUVertexBufferDescription buffer{0,sizeof(HorizontalSpan),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
         SDL_GPUVertexAttribute attrs[]={{0,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,0},
             {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,16},{2,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,32},
-            {3,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,48},{4,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,64}};
+            {3,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,48},{4,0,SDL_GPU_VERTEXELEMENTFORMAT_INT4,64},
+            {5,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT2,80}};
         if (horizontal) {
-            p.vertex_input_state={&buffer,1,attrs,5};
+            p.vertex_input_state={&buffer,1,attrs,6};
         }
         pipeline_ = SDL_CreateGPUGraphicsPipeline(device_,&p);
         SDL_ReleaseGPUShader(device_,fs);

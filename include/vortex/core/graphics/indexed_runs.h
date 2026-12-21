@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/indexed_radiance.h"
 #include "indexed_blit.h"
 
 #include <algorithm>
@@ -41,11 +42,12 @@ struct IndexedPiece {
     const std::uint8_t* translation{};
     int scaleX=1,scaleY=1;
     std::uint64_t revision=0;
+    std::uint32_t gain{};
 
     bool operator==(const IndexedPiece& other) const noexcept {
-        return piece==other.piece && x==other.x && y==other.y && mirrored==other.mirrored &&
-               translation==other.translation && scaleX==other.scaleX && scaleY==other.scaleY &&
-               revision==other.revision;
+        return piece == other.piece && x == other.x && y == other.y && mirrored == other.mirrored &&
+               translation == other.translation && scaleX == other.scaleX && scaleY == other.scaleY &&
+               revision == other.revision && gain == other.gain;
     }
     IndexedRect bounds() const {
         if (!piece) return {};
@@ -64,10 +66,24 @@ struct IndexedPiece {
     // must not alias. Off-screen pieces and empty clips do nothing.
     void compose(IndexedRect clip,const std::array<std::uint32_t,256>& palette,
                  std::vector<std::uint32_t>& screen,int width,int pitch=0) const {
-        raster(clip,screen,width,pitch,[&](std::uint8_t i){return palette[i];});
+        raster(clip, screen, width, pitch, [&](std::uint8_t i) {
+            const auto base = palette[translation ? translation[i] : i];
+            if (!gain) return base;
+            if (gain & IndexedRadiance::modulation) return SpanLight{gain, gain}.apply(palette[i], 0, 1);
+            // Keep the untranslated material's reflectance even if a dark
+            // translation collapses multiple texels to the same black.
+            const auto raw = palette[i];
+            const auto response = [&](unsigned shift) {
+                const auto c = (base >> (shift + 8)) & 255, material = (raw >> (shift + 8)) & 255;
+                const auto power = (gain >> shift) & 255;
+                const auto light = power * (255 - c) * std::min(255u, material + 24u);
+                return (c + (light + 32512) / 65025) << (shift + 8);
+            };
+            return response(16) | response(8) | response(0) | (base & 255);
+        });
     }
     void blit(IndexedRect clip,std::vector<std::uint8_t>& screen,int width,int pitch=0) const {
-        raster(clip,screen,width,pitch,[](std::uint8_t i){return i;});
+        raster(clip, screen, width, pitch, [&](std::uint8_t i) { return translation ? translation[i] : i; });
     }
 private:
     template<class Pixel,class Convert>
@@ -91,7 +107,7 @@ private:
             const auto end=std::min(bottom,start+std::int64_t(run.length)*scaleY);
             for (auto row=std::max<std::int64_t>(start,top);row<end;++row) {
                 const auto index=piece->indices[run.firstIndex+(row-start)/scaleY];
-                const auto pixel=convert(translation?translation[index]:index);
+                const auto pixel = convert(index);
                 std::fill_n(screen.data()+std::size_t(row)*pitch+x0,x1-x0,pixel);
             }
         }

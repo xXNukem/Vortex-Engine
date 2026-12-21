@@ -63,10 +63,11 @@ bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared) {
         p.fragment_shader = fs;
         p.vertex_input_state = {&buffer,1,attrs,3};
         SDL_GPUVertexAttribute spanAttrs[] = {{0,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,0},
-                                              {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,16}};
+                                              {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,16},
+                                              {2,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT2,32}};
         if (prepared) {
             buffer.pitch=sizeof(SpanInstance);
-            p.vertex_input_state={&buffer,1,spanAttrs,2};
+            p.vertex_input_state={&buffer,1,spanAttrs,3};
         }
         p.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
         if (!prepared) {
@@ -227,7 +228,7 @@ bool Walls::prepareVerticalSpans(int width, int height, const first_person::Colu
                 const int next=begin+int(std::min<Uint64>(end-begin,limit));
                 if (spans_.size()>=UINT32_MAX/sizeof(SpanInstance)) return invalid();
                 spans_.push_back({Uint32(x),Uint32(begin),Uint32(next),Uint32(s.step<0),
-                                  s.offset+Uint32(n/s.divisor),phase,step,Uint32(s.divisor)});
+                                  s.offset+Uint32(n/s.divisor),phase,step,Uint32(s.divisor),s.light});
                 begin=next;
             }
         }

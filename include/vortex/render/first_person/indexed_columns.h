@@ -22,6 +22,7 @@ struct ColumnSamples {
     const std::uint8_t* indices;
     int count;
     const std::uint8_t* translation;
+    const std::uint8_t* emission{};
 
     // Indices start at the material origin. One range binds the identical
     // CPU pointer, texel offset and resident variant for both backends.
@@ -36,6 +37,9 @@ struct IndexedColumnSurface {
     VerticalSpan upper;
     std::optional<VerticalSpan> lower;
     bool maskZero=false;
+    // The projected halves can cross up to two interior lighting knots.
+    // These optional intervals share the same texture phase and source.
+    std::array<VerticalSpan, 2> extra{};
 };
 
 // Prepare ordered secondary surfaces, the primary wall and sprite overlays
@@ -95,6 +99,9 @@ public:
             colors_.resize(colors_.size()+source.count);
             IndexedMaterial{source.indices,source.count,1,palette.data(),source.translation}
                 .write(colors_.data()+offsets_.back(),source.count);
+            if (source.emission)
+                for (int i = 0; i < source.count; ++i)
+                    if (source.emission[i]) colors_[offsets_.back() + i] = palette[source.indices[i]];
         }
         placed_=batch_.spans;
         for (std::size_t i=0;i<placed_.size();++i)
@@ -128,13 +135,26 @@ private:
                 span.begin=std::max(0,span.begin);
                 span.end=std::min(height_,span.end);
             }
-            if (split)
+            if (span.light.modulates() && span.light.emits() && s.samples.emission) {
+                const auto emits = [&](auto n) { return s.samples.emission[span.offset + n] != 0; };
+                appendMaskedSpan(batch_.spans, span, 0, height_, [&](auto n) {
+                    return !emits(n) && (!split || s.samples.indices[span.offset + n]);
+                });
+                // Keep the source index and use unit gain only for the lit region.
+                span.light = {IndexedRadiance::unit, IndexedRadiance::unit};
+                span.light.enableEmission();
+                appendMaskedSpan(batch_.spans, span, 0, height_, [&](auto n) {
+                    return emits(n) && (!split || s.samples.indices[span.offset + n]);
+                });
+            } else if (split)
                 appendMaskedSpan(batch_.spans,span,span.begin,span.end,
                                  [&](auto n){return s.samples.indices[span.offset+n]!=0;});
             else batch_.spans.push_back(span);
         };
         appendSpan(s.upper);
         if (s.lower) appendSpan(*s.lower);
+        for (const auto& span : s.extra)
+            if (span.begin < span.end) appendSpan(span);
         if (batch_.spans.size()!=first) {
             bindings_.insert(bindings_.end(),batch_.spans.size()-first,sources_.size());
             sources_.push_back(s.samples);

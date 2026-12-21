@@ -19,12 +19,18 @@ spatial::Ray Camera::ray(Point p) const {
     return {eye,forward+right*((p.x-width*.5)/focal)+up*((height*.5-p.y)/focal)};
 }
 Tile Catalog::append(const Texture& t,const std::vector<std::uint8_t>& mask) {
+    return appendSelection(t,mask,nullptr);
+}
+Tile Catalog::appendSelection(const Texture& t, const std::vector<std::uint8_t>& mask,
+                              const std::vector<std::uint8_t>* selected) {
+    if (selected && !selected->empty() && selected->size()!=t.pixels.size())
+        throw std::invalid_argument("Invalid RGB selection");
     if (t.width<=0 || t.height<=0 || std::size_t(t.width)*t.height!=t.pixels.size() ||
         (!mask.empty() && mask.size()!=t.pixels.size()) || t.pixels.size()>UINT32_MAX-rgba.size())
         throw std::invalid_argument("Invalid perspective texture");
     const Tile tile{std::uint32_t(rgba.size()),std::uint32_t(t.width),std::uint32_t(t.height)};
     for (std::size_t i=0;i<t.pixels.size();++i) {
-        const auto c=t.pixels[i];
+        const auto c=!selected || (!selected->empty() && (*selected)[i]) ? t.pixels[i] : Rgb{};
         rgba.push_back(!mask.empty() && !mask[i] ? 0 : packOpaqueRgb(c.r,c.g,c.b));
     }
     return tile;

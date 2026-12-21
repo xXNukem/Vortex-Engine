@@ -4,6 +4,7 @@
 #include "vortex/core/geometry/cell.h"
 #include "vortex/core/geometry/vertical_range.h"
 #include "vortex/core/graphics/texture.h"
+#include "vortex/world/lighting_snapshot.h"
 #include "vortex/world/mechanism.h"
 #include "vortex/world/navigation.h"
 #include "vortex/world/trial.h"
@@ -33,6 +34,7 @@ using Properties = std::vector<Property>;
 struct Image {
     Texture rgb;
     std::vector<std::uint8_t> opacity{}; // Empty means opaque. Otherwise zero is clear, nonzero is opaque.
+    std::vector<std::uint8_t> emission{}; // Optional row-major self-emission mask. Nonzero selects original RGB.
 };
 struct Material {
     std::string name;
@@ -146,6 +148,8 @@ struct Level {
     // Optional source clips. Keys and frame image IDs refer to material slots.
     // Always use the raw image in that slot, never recursively sample a clip.
     std::map<Id,animation::Clip> animations{};
+
+    std::optional<LightingSnapshot> lighting{};
 
     // Append a decoded material. Aliases may reference an existing image directly.
     Id addMaterial(std::string label, Texture image, Properties metadata = {}) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "vortex/core/geometry/spatial.h"
+#include <algorithm>
 #include "vortex/core/graphics/texture.h"
 
 namespace vortex::lighting { struct Map; }
@@ -31,6 +32,10 @@ struct Catalog {
     // Bump after changing only the tile descriptors of a published batch.
     std::uint64_t selectionRevision{};
     Tile append(const Texture&,const std::vector<std::uint8_t>& mask={});
+    // Mask RGB independently of opacity for inspecting selected texels.
+    // Null selects all. An empty selection selects black. An empty opacity mask means opaque.
+    Tile appendSelection(const Texture&, const std::vector<std::uint8_t>& opacity,
+                         const std::vector<std::uint8_t>* selected);
     std::uint32_t sample(Tile,double u,double v) const;
 };
 struct Quad {
@@ -41,6 +46,13 @@ struct Quad {
     std::uint16_t layer{};
     float depthScale() const { return 1.f-float(layer)*0x1p-18f; }
 };
+// World position at normalized receiver coordinates (not texture UV).
+// Use the same 0-2 triangle diagonal as the CPU/GPU rasterizers and Field.
+inline Vector point(const Quad& q, double u, double v) {
+    const auto& c = q.corners;
+    const auto a = c[0].position * (1 - std::max(u, v)) + c[2].position * std::min(u, v);
+    return u > v ? a + c[1].position * (u - v) : a + c[3].position * (v - u);
+}
 using Batch=std::vector<Quad>;
 struct Hit {
     double depth;

@@ -218,7 +218,7 @@ bool OverlayPass::draw(SDL_GPUTexture* source,SDL_GPUTexture* target,const Overl
     if (length && !s.ui.stage(s.data.data()+first,offset,length)) return false;
     const Uint32 frame[]={Uint32(l.width),Uint32(l.height),layers.pixels!=nullptr,Uint32(l.rows()),
         Uint32(l.logicalWidth),Uint32(l.viewRows),Uint32(l.logicalRows),0,
-        layers.logicalTarget,layers.channels!=nullptr,Uint32(channels),Uint32(l.insetWorld.zoom),
+        layers.logicalTarget,layers.indexedLight ? (layers.indexedExposure ? 3u : 2u) : Uint32(layers.channels!=nullptr),Uint32(channels),Uint32(l.insetWorld.zoom),
         Uint32(map),layers.backdrop!=nullptr,layers.backdropKey,layers.channelMaximum,
         Uint32(l.insetWorld.x),Uint32(l.insetWorld.y-l.insetWorld.cropTop*l.insetWorld.zoom),Uint32(l.insetWorld.width),Uint32(l.insetWorld.height)};
     SDL_GPUColorTargetInfo color{};

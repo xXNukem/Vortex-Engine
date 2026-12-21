@@ -60,6 +60,7 @@ struct Scene {
     std::array<std::uint8_t,256> lut{};
     std::array<std::uint32_t,256> colors{};
     bool missing=false;
+    bool emissive=false;
 };
 GridPlaneMaterials resolve(void* ctx,int x,int,int) {
     const auto& s=*static_cast<Scene*>(ctx);
@@ -67,6 +68,8 @@ GridPlaneMaterials resolve(void* ctx,int x,int,int) {
     if (x==2) return {-1,-1,{}, {},{},777};
     IndexedMaterial floor{s.pattern.data(),4,1,s.colors.data(),s.lut.data()};
     auto ceiling=floor;
+    static constexpr std::uint8_t emission[]{1,1,1,1};
+    if (s.emissive) floor.emission=emission;
     ceiling.key=0;
     return {1,2,{},floor,ceiling,0};
 }
@@ -89,6 +92,16 @@ void planes() {
     renderGridPlanes(view,policy,scratch,workers,&target);
     check(pixels[0]==1279 && pixels[1]==0 && pixels[2]==777 && pixels[3]==777 &&
             pixels[4]==1023 && pixels[5]==0 && mask[0]==1,"native paired coverage/key");
+    s.emissive=true;
+    IndexedRadiance radiance{nullptr,[](const void*,Receiver,int,int,unsigned,double,double) {return 0x808080u;}};
+    radiance.exposure=true;
+    policy.lighting=IndexedLighting{}.withRadiance(radiance);
+    pixels.fill(0);
+    mask.fill(0);
+    renderGridPlanes(view,policy,scratch,workers,&target);
+    check(pixels[0]==1279 && pixels[4]==255 && mask[0]==1,"emissive floor and keyed ceiling");
+    policy.lighting={};
+    s.emissive=false;
     const std::vector<int> cols{-1,0},ys{0};
     view.panoramaColumns=&cols;
     view.panoramaRows=&ys;

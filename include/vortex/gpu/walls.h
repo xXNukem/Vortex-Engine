@@ -67,7 +67,7 @@ private:
                     WallTexels, int begin, int end);
     std::vector<ColumnSampling> sampling_;
     bool initializePipeline(SDL_GPUTextureFormat format, bool prepared);
-    struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; };
+    struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; SpanLight light; };
     std::vector<SpanInstance> spans_;
     bool prepared_{};
     SDL_GPUDevice* device_;

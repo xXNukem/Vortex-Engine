@@ -18,8 +18,127 @@ Quad panel(double x, unsigned tag) {
             {0xffffffffu},
             tag};
 }
+void threshold() {
+    Field field;
+    Settings settings;
+    settings.ambient = {};
+    settings.spacing = .25;
+    Light light;
+    light.id = 1;
+    light.position = {.15, .5, .5};
+    light.width = light.height = 0;
+    light.radius = 2;
+    const Quad floor{{Vertex{{0, 0, 0}}, Vertex{{1, 0, 0}}, Vertex{{1, 1, 0}}, Vertex{{0, 1, 0}}},
+                     {0xffffffffu}};
+    Catalog atlas;
+    field.update({floor}, {panel(.5, 0)}, atlas, {}, 1, {light}, 0, settings);
+    check(field.map().radiance(0, .25, .5) != 0, "missing direct light");
+    check(field.map().radiance(0, .625, .5) == 0, "light crossed closed threshold");
+    field.update({floor}, {}, atlas, {}, 2, {light}, 0, settings);
+    check(field.map().radiance(0, .625, .5) != 0, "threshold did not reopen");
+}
+void environment() {
+    Field field;
+    Settings settings;
+    settings.fixedRevision = 9;
+    settings.ambient = {};
+    settings.spacing = 2;
+    Environment grid;
+    grid.width = 3;
+    grid.height = 1;
+    grid.pitch = grid.rise = 8;
+    grid.origin = {0, -4, 0};
+    grid.sky = {.4f, .55f, .75f};
+    grid.occlusion = .4f;
+    grid.bounce = .3f;
+    grid.cells.resize(3);
+    for (auto& c : grid.cells) {
+        c.enabled = true;
+        c.reflectance = white;
+    }
+    grid.cells.front().exposure = 1;
+    settings.environment = &grid;
+    Catalog atlas;
+    std::vector<Surface> rules(2);
+    Batch fixed{panel(16, 0)}, moving{panel(8, 1)};
+    auto update = [&](unsigned revision, const std::vector<Light>& sources, double t) {
+        field.update(fixed, moving, atlas, rules, revision, sources, t, settings);
+        Field reference;
+        reference.update(fixed, moving, atlas, rules, revision, sources, t, settings);
+        check(field.map().words == reference.map().words, "local update differs from complete field");
+        check(field.sample({9, 0, 4}, atlas) == reference.sample({9, 0, 4}, atlas), "receiver mismatch");
+    };
+    update(1, {}, 0);
+    check(!field.visible({4, 0, 4}, {9, 0, 4}, atlas) && field.sample({9, 0, 4}, atlas) == Color{},
+          "blocked sky");
+    moving.front() = panel(4, 1);
+    update(11, {}, 0);
+    check(field.sample({9, 0, 4}, atlas) == Color{}, "door centred at sky probe");
+    moving.front() = panel(8, 1);
+    rules[1].response.transmission = {0, 1, 0};
+    update(2, {}, 0);
+    check(field.throughput({4,0,4},{9,0,4},atlas)==Color{0,1,0},"tinted anchor visibility");
+    const auto green = field.sample({9, 0, 4}, atlas);
+    check(!green.r && green.g && !green.b && field.visible({4, 0, 4}, {9, 0, 4}, atlas), "filtered window");
+    rules[1].response.transmission = white;
+    update(3, {}, 0);
+    const auto clear = field.sample({9, 0, 4}, atlas);
+    check(clear.b > clear.r && clear.r > 0, "open sky");
+    grid.origin.x += .125;
+    ++grid.revision;
+    update(3, {}, 0);
+    grid.origin.x -= .125;
+    ++grid.revision;
+    update(3, {}, 0);
+    settings.indirectOnly = true;
+    update(3, {}, 0);
+    const auto bounced = field.sample({9, 0, 4}, atlas);
+    check(bounced.b > 0 && bounced.b < clear.b && field.sample({20, 0, 4}, atlas) == Color{},
+          "single diffuse step");
+    settings.indirectOnly = false;
+    grid.cells[0].exposure = 0;
+    grid.cells[1].ambient = {.24f, .08f, .1f};
+    ++grid.revision;
+    update(3, {}, 0);
+    check(field.sample({12, 0, 4}, atlas).r > field.sample({12, 3.8, 4}, atlas).r, "world ambient occlusion");
+    Light burst;
+    burst.id = 7;
+    burst.width = burst.height = 0;
+    burst.position = {11, 0, 4};
+    burst.color = {.05f, .4f, .9f};
+    burst.birth = 2;
+    burst.lifetime = burst.animation.duration = .2;
+    burst.animation.repeat = Repeat::Once;
+    burst.animation.tracks[0].keys = {{0, 1}, {.2, 1}, {1, 0}};
+    Pulses events;
+    events.submit(burst);
+    update(3, events.lights(), 2);
+    const auto peak = field.sample({12, 0, 4}, atlas);
+    update(3, events.lights(), 2.14);
+    check(!field.stats().rays && peak.b > field.sample({12, 0, 4}, atlas).b, "cached decay");
+    for (unsigned i = 0; i < 30; ++i) {
+        auto other = burst;
+        other.id = 11;
+        other.position.x = 5 + i * .4;
+        events.submit(other);
+        update(3, events.lights(), 2 + i * .006);
+        check(events.lights().size() == 2, "replacement");
+    }
+    events.cancel(11);
+    events.retire(2.2);
+    update(3, events.lights(), 2.2);
+    check(events.lights().empty(), "pulse retirement");
+    for (unsigned hz : {30, 60, 90, 120, 144, 1000}) {
+        unsigned active = 0;
+        for (unsigned i = 0; i < hz; ++i)
+            active += burst.energy(2. + double(i) / hz).b > 0;
+        check(std::abs(double(active) / hz - .2) < 1.01 / hz, "refresh dependent lifetime");
+    }
+}
 }
 int main() {
+    threshold();
+    environment();
     Light lamp;
     lamp.id = 1;
     lamp.position = {0, 0, 4};

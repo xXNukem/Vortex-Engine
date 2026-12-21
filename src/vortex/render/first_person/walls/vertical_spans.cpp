@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 namespace vortex::first_person {
@@ -32,10 +33,16 @@ bool RenderWorkers::composeVerticalSpans(std::vector<std::uint32_t>& pixels, int
                 const int begin = std::max(0,s.begin), end = std::min(height,s.end);
                 if (begin >= end) continue;
                 auto value = spanNumerator(s,begin);
-                for (int y = begin; y < end; ++y) {
-                    pixels[std::size_t(y)*width+x] = atlas[s.offset + value/s.divisor];
-                    if (y+1 < end) value += s.step;
-                }
+                const auto paint = [&](auto lit) {
+                    for (int y = begin; y < end; ++y) {
+                        auto color = atlas[s.offset + value/s.divisor];
+                        if constexpr (decltype(lit)::value) color = s.light.apply(color, y-begin, end-begin);
+                        pixels[std::size_t(y)*width+x] = color;
+                        if (y+1 < end) value += s.step;
+                    }
+                };
+                if (s.light.first | s.light.last) paint(std::true_type{});
+                else paint(std::false_type{});
             }
         }
     });

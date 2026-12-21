@@ -95,9 +95,18 @@ float4 fs(float4 pos:SV_Position):SV_Target {
     }
     uint3 rgb=packed!=0 ? uint3(packed>>24,(packed>>16)&255u,(packed>>8)&255u):uint3(round(color.rgb*255));
     if(f.flags.y!=0) {
+        bool lit=f.flags.y>=2 && color.a<1.0;
+        if(f.flags.y>=2) rgb=rgb.rrr;
         uint at=f.flags.z;
         uint transformed=READ_UI(at+rgb.r)|READ_UI(at+256+rgb.g)|READ_UI(at+512+rgb.b);
         rgb=uint3(transformed>>24,(transformed>>16)&255u,(transformed>>8)&255u);
+        if(lit) {
+            uint3 gain=uint3(round(color.gba*255));
+            if(f.flags.y==3) {
+                uint3 base=min(gain,128u);
+                rgb=((rgb*base+64u)>>7)+(((gain-base)*(255u-rgb)*min(rgb+10u,64u)+4096u)>>13);
+            } else rgb+=((gain*(255u-rgb)*min(rgb+8u,64u)+8192u)>>14);
+        }
     }
     return float4(float3(rgb)/255.0,1);
 }

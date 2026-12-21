@@ -1,11 +1,13 @@
 #pragma once
 #include "vortex/core/geometry/spatial.h"
+#include <array>
 #include <cstdint>
 #include <algorithm>
 #include <cmath>
 #include <vector>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace vortex::lighting {
 using spatial::Vector;
@@ -16,6 +18,12 @@ struct Color {
     Color operator+(Color c) const { return {r + c.r, g + c.g, b + c.b}; }
     bool operator==(Color c) const { return r == c.r && g == c.g && b == c.b; }
     bool valid() const { return r >= 0 && g >= 0 && b >= 0 && r <= 1 && g <= 1 && b <= 1; }
+    std::uint32_t rgb() const {
+        const auto channel = [](float v) {
+            return unsigned(std::clamp(v, 0.f, 1.f) * 255 + .5f);
+        };
+        return (channel(r) << 16) | (channel(g) << 8) | channel(b);
+    }
     Color saturated() const {
         return {std::clamp(r, 0.f, 1.f), std::clamp(g, 0.f, 1.f), std::clamp(b, 0.f, 1.f)};
     }
@@ -24,6 +32,39 @@ inline constexpr Color white{1, 1, 1};
 inline Color screen(Color base, Color gain) {
     return base + Color{1 - base.r, 1 - base.g, 1 - base.b} * gain.saturated();
 }
+
+// Optional horizontal environment grid in world units. Supply cells in row
+// order. Advance revision when any value changes. Borrowed only for update.
+// sky is unobstructed incident RGB, exposure is the open fraction overhead.
+// See docs/lighting.md and tests/vortex/lighting.cpp.
+struct Environment {
+    struct Cell {
+        Color ambient{}, reflectance{};
+        float exposure{};
+        bool enabled{};
+        bool valid() const {
+            return ambient.valid() && reflectance.valid() && exposure >= 0 && exposure <= 1;
+        }
+    };
+    unsigned width{}, height{};
+    Vector origin{};
+    double pitch = 1, rise = 1;
+    Color sky{};
+    Vector incidence{};
+    float bounce{}, occlusion{};
+    std::uint64_t revision{};
+    std::vector<Cell> cells;
+    bool validLayout() const {
+        const auto finite = [](Vector p) {
+            return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+        };
+        return width && height && width <= INT32_MAX && height <= INT32_MAX &&
+               cells.size() / width == height && !(cells.size() % width) &&
+               pitch > 0 && pitch <= 1e7 && rise > 0 && rise <= 1e7 &&
+               bounce >= 0 && bounce <= 1 && occlusion >= 0 && occlusion <= 1 &&
+               sky.valid() && finite(origin) && finite(incidence);
+    }
+};
 
 enum class Interpolation { Step, Linear, Smooth, Hermite };
 enum class Repeat { Loop, Once, PingPong };
@@ -129,11 +170,40 @@ struct Light : Geometry {
         return id && Geometry::valid() && color.valid() && intensity >= 0 && intensity <= 256 &&
                std::abs(birth) <= 1e9 && lifetime >= 0 && lifetime <= 1e9 && animation.valid();
     }
+    bool expired(double seconds) const { return lifetime > 0 && seconds - birth >= lifetime; }
     Color energy(double seconds) const {
         const auto age = seconds - birth;
-        if (!enabled || age < 0 || (lifetime > 0 && age >= lifetime)) return {};
+        if (!enabled || age < 0 || expired(seconds)) return {};
         return color * animation.evaluate(age) * intensity;
     }
+};
+// Own short-lived sources between simulation and presentation. No wall
+// clock or independent animation state. Iterate in submission order.
+class Pulses {
+public:
+    void submit(Light light) {
+        if (!light.valid() || !light.lifetime) throw std::invalid_argument("Invalid light pulse");
+        for (auto& old : lights_)
+            if (old.id == light.id) {
+                old = std::move(light);
+                return;
+            }
+        lights_.push_back(std::move(light));
+    }
+    void retire(double seconds) {
+        lights_.erase(std::remove_if(lights_.begin(), lights_.end(),
+                                     [seconds](const Light& light) { return light.expired(seconds); }),
+                      lights_.end());
+    }
+    void cancel(std::uint64_t id) {
+        lights_.erase(std::remove_if(lights_.begin(), lights_.end(),
+                                     [id](const Light& light) { return light.id == id; }),
+                      lights_.end());
+    }
+    const std::vector<Light>& lights() const { return lights_; }
+
+private:
+    std::vector<Light> lights_;
 };
 struct Response {
     bool receive = true, cast = true;

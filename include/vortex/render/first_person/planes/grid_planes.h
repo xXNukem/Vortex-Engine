@@ -38,6 +38,7 @@ struct GridPlaneInterval {
     HorizontalUV uv, skyUV;
     int floorSlot, ceilingSlot;
     std::optional<unsigned> shadeTable;
+    SpanLight floorLight{}, ceilingLight{};
 };
 using GridPlaneVisitor = void (*)(void*, const GridPlaneInterval&);
 struct GridPlanePolicy {

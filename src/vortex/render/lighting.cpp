@@ -1,6 +1,7 @@
 #include "vortex/render/lighting.h"
 #include "vortex/render/first_person/render_workers.h"
 #include "worker_pool.h"
+#include "light_environment.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <numeric>
 #include <exception>
 #include <utility>
+#include <unordered_map>
 
 namespace vortex::lighting {
 namespace {
@@ -62,14 +64,15 @@ struct Emitter {
         return a * p * p * (3 - 2 * p) * (g.shape == Shape::Beam ? std::pow(1 - f * f, g.power) : 1.);
     }
 };
-Color through(const Quad& q, const Catalog& atlas, spatial::Ray ray, const Surface& s, Color value) {
+Color through(const Quad& q, const Catalog& atlas, spatial::Ray ray, const Surface& s, Color value,
+              bool includeEnd = false) {
     if (!s.response.cast || s.billboard) return value;
     const auto& a = q.corners[0];
     for (int j = 1; j <= 2; ++j) {
         const auto& b = q.corners[j];
         const auto& c = q.corners[j + 1];
         const auto h = intersect(ray, a.position, b.position, c.position);
-        if (!h || h->t <= 1e-7 || h->t >= 1 - 1e-7) continue;
+        if (!h || h->t <= 1e-7 || h->t >= (includeEnd ? 1 + 1e-7 : 1 - 1e-7)) continue;
         const auto u = a.u + (b.u - a.u) * h->u + (c.u - a.u) * h->v;
         const auto v = a.v + (b.v - a.v) * h->u + (c.v - a.v) * h->v;
         return (atlas.sample(q.tile, u, v) & 255) ? value * s.response.transmission : value;
@@ -77,10 +80,7 @@ Color through(const Quad& q, const Catalog& atlas, spatial::Ray ray, const Surfa
     return value;
 }
 unsigned pack(Color c) {
-    const auto byte = [](float f) {
-        return unsigned(std::clamp(f, 0.f, 1.f) * 255 + .5f);
-    };
-    return (byte(c.r) << 24) | (byte(c.g) << 16) | (byte(c.b) << 8) | 255;
+    return (c.rgb() << 8) | 255;
 }
 Color unpack(unsigned c) {
     return {float(c >> 24) / 255, float((c >> 16) & 255) / 255, float((c >> 8) & 255) / 255};
@@ -100,13 +100,49 @@ struct Face {
     Id key{}, mask{};
     unsigned w{}, h{};
     std::size_t offset{};
+    unsigned sharedJoints{};
     Vector point(double x, double y) const {
         const auto& c = q.corners;
         if (policy.billboard) return (c[0].position + c[2].position) * .5;
-        const auto a = c[0].position * (1 - std::max(x, y)) + c[2].position * std::min(x, y);
-        return (x > y ? a + c[1].position * (x - y) : a + c[3].position * (y - x)) + normal * 1e-5;
+        return perspective::point(q, x, y) + normal * 1e-5;
     }
 };
+// Exact, coplanar grid corners surrounded on both tangents have no
+// unambiguous "inside" direction. Keep their direct-light probe on the
+// shared vertex. Only the normal offset remains, so transverse partitions
+// still occlude. Keep the inward bias on the perimeter of the mesh.
+void alignJoints(std::vector<Face>& faces) {
+    struct Hash {
+        std::size_t operator()(const std::array<double,6>& key) const {
+            Id hash=0;
+            for (auto v:key) mix(hash,std::hash<double>{}(v));
+            return hash;
+        }
+    };
+    using Key=std::array<double,6>;
+    std::unordered_map<Key,unsigned,Hash> sides;
+    sides.reserve(faces.size());
+    const auto key=[](const Face& f, Vector p) {
+        return Key{p.x,p.y,p.z,f.normal.x,f.normal.y,f.normal.z};
+    };
+    for (const auto& f:faces) {
+        if (f.policy.billboard) continue;
+        const auto middle = (f.q.corners[0].position+f.q.corners[2].position)*.5;
+        for (const auto& vertex:f.q.corners) {
+            const auto v = middle-vertex.position;
+            auto& mask=sides[key(f,vertex.position)];
+            mask |= (v.x>0) | (v.x<0)<<1 | (v.y>0)<<2 | (v.y<0)<<3 | (v.z>0)<<4 | (v.z<0)<<5;
+        }
+    }
+    for (auto& f:faces) {
+        if (f.policy.billboard) continue;
+        for (unsigned j=0;j<4;++j) {
+            const auto mask=sides.at(key(f,f.q.corners[j].position));
+            if (mask==15 || mask==51 || mask==60) f.sharedJoints |= 1u<<j;
+        }
+        if (f.sharedJoints) mix(f.key,f.sharedJoints);
+    }
+}
 struct Node {
     Box box;
     std::size_t begin, end, right{};
@@ -152,7 +188,7 @@ struct Index {
 };
 struct Contribution {
     std::size_t index{};
-    Id key{};
+    Id key{}, source{};
     Color energy{};
     std::vector<Color> samples;
     bool used{};
@@ -164,31 +200,42 @@ struct Patch {
     std::vector<std::size_t> blockers;
     unsigned taps;
 };
+template <class Trace>
+Color incoming(const Emitter& e, Vector at, double attenuation, bool occluded, Trace trace) {
+    const auto& g = e.geometry;
+    const auto d = at - g.position;
+    const auto a = e.gain(d, attenuation);
+    if (!a) return {};
+    if (!g.shadows || !occluded) return white * a;
+    const unsigned taps = g.softness > 0 ? 4u : 1u;
+    Color sum{};
+    for (unsigned j = 0; j < taps; ++j) {
+        const auto off = taps > 1 ? g.softness * .35 : 0;
+        const auto origin =
+            g.position + e.u * (g.width * off * (j & 1 ? 1 : -1)) + e.v * (g.height * off * (j & 2 ? 1 : -1));
+        sum = sum + trace(origin);
+    }
+    return sum * (a / taps);
+}
 Color probe(const Face& face, const Patch& p, const std::vector<Face>& faces, const Catalog& atlas, double x,
             double y, double attenuation) {
     const auto& e = p.source;
     const auto& g = e.geometry;
     const auto at = face.point(x, y);
-    const auto d = at - g.position;
-    if (!face.policy.billboard && dot(d, face.normal) > 0) return {};
-    const auto a = e.gain(d, attenuation);
-    if (!a) return {};
-    if (!g.shadows || p.blockers.empty()) return white * a;
-    Color sum{};
-    for (unsigned j = 0; j < p.taps; ++j) {
-        const auto off = p.taps > 1 ? g.softness * .35 : 0;
-        const auto origin =
-            g.position + e.u * (g.width * off * (j & 1 ? 1 : -1)) + e.v * (g.height * off * (j & 2 ? 1 : -1));
+    if (!face.policy.billboard && dot(at - g.position, face.normal) > 0) return {};
+    return incoming(e, at, attenuation, !p.blockers.empty(), [&](Vector origin) {
         const spatial::Ray ray{origin, at - origin};
         Color color = white;
         for (auto k : p.blockers) {
             const auto& b = faces[k];
-            color = through(b.q, atlas, ray, b.policy, color);
+            // The receiver was removed from the candidate set. A different
+            // surface touching this probe (a sliding leaf, for example) must
+            // still stop bilinear interpolation into the adjacent half-cell.
+            color = through(b.q, atlas, ray, b.policy, color, !face.policy.billboard);
             if (color == Color{}) break;
         }
-        sum = sum + color;
-    }
-    return sum * (a / p.taps);
+        return color;
+    });
 }
 }
 Color transmission(Vector from, Vector to, const Batch& faces, const Catalog& atlas,
@@ -205,8 +252,9 @@ double weight(const Geometry& g, Vector target, double attenuation) {
     return Emitter(g).gain(target - g.position, attenuation);
 }
 std::uint32_t Map::shade(std::size_t face, double u, double v, std::uint32_t rgba) const {
-    const auto offset = words[2 * face], size = words[2 * face + 1];
-    const unsigned w = size & 65535, h = size >> 16;
+    const auto offset = words[2 * face];
+    const auto size = dimensions(face);
+    const auto w = size[0], h = size[1];
     const double x = std::clamp(u, 0., 1.) * (w - 1), y = std::clamp(v, 0., 1.) * (h - 1);
     const unsigned i = unsigned(x), j = unsigned(y), k = offset + i + j * w;
     const double a = x - i, b = y - j;
@@ -240,6 +288,7 @@ struct Field::State {
     std::map<Id, Geometry> shapes;
     std::map<Id, Color> energies;
     Color ambient{};
+    DiffuseGrid environment;
     Mode mode{};
     double spacing{}, attenuation{};
     Id isolate{};
@@ -252,10 +301,14 @@ struct Field::State {
     };
     std::vector<Occluder> movingMasks, nextMasks;
     std::optional<Box> changedMasks;
+    std::vector<Face> previous;
+    bool sameReceivers{};
     bool prepare(const Batch& fixed, const Batch& moving, const Catalog& atlas,
                  const std::vector<Surface>& rules, std::optional<Id> identity) {
         const bool shared = identity && identity == fixedRevision && fixedCount == fixed.size();
         fixedRevision.reset();
+        previous.clear();
+        if (shared) previous.assign(faces.begin() + fixedCount, faces.end());
         faces.resize(shared ? fixedCount : 0);
         materials.resize(shared ? fixedMaterials : 0);
         faces.reserve(fixed.size() + moving.size());
@@ -314,6 +367,7 @@ struct Field::State {
                     l.position = f.point(.5, .5) + normal * .01;
                     l.color = m.emission;
                     l.radius = m.range;
+                    l.width = l.height = 0;
                     if (!rule.billboard) {
                         l.shape = Shape::Directional;
                         l.yaw = std::atan2(normal.y, normal.x);
@@ -330,10 +384,21 @@ struct Field::State {
         };
         if (!shared) {
             append(fixed, index, 1);
+            alignJoints(faces);
             fixedCount = fixed.size();
             fixedMaterials = materials.size();
         }
         append(moving, actors, 2);
+        sameReceivers = shared && previous.size() == moving.size();
+        for (std::size_t i = 0; sameReceivers && i < previous.size(); ++i) {
+            const auto& old = previous[i];
+            auto& current = faces[fixedCount + i];
+            sameReceivers =
+                old.key == current.key && old.policy.response.receive == current.policy.response.receive;
+            current.w = old.w;
+            current.h = old.h;
+            current.offset = old.offset;
+        }
         nextMasks.clear();
         for (auto k = fixedCount; k < faces.size(); ++k)
             if (faces[k].mask) nextMasks.push_back({faces[k].mask, faces[k].box});
@@ -377,6 +442,39 @@ struct Field::State {
         return shared;
     }
 
+    void dimensions(Face& f) const {
+        const auto& c = f.q.corners;
+        const auto size = [&](int a, int b, int x, int y) {
+            if (f.policy.billboard) return 1u;
+            const auto d =
+                std::max(length(c[a].position - c[b].position), length(c[x].position - c[y].position));
+            return 1u + unsigned(std::clamp(std::ceil(d / spacing), 1., 1024.));
+        };
+        f.w = size(0, 1, 2, 3);
+        f.h = size(0, 3, 1, 2);
+    }
+    void changeEnergy(Id id, Color energy) {
+        for (auto it = cache.lower_bound({id, 0}); it != cache.end() && it->first.first == id; ++it) {
+            auto& entry = it->second;
+            entry.energy = energy;
+            dirty[entry.index] = 1;
+        }
+    }
+    // Detach only one source's contributions. Leave its visibility keys
+    // resident until collect has matched unchanged source-receiver paths.
+    void detach(Id id, std::size_t& memory) {
+        auto it = cache.lower_bound({id, 0});
+        if (it == cache.end() || it->first.first != id) return;
+        --stats.influencing;
+        for (; it != cache.end() && it->first.first == id; ++it) {
+            auto& entry = it->second;
+            auto& list = inputs[entry.index];
+            list.erase(std::remove(list.begin(), list.end(), &entry), list.end());
+            entry.used = false;
+            memory -= entry.samples.size() * sizeof(Color);
+            dirty[entry.index] = 1;
+        }
+    }
     void collect(const Light& light, Color energy, bool moved, const Settings& settings,
                  std::size_t& memory, bool reuseVisibility) {
         if (settings.isolate && light.id != settings.isolate) return;
@@ -391,15 +489,7 @@ struct Field::State {
             if (!f.box.meets(reach) || !f.policy.response.receive) return;
             if (!f.policy.billboard && dot(light.position - f.q.corners[0].position, f.normal) < 0) return;
             affects = true;
-            const auto& c = f.q.corners;
-            const auto size = [&](int a, int b, int x, int y) {
-                if (f.policy.billboard) return 1u;
-                const auto d =
-                    std::max(length(c[a].position - c[b].position), length(c[x].position - c[y].position));
-                return 1u + unsigned(std::clamp(std::ceil(d / settings.spacing), 1., 1024.));
-            };
-            f.w = size(0, 1, 2, 3);
-            f.h = size(0, 3, 1, 2);
+            dimensions(f);
             const auto count = std::size_t(f.w) * f.h;
             memory += count * sizeof(Color);
             if (memory > settings.cacheBytes)
@@ -458,9 +548,25 @@ struct Field::State {
             entry.index = i;
             entry.energy = energy;
             entry.used = true;
-            inputs[i].push_back(&entry);
+            entry.source = light.id;
+            auto& list = inputs[i];
+            const auto position =
+                std::lower_bound(list.begin(), list.end(), light.id,
+                                 [](const Contribution* left, Id id) { return left->source < id; });
+            list.insert(position, &entry);
         });
         if (affects) ++stats.influencing;
+    }
+    Color trace(Vector from, Vector to, const Catalog& atlas) const {
+        Box box{from, from};
+        box.add(to);
+        Color value = white;
+        visit(box, [&](std::size_t i) {
+            const auto& f = faces[i];
+            if (f.mask && !(value == Color{}) && f.box.meets(box))
+                value = through(f.q, atlas, {from, to - from}, f.policy, value);
+        });
+        return value;
     }
     void compose(std::size_t i) {
         auto& f = faces[i];
@@ -470,10 +576,21 @@ struct Field::State {
         const auto size = std::size_t(f.w) * f.h;
         for (std::size_t j = 0; j < size; ++j) {
             Color c = mode == Mode::Visibility ? Color{} : screen(base, response.self);
-            for (auto* input : inputs[i]) {
-                const auto gain = input->samples[j];
-                c = screen(c, mode == Mode::Visibility ? gain : gain * input->energy);
+            const bool isolated = environment.isolated();
+            if (isolated || (environment.active() && response.receive && mode != Mode::Visibility)) {
+                const auto row = j / f.w;
+                const double u = f.w > 1 ? double(j % f.w) / (f.w - 1) : .5;
+                const double v = f.h > 1 ? double(row) / (f.h - 1) : .5;
+                // Keep samples on the owning side of a cell boundary.
+                const auto at = f.point(std::clamp(u, .0001, .9999), std::clamp(v, .0001, .9999));
+                const auto fill = environment.sample(at, f.policy.billboard ? Vector{} : f.normal);
+                c = isolated ? fill : screen(c, fill);
             }
+            if (!isolated)
+                for (auto* input : inputs[i]) {
+                    const auto gain = input->samples[j];
+                    c = screen(c, mode == Mode::Visibility ? gain : gain * input->energy);
+                }
             if (mode == Mode::Pending && pending[i]) c = {1, .25f, .04f};
             const auto value = pack(c);
             if (output[j] != value) {
@@ -488,18 +605,31 @@ Field::Field() : state_(std::make_unique<State>()) {}
 Field::~Field() = default;
 Field::Field(Field&&) noexcept = default;
 Field& Field::operator=(Field&&) noexcept = default;
-bool Field::visible(Vector from, Vector to, const Catalog& atlas) const {
+Color Field::throughput(Vector from, Vector to, const Catalog& atlas) const {
     const auto& s = *state_;
-    if (!s.revision) return false;
-    Box box{from, from};
-    box.add(to);
-    bool clear = true;
-    s.visit(box, [&](std::size_t i) {
-        const auto& f = s.faces[i];
-        if (clear && !f.policy.billboard && f.box.meets(box))
-            clear = !(through(f.q, atlas, {from, to - from}, {}, white) == Color{});
-    });
-    return clear;
+    return s.revision ? s.trace(from, to, atlas) : Color{};
+}
+bool Field::visible(Vector from, Vector to, const Catalog& atlas) const {
+    return !(throughput(from,to,atlas) == Color{});
+}
+Color Field::sample(Vector at, const Catalog& atlas) const {
+    const auto& s = *state_;
+    if (!s.revision || !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z)) return {};
+    const auto ambient = s.environment.sample(at, {});
+    if (s.environment.isolated()) return ambient;
+    Color result = s.mode == Mode::Visibility ? Color{} : screen(s.ambient, ambient);
+    for (const auto& [id, g] : s.shapes) {
+        if (s.isolate && id != s.isolate) continue;
+        const auto d = at - g.position;
+        const auto reach = g.radius + (g.shape == Shape::Rectangle ? g.width + g.height : 0);
+        if (dot(d, d) >= reach * reach) continue;
+        const auto energy = s.mode == Mode::Visibility ? white : s.energies.at(id);
+        if (energy == Color{}) continue;
+        const auto gain = incoming(Emitter(g), at, s.attenuation, true,
+                                   [&](Vector origin) { return s.trace(origin, at, atlas); });
+        result = screen(result, energy * gain);
+    }
+    return result;
 }
 const Statistics& Field::stats() const {
     return state_->stats;
@@ -530,12 +660,27 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
         }
     } guard{s};
     const bool shared = reset && s.prepare(fixed, moving, atlas, rules, settings.fixedRevision);
-    const bool resize = settings.spacing != s.spacing || settings.attenuation != s.attenuation;
+    const bool envSwitch = s.environment.active() != bool(settings.environment);
+    const bool resize = settings.spacing != s.spacing || settings.attenuation != s.attenuation || envSwitch;
+    const bool incremental = settings.environment && (!reset || (shared && s.sameReceivers)) && !resize &&
+                             settings.isolate == s.isolate && !s.stats.pending && !settings.work &&
+                             s.revision;
     bool rebuild = reset || resize || settings.isolate != s.isolate || s.stats.pending;
     const auto count = s.faces.size();
     s.dirty.assign(count, (reset && !shared) || !(s.ambient == settings.ambient) || s.mode != settings.mode ||
                               s.mode == Mode::Pending);
     if (shared) std::fill(s.dirty.begin() + s.fixedCount, s.dirty.end(), 1);
+    const bool fullEnvironment = envSwitch || (reset && !shared) || resize;
+    const auto region = shared ? s.changedMasks : std::nullopt;
+    const bool resetGrid = s.environment.update(
+        settings, fullEnvironment, [&](Vector a, Vector b) { return s.trace(a, b, atlas); },
+        [&](Vector a, Vector b) { return region && region->meets({a, b}); },
+        [&](Vector a, Vector b) { s.visit({a, b}, [&](std::size_t i) { s.dirty[i] = 1; }); },
+        [&](std::size_t count, const auto& fn) {
+            detail::forRanges(workers ? workers->pool_.get() : nullptr, count, 64, fn);
+        },
+        bool(region));
+    if (fullEnvironment || resetGrid) std::fill(s.dirty.begin(), s.dirty.end(), 1);
     s.ambient = settings.ambient;
     s.mode = settings.mode;
     s.isolate = settings.isolate;
@@ -550,6 +695,13 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
             if (it == s.shapes.end() || it->second.key() != l.key()) rebuild = true;
         }
     }
+    if (incremental || !rebuild) {
+        for (const auto& pair : sources) {
+            const auto old = s.energies.find(pair.first);
+            if (old != s.energies.end() && !(old->second == pair.second.second))
+                s.changeEnergy(pair.first, pair.second.second);
+        }
+    }
     s.energies.clear();
     for (const auto& pair : sources)
         s.energies.emplace(pair.first, pair.second.second);
@@ -561,7 +713,11 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
     bool headerChanged = false;
     if (rebuild) {
         s.revision.reset();
-        s.stats = {};
+        std::size_t memory = 0;
+        if (incremental)
+            memory = s.stats.bytes - map.words.size() * sizeof(unsigned);
+        else
+            s.stats = {};
         s.queued = 0;
         if (reset && !shared) {
             s.jobs.clear();
@@ -569,29 +725,68 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
         }
         s.pending.assign(count, 0);
         s.inputs.resize(count);
-        for (auto& list : s.inputs)
-            list.clear();
-        for (auto& f : s.faces)
-            f.w = f.h = 1;
-        for (auto& item : s.cache)
-            item.second.used = false;
-        std::map<Id, Geometry> next;
-        std::size_t memory = 0;
-        for (const auto& item : sources) {
-            const auto& l = *item.second.first;
-            const auto old = s.shapes.find(l.id);
-            s.collect(l, item.second.second, resize || old == s.shapes.end() || old->second.key() != l.key(),
-                      settings, memory, reuseVisibility);
-            next.emplace(l.id, l);
+        if (incremental) {
+            for (auto it = s.shapes.begin(); it != s.shapes.end();) {
+                if (sources.count(it->first)) {
+                    ++it;
+                    continue;
+                }
+                s.detach(it->first, memory);
+                s.cache.erase(s.cache.lower_bound({it->first, 0}),
+                              s.cache.upper_bound({it->first, UINT64_MAX}));
+                it = s.shapes.erase(it);
+            }
+            for (const auto& [id, data] : sources) {
+                const auto& l = *data.first;
+                const auto old = s.shapes.find(id);
+                const bool moved = old == s.shapes.end() || old->second.key() != l.key();
+                const auto range = l.radius + std::hypot(l.width, l.height);
+                const Vector extent{range, range, range};
+                if (!moved && (!region || !region->meets({l.position - extent, l.position + extent})))
+                    continue;
+                s.detach(id, memory);
+                s.collect(l, data.second, moved, settings, memory, reuseVisibility);
+                s.shapes[id] = l;
+                auto it = s.cache.lower_bound({id, 0});
+                while (it != s.cache.end() && it->first.first == id) {
+                    if (it->second.used)
+                        ++it;
+                    else
+                        it = s.cache.erase(it);
+                }
+            }
+            s.stats.hits = s.cache.size() - s.stats.misses;
+        } else {
+            for (auto& list : s.inputs)
+                list.clear();
+            for (auto& f : s.faces) {
+                f.w = f.h = 1;
+                if (s.environment.active() && !f.policy.billboard && f.policy.response.receive) {
+                    // Keep offsets stable when a light crosses into a new cell.
+                    s.dimensions(f);
+                }
+            }
+            for (auto& item : s.cache)
+                item.second.used = false;
+            std::map<Id, Geometry> next;
+            for (const auto& item : sources) {
+                const auto& l = *item.second.first;
+                const auto old = s.shapes.find(l.id);
+                s.collect(l, item.second.second,
+                          resize || old == s.shapes.end() || old->second.key() != l.key(), settings, memory,
+                          reuseVisibility);
+                next.emplace(l.id, l);
+            }
+            for (auto it = s.cache.begin(); it != s.cache.end();) {
+                if (!it->second.used) {
+                    if (it->second.index < count) s.dirty[it->second.index] = 1;
+                    it = s.cache.erase(it);
+                } else
+                    ++it;
+            }
+            s.shapes.swap(next);
         }
         s.jobs.erase(s.jobs.begin() + s.queued, s.jobs.end());
-        for (auto it = s.cache.begin(); it != s.cache.end();) {
-            if (!it->second.used) {
-                if (it->second.index < count) s.dirty[it->second.index] = 1;
-                it = s.cache.erase(it);
-            } else
-                ++it;
-        }
         // Split large patches into rows, keeping the worker queue allocation-free.
         std::vector<std::pair<const Patch*, unsigned>> rows;
         for (const auto& p : s.jobs)
@@ -604,45 +799,42 @@ void Field::update(const Batch& fixed, const Batch& moving, const Catalog& atlas
                                   const auto y = rows[k].second;
                                   const auto& f = s.faces[p.face];
                                   for (unsigned x = 0; x < f.w; ++x) {
-                                      const auto u =
-                                          f.w == 1 ? .5 : std::clamp(double(x) / (f.w - 1), .00001, .99999);
-                                      const auto v =
-                                          f.h == 1 ? .5 : std::clamp(double(y) / (f.h - 1), .00001, .99999);
+                                      const auto corner = y ? (x ? 2 : 3) : (x ? 1 : 0);
+                                      const bool snap = (f.sharedJoints & (1u << corner)) &&
+                                          (!x || x+1 == f.w) && (!y || y+1 == f.h);
+                                      const double edge = snap ? 0 : .00001;
+                                      const auto u = f.w == 1 ? .5 : std::clamp(double(x)/(f.w-1),edge,1-edge);
+                                      const auto v = f.h == 1 ? .5 : std::clamp(double(y)/(f.h-1),edge,1-edge);
                                       p.result->samples[y * f.w + x] =
                                           probe(f, p, s.faces, atlas, u, v, settings.attenuation);
                                   }
                               }
                           });
-        s.shapes.swap(next);
-        std::size_t offset = count * 2;
-        for (auto& f : s.faces) {
-            f.offset = offset;
-            offset += std::size_t(f.w) * f.h;
-        }
-        if (offset > UINT32_MAX / 4 || offset * sizeof(unsigned) > settings.cacheBytes)
-            throw std::length_error("Lightmap exceeds storage budget");
-        headerChanged = offset != map.words.size();
-        map.words.resize(offset);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto& f = s.faces[i];
-            if (map.words[i * 2] != f.offset || map.words[i * 2 + 1] != (f.w | (f.h << 16))) {
-                headerChanged = true;
-                s.dirty[i] = 1;
+        if (!incremental) {
+            std::size_t offset = count * 2;
+            for (auto& f : s.faces) {
+                f.offset = offset;
+                offset += std::size_t(f.w) * f.h;
             }
-            map.words[i * 2] = unsigned(f.offset);
-            map.words[i * 2 + 1] = f.w | (f.h << 16);
+            if (offset > UINT32_MAX / 4 || offset * sizeof(unsigned) > settings.cacheBytes)
+                throw std::length_error("Lightmap exceeds storage budget");
+            headerChanged = offset != map.words.size();
+            map.words.resize(offset);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& f = s.faces[i];
+                if (map.words[i * 2] != f.offset || map.words[i * 2 + 1] != (f.w | (f.h << 16))) {
+                    headerChanged = true;
+                    s.dirty[i] = 1;
+                }
+                map.words[i * 2] = unsigned(f.offset);
+                map.words[i * 2 + 1] = f.w | (f.h << 16);
+            }
         }
-        s.stats.bytes = memory + offset * 4;
+        s.stats.bytes = memory + map.words.size() * sizeof(unsigned);
+        if (s.stats.bytes - memory > settings.cacheBytes || memory > settings.cacheBytes)
+            throw std::length_error("Lightmap exceeds storage budget");
         s.revision = scene;
     } else {
-        for (auto& entry : s.cache) {
-            auto& c = entry.second;
-            const auto energy = sources.at(entry.first.first).second;
-            if (!(energy == c.energy)) {
-                c.energy = energy;
-                s.dirty[c.index] = 1;
-            }
-        }
         s.stats.hits = s.cache.size();
     }
     map.energyOnly = settings.mode != Mode::Normal;
@@ -680,8 +872,15 @@ IndexedLightField Field::slice(const Catalog& atlas, double z, double pitch, dou
         throw std::invalid_argument("Invalid light slice");
     Box extent{};
     bool first = true;
+    if (s.environment.active()) {
+        first = false;
+        extent = {s.environment.origin(), s.environment.limit()};
+    }
     std::vector<Patch> lamps;
+    std::vector<Color> energies;
     for (const auto& [id, shape] : s.shapes) {
+        if (s.environment.isolated() || (s.isolate && id != s.isolate)) continue;
+        energies.push_back(s.mode == Mode::Visibility ? white : s.energies.at(id));
         const double r = shape.radius + std::hypot(shape.width, shape.height);
         const auto p = shape.position;
         Box b{p - Vector{r, r, r}, p + Vector{r, r, r}};
@@ -715,11 +914,14 @@ IndexedLightField Field::slice(const Catalog& atlas, double z, double pitch, dou
                 for (int i = 0; i < grid.width; ++i) {
                     const Vector p{x + (i + .5) * pitch, (y + (j + .5) * pitch) * (invertY ? -1 : 1), z};
                     point.q.corners[0].position = point.q.corners[2].position = p;
-                    auto color = s.ambient;
-                    auto energy = s.energies.begin();
+                    const auto fill = s.environment.sample(p, {});
+                    auto color = s.mode == Mode::Visibility ? Color{}
+                                 : s.environment.isolated() ? fill
+                                                            : screen(s.ambient, fill);
+                    auto energy = energies.begin();
                     for (const auto& lamp : lamps) {
                         const auto f = probe(point, lamp, s.faces, atlas, 0, 0, s.attenuation);
-                        color = screen(color, f * energy->second);
+                        color = screen(color, f * *energy);
                         ++energy;
                     }
                     data[j * grid.width + i] = gray(color);

@@ -17,3 +17,7 @@ set_tests_properties(invalid_ordinal PROPERTIES WILL_FAIL TRUE)
 add_executable(playback playback.cpp)
 target_link_libraries(playback PRIVATE Vortex::CPU)
 add_test(NAME shared_playback COMMAND playback)
+
+add_executable(profile profile.cpp)
+target_link_libraries(profile PRIVATE Vortex::Core)
+add_test(NAME independent_lighting_profile COMMAND profile)

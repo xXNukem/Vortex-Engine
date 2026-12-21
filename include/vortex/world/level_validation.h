@@ -36,6 +36,11 @@ inline void validateLayout(const Level& level, Id imageCount) {
                     level.materials[entry.first].billboard==level.materials[frame.image].billboard,
                     "Invalid animation frame image");
     }
+    if (level.lighting) {
+        validateLighting(*level.lighting);
+        for (const auto& pair : level.lighting->materials)
+            require(pair.first < level.materials.size(), "Invalid lighting material");
+    }
     const auto region = [&](Id id) {
         require(id == none || id < level.regions.size(), "Invalid region reference");
     };
@@ -144,6 +149,8 @@ inline void validate(const Level& level) {
         if (!validTexture(image.rgb)) throw std::invalid_argument("Invalid texture");
         if (!image.opacity.empty() && image.opacity.size() != image.rgb.pixels.size())
             throw std::invalid_argument("Invalid mask");
+        if (!image.emission.empty() && image.emission.size() != image.rgb.pixels.size())
+            throw std::invalid_argument("Invalid emission mask");
     }
 }
 

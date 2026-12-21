@@ -40,6 +40,14 @@ struct IndexedSpriteStyle {
     const std::uint8_t* translation{}; // Optional borrowed 256-byte table.
     std::optional<std::uint8_t> oddCellColor; // Replace nonzero translated samples on odd logical cells.
 
+    std::uint32_t gain{}; // Packed incident RGB for this billboard or panel column.
+    std::optional<IndexedBillboardLight> vertical{};
+    const std::uint8_t* emission{};
+    std::uint32_t incident(unsigned row) const {
+        if (!vertical) return gain;
+        if (row < 32) return SpanLight{vertical->top, vertical->middle}.sample(row, 33);
+        return SpanLight{vertical->middle, vertical->bottom}.sample(row - 32, 32);
+    }
     static IndexedSpriteStyle shaded(IndexedShade shade,std::optional<std::uint8_t> odd={}) {
         return {shade.translation,odd};
     }

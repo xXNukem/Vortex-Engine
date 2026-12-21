@@ -1,4 +1,5 @@
 #pragma once
+#include <vortex/core/graphics/indexed_radiance.h>
 #include "vortex/render/first_person/planes/plane_renderer.h"
 #include <SDL3/SDL_gpu.h>
 #include "vortex/render/first_person/planes/horizontal_span.h"
@@ -16,6 +17,7 @@ struct HorizontalSpan {
     Sint32 row, begin, end, origin; // Half-open screen interval, independent of UV origin.
     PlaneTile material, alternate;
     HorizontalUV uv, alternateUV;
+    SpanLight light{};
 };
 
 // Device and attachments are borrowed. Record on the device's render thread.

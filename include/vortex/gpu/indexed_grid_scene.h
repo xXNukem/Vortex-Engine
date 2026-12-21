@@ -80,7 +80,7 @@ public:
             return SDL_SetError("Indexed grid frame dimensions disagree");
         if (!beginFrame(width,height)) return false;
         frame.planes(workers,view,nullptr,planeInterval,this,&spans_.skyColumns_);
-        return submit(target,frame.columns,view.palette);
+        return resolve(target,frame.columns,view.palette,view.lighting.radiance().exposure);
     }
     bool beginFrame(int width,int height) {
         if (!variants_ || height%2) return SDL_SetError("Indexed grid requires a catalog and paired rows");
@@ -104,11 +104,15 @@ public:
     }
     bool submit(SDL_GPUTexture* target,const first_person::IndexedColumns& columns,
                 const std::array<std::uint32_t,256>& palette) {
+        return resolve(target,columns,palette,false);
+    }
+    bool resolve(SDL_GPUTexture* target,const first_person::IndexedColumns& columns,
+                 const std::array<std::uint32_t,256>& palette, bool exposure) {
         spans_.setColumns(columns,extras_+2,[&](std::size_t source) {
             if (source>=extras_/3) throw std::out_of_range("Unknown grid column material");
             return source*3;
         });
-        return spans_.submitIndexed(target,palette);
+        return spans_.resolveIndexed(target,palette,exposure);
     }
 private:
     PreparedSpanScene spans_;

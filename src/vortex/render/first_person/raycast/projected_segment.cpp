@@ -100,7 +100,7 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
                 continue;
             const double half = view.heightNumerator / hit->distance;
             out.columns.push_back({x, 63 - std::min(63, int(hit->position * 64)), int(half),
-                                   Wide(hit->distance), half * view.scale});
+                                   Wide(hit->distance), half * view.scale, 1 - hit->position});
         }
     } else {
         const Wide count = 1 + std::abs(b.screen - a.screen) / unit;
@@ -123,7 +123,7 @@ bool projectTexturedSegment(const SegmentView &view, const FixedSegment &segment
             const Wide column = 63 - math::fixedFloor<(1 << 20)>(phase);
             if (x >= 0 && x < view.width)
                 out.columns.push_back({int(x), int(column >= 0 && column < 64 ? column : 63), int(height),
-                                       a.z + i * depthStep, double(height)});
+                                       a.z + i * depthStep, double(height), std::clamp(1 - double(phase) / (1 << 26), 0., 1.)});
             phase += step;
             step += 2 * curvature;
         }

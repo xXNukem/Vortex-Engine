@@ -23,7 +23,7 @@ const IndexedSpriteColumns& IndexedActorLayer::prepare(const IndexedProjection& 
     attributes_.reserve(actors.count);
     prepareIndexedActors(actors.count,actors.directions,[&](std::size_t i) {
         const auto actor=actors.read(i);
-        attributes_.push_back({actor.selector,actor.fallbackTable,actor.oddCellColor});
+        attributes_.push_back({actor.selector,actor.fallbackTable,actor.oddCellColor,actor.selfLit});
         return actor.pose;
     },placements_);
     const auto style=[&](std::size_t i,int size) {
@@ -31,7 +31,23 @@ const IndexedSpriteColumns& IndexedActorLayer::prepare(const IndexedProjection& 
         const auto& p=placements_[i];
         const auto shade=a.selector ? lights.resolve(*a.selector,size,a.fallbackTable)
             : lights.at(int(math::fixedFloor<65536>(p.x)),int(math::fixedFloor<65536>(p.y)),size);
-        return IndexedSpriteStyle::shaded(shade,a.oddCellColor);
+        auto result=IndexedSpriteStyle::shaded(shade,a.oddCellColor);
+        const auto light = lights.radiance();
+        if (a.selfLit) return result;
+        if (light.billboard) {
+            result.vertical = light.billboard(light.context, p.x / 65536., p.y / 65536., p.image);
+            result.emission = result.vertical->emission;
+            if (light.exposure) {
+                auto& v = *result.vertical;
+                v.top = light.encode(v.top);
+                v.middle = light.encode(v.middle);
+                v.bottom = light.encode(v.bottom);
+            }
+        } else if (!a.selector && light.read) {
+            const int x=int(math::fixedFloor<65536>(p.x)), y=int(math::fixedFloor<65536>(p.y));
+            result.gain=lights.radiance()(Receiver::Actor,x,y,0,p.x/65536.-x,p.y/65536.-y);
+        }
+        return result;
     };
     if (!panels) {
         prepareIndexedSprites(view,actors.bank,placements_,depths,lights,sprites_,spans_,style);
@@ -50,6 +66,7 @@ const IndexedSpriteColumns& IndexedActorLayer::prepare(const IndexedProjection& 
         },[&](auto id,const auto& segment) {
             auto m=panels->material(id,segment);
             if (m.cell) m.light=lights.selector(m.cell->first,m.cell->second,m.light);
+            m.radiance=lights.radiance();
             return m;
         },[&](auto selector,int size) {
             return IndexedSpriteStyle::shaded(lights.resolve(selector,size));

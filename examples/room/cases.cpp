@@ -289,7 +289,23 @@ void lightCase() {
     for (bool right:{false,true}) {
         indexed.prepare(right);
         require(indexed.cpu()==indexedReference(right),"indexed light pixels");
+        indexed.prepare(right,{nullptr,[](const void*,vortex::Receiver,int,int,unsigned,double,double) {
+            return 0x800000u;
+        }});
+        require(indexed.cpu()!=indexedReference(right),"indexed red response");
     }
+    indexed.pulse(0);
+    const auto normal = indexed.cpu();
+    indexed.masked = true;
+    indexed.prepare(false);
+    require(indexed.cpu() == indexedReference(false), "disabled material emission");
+    indexed.pulse(0);
+    const auto peak = indexed.cpu();
+    require(normal != peak, "per-texel emission");
+    indexed.pulse(1);
+    require(indexed.cpu() != peak, "pulse expiry");
+    indexed.pulse(0, true);
+    require(indexed.cpu() != peak, "independent exposure response");
     LightScene s;
     vortex::first_person::RenderBuffers buffers;
     std::vector<std::uint32_t> image;

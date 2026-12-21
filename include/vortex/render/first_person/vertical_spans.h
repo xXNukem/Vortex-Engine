@@ -1,4 +1,5 @@
 #pragma once
+#include "vortex/core/graphics/indexed_radiance.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -12,6 +13,7 @@ namespace vortex::first_person {
 struct VerticalSpan {
     int begin, end, origin, phase, step, divisor;
     std::uint32_t offset;
+    SpanLight light{};
 };
 
 struct ColumnSpans {
@@ -47,12 +49,24 @@ void appendMaskedSpan(std::vector<VerticalSpan>& output,VerticalSpan span,
                       int first,int past,Opaque opaque) {
     const int end=std::min(past,span.end);
     int begin=std::max(first,span.begin);
+    const auto append=[&](int limit) {
+        auto part=span;
+        part.begin=begin;
+        part.end=limit;
+        if (span.light.first!=span.light.last) {
+            const auto length=unsigned(span.end)-unsigned(span.begin);
+            part.light={span.light.sample(unsigned(begin)-unsigned(span.begin),length),
+                        span.light.sample(unsigned(limit)-1-unsigned(span.begin),length)};
+        }
+        if (span.light.emits()) part.light.enableEmission();
+        output.push_back(part);
+    };
     for(int y=begin;y<end;++y) {
         if(opaque(spanNumerator(span,y)/span.divisor)) continue;
-        if(begin<y) { span.begin=begin;span.end=y;output.push_back(span); }
+        if(begin<y) append(y);
         begin=y+1;
     }
-    if(begin<end) { span.begin=begin;span.end=end;output.push_back(span); }
+    if(begin<end) append(end);
 }
 struct SampleRun { int begin,end,source; };
 // Input is indexed relative to first. Boundary selects mandatory breaks even
@@ -68,11 +82,11 @@ void sampleRuns(std::vector<SampleRun>& output,int first,const std::vector<int>&
     }
 }
 // Merge adjacent constant samples within one caller-selected column/layer.
-inline void appendConstantRun(std::vector<VerticalSpan>& spans,int begin,int end,std::uint32_t sample) {
+inline void appendConstantRun(std::vector<VerticalSpan>& spans,int begin,int end,std::uint32_t sample,std::uint32_t gain=0) {
     if(begin>=end) return;
     if(!spans.empty() && spans.back().step==0 && spans.back().phase==0 &&
-       spans.back().offset==sample && spans.back().end==begin) spans.back().end=end;
-    else spans.push_back({begin,end,0,0,0,1,sample});
+       spans.back().light.first==gain && spans.back().offset==sample && spans.back().end==begin) spans.back().end=end;
+    else spans.push_back({begin,end,0,0,0,1,sample,{gain,gain}});
 }
 // Append one parity of alternating logical rows in a clipped physical interval.
 // begin/end are nonnegative framebuffer bounds, scale is positive, parity is 0 or 1.

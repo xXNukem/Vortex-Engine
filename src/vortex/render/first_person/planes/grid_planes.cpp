@@ -21,6 +21,7 @@ struct Batch {
     void* visitorContext;
     int width,horizon,group;
 };
+template<bool lit>
 void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials& m) {
     const int top=b.horizon-1-s.row, bottom=b.horizon+s.row;
     const auto& t=*b.target;
@@ -30,7 +31,15 @@ void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials&
     // Both planes share a single walk of the covered sample centres. The
     // panorama phase depends on physical x even within a native pair.
     composeHorizontalSpan(upper,s.begin,s.end,s.uv,[](int){return true;},[&](int x,int u,int v) {
-        lower[x]=m.floor.indices ? m.floor.repeated(u,v) : m.fill;
+        auto floor=m.floor.indices ? m.floor.repeated(u,v) : m.fill;
+        if constexpr (lit)
+            if (m.floor.indices) {
+                const bool emit = s.floorLight.emits() && m.floor.emission[m.floor.repeatedOffset(u, v)];
+                if (emit) floor = m.floor.palette[m.floor.repeatedIndex(u, v)];
+                if (!emit || !s.floorLight.modulates())
+                    floor = s.floorLight.apply(floor, x - s.begin, s.end - s.begin);
+            }
+        lower[x]=floor;
         bool transparent=false;
         auto color=m.fill;
         if (m.ceiling.indices) {
@@ -39,6 +48,12 @@ void compose(const Batch& b,const GridPlaneInterval& s,const GridPlaneMaterials&
                 m.ceiling.translation[index] : index;
             transparent=mapped==m.ceiling.key;
             color=m.ceiling.rgba(index);
+            if constexpr (lit) {
+                const bool emit = s.ceilingLight.emits() && m.ceiling.emission[m.ceiling.repeatedOffset(u, v)];
+                if (emit) color = m.ceiling.palette[index];
+                if (!emit || !s.ceilingLight.modulates())
+                    color = s.ceilingLight.apply(color, x - s.begin, s.end - s.begin);
+            }
         }
         if (mask) mask[x]=transparent;
         return transparent ? t.panorama.repeated(b.scratch.sky[x]/65536,s.skyUV.v/65536) : color;
@@ -71,17 +86,35 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
         return !b.policy.covered || b.policy.covered(b.policy.context,col,row);
     };
     const int top=b.horizon-1-row;
+    const auto light = b.policy.lighting.radiance();
+    const auto divisions = !paired && light.read && light.subdivisions
+                               ? std::min(64u, light.subdivisions(light.context, cell.x, cell.y))
+                               : 0u;
     for (int x=begin; x<end;) {
         if (!covered(x)) { ++x; continue; }
         const int sample=paired ? x-x%2 : x;
         int limit=(b.target || b.policy.skyColumns) ? end : x+std::min(end-x,b.group-x%b.group);
         if (paired) limit=std::min(limit,sample+2);
+        if (divisions > 1) {
+            // Partition the scanline at the next U or V probe boundary.
+            // Fixed-point floor is inclusive when travelling backwards.
+            const auto trim = [&](int origin, int step) {
+                if (!step || x+1 == limit) return;
+                const auto t = std::uint16_t(std::uint16_t(origin + std::int64_t(x) * step) * divisions);
+                const auto delta = std::int64_t(step) * divisions;
+                const int count = 1 + int(delta > 0 ? (65535-t)/delta : t/-delta);
+                if (count < limit-x) limit = x+count;
+            };
+            trim(line.x, line.dx);
+            trim(line.y, line.dy);
+        }
         int past=x+1;
-        while (past<limit && covered(past)) ++past;
+        while (past < limit && covered(past))
+            ++past;
         const int group=x/b.group;
         const int skyRow=top/view.scale;
         const int v=view.panoramaRows ? (*view.panoramaRows)[skyRow] : skyRow;
-        const GridPlaneInterval span{row,x,past,
+        GridPlaneInterval span{row,x,past,
             {std::uint16_t(line.x+std::int64_t(sample)*line.dx)*view.texelsPerCell,
              std::uint16_t(line.y+std::int64_t(sample)*line.dy)*view.texelsPerCell,
              paired ? 0 : gridMath.narrow(std::int64_t(line.dx)*view.texelsPerCell),
@@ -89,8 +122,27 @@ void renderCell(const Batch& b,int row,const RayCellInterval& cell) {
             {b.target || b.policy.skyColumns ? 0 : skyColumn(view,group),
              gridMath.narrow(std::int64_t(v)*65536),0,0},
             m.floorSlot,m.ceilingSlot,m.shadeTable};
+        if (light.read && (m.floorSlot >= 0 || m.ceilingSlot >= 0)) {
+            const auto endpoints = [&](Receiver face) {
+                const auto at = [&](int column) {
+                    const double u = (line.x + std::int64_t(column)*line.dx) / 65536. - cell.x;
+                    const double v = (line.y + std::int64_t(column)*line.dy) / 65536. - cell.y;
+                    return light(face,cell.x,cell.y,0,u,v);
+                };
+                const auto first = at(light.exposure ? x : sample);
+                return SpanLight{first, (paired && !light.exposure) || past == x+1 ? first : at(past-1)};
+            };
+            if (m.floorSlot >= 0) span.floorLight = endpoints(Receiver::Floor);
+            if (m.ceilingSlot >= 0) span.ceilingLight = endpoints(Receiver::Ceiling);
+            if (m.floorSlot >= 0 && m.floor.emission && light.emits(Receiver::Floor, cell.x, cell.y, 0))
+                span.floorLight.enableEmission();
+            if (m.ceilingSlot >= 0 && m.ceiling.emission && light.emits(Receiver::Ceiling, cell.x, cell.y, 0))
+                span.ceilingLight.enableEmission();
+        }
         if (b.visitor) b.visitor(b.visitorContext,span);
-        else compose(b,span,m);
+        else if (span.floorLight.first | span.floorLight.last | span.ceilingLight.first | span.ceilingLight.last)
+            compose<true>(b,span,m);
+        else compose<false>(b,span,m);
         x=past;
     }
 }

@@ -50,6 +50,8 @@ struct IndexedPanelMaterial {
     std::uint8_t light{}; // Selector for the per-column style callback.
     // In IndexedActorLayer an optional spatial selector takes precedence.
     std::optional<std::pair<int,int>> cell{};
+    IndexedRadiance radiance{};
+    const std::uint8_t* emission{};
 };
 struct IndexedPanelScene {
     const first_person::SegmentView& projection;
@@ -153,7 +155,20 @@ public:
                         first_person::appendStippledColumn(dst,first,past,scale,
                             int(mask.odd) ^ (col.x/scale & 1),mask.color);
                     } else if (col.halfHeight<surface.heightLimit) {
-                        appendSplitIndexedColumn64(surface.indices,col.u,split,style(surface.light,col.halfHeight),
+                        auto tint=style(surface.light,col.halfHeight);
+                        if (surface.radiance.read && surface.cell) {
+                            const auto at = [&](double v) {
+                                return surface.radiance(Receiver::Panel, surface.cell->first,
+                                                        surface.cell->second, unsigned(id),
+                                                        col.lightU >= 0 ? col.lightU : (col.u + .5) / 64., v);
+                            };
+                            tint.vertical = IndexedBillboardLight{at(.01), at(.5), at(.99)};
+                            if (surface.emission &&
+                                surface.radiance.emits(Receiver::Panel, surface.cell->first,
+                                                       surface.cell->second, unsigned(id)))
+                                tint.emission = surface.emission;
+                        }
+                        appendSplitIndexedColumn64(surface.indices,col.u,split,tint,
                             col.x,horizon,scale,col.halfHeight,col.physicalHalfHeight+scale,dst);
                     }
                 });

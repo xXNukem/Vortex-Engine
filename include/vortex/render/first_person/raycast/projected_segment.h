@@ -16,6 +16,7 @@ struct SegmentColumn {
     int x, u, halfHeight;
     std::int64_t depth;
     double physicalHalfHeight; // includes scale; excludes any host-selected extra row
+    double lightU = -1; // Set by projection, independent of the texel column.
 };
 struct ProjectedSegment {
     std::int64_t firstDepth;

@@ -1,6 +1,7 @@
 #pragma once
 #include "vortex/core/graphics/indexed_light_grid.h"
 #include "vortex/core/graphics/indexed_material.h"
+#include "vortex/core/graphics/indexed_radiance.h"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +85,13 @@ public:
             return f.pixels()[std::size_t(y)*g.width+x];
         });
     }
+    // Adds RGB response after palette translation, independently of selectors.
+    IndexedLighting withRadiance(IndexedRadiance samples) const {
+        auto result = *this;
+        result.radiance_ = samples;
+        return result;
+    }
+    IndexedRadiance radiance() const { return radiance_; }
     bool spatial() const { return cell_ && lookup_; }
     // Raw selector for delayed or unshaded wall publication. An absent
     // cell source has no selector and returns the explicit fallback.
@@ -123,5 +131,6 @@ private:
     std::uint8_t (*lookup_)(const void*,unsigned,unsigned){};
     const void* context_{};
     Cell cell_{};
+    IndexedRadiance radiance_{};
 };
 }

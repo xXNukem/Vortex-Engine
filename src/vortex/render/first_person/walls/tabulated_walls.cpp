@@ -20,6 +20,12 @@ int columnOf(const GridWallProfile& p,unsigned face,std::uint16_t fraction) {
     const int u=int((std::int64_t(fraction)*p.texels)>>16);
     return face&p.mirrorFaces ? p.texels-1-u : u;
 }
+template<class Hit>
+double coordinate(const GridWallProfile& p, const Hit& hit) {
+    if (!hit.contact) return (hit.column + .5) / p.texels;
+    const auto t = *hit.contact / 65536.;
+    return hit.face & p.mirrorFaces ? 1 - t : t;
+}
 IndexedShade shade(const GridWallMaterials& m,unsigned level,unsigned depth) {
     return m.shaded ? m.lighting.resolve(level,depth) : m.lighting.table({});
 }
@@ -29,7 +35,13 @@ ColumnSamples samples(const GridWallProfile& p,const GridWallMaterials& m,unsign
     if (source.width!=p.texels || source.height!=p.texels ||
         std::uint64_t(offset)+count>std::uint64_t(p.texels)*p.texels)
         throw std::invalid_argument("Invalid grid wall material");
-    return ColumnSamples::from(slot,source.indices,offset,count,tint);
+    auto result = ColumnSamples::from(slot, source.indices, offset, count, tint);
+    if (source.emission && m.lighting.radiance().read) {
+        const auto* mask = source.emission + offset;
+        if (std::any_of(mask, mask + count, [](std::uint8_t byte) { return byte != 0; }))
+            result.emission = mask;
+    }
+    return result;
 }
 }
 
@@ -116,7 +128,7 @@ std::optional<GridBandHit> bandCrossing(const GridWallProfile& p,const GridWallP
     const auto face=dy ? (dy>0 ? gridMinY : gridMaxY) : (dx>0 ? gridMinX : gridMaxX);
     const bool preserve=p.preserveNegativeCorner && dx<0 && dy<0;
     const int column=columnOf(p,preserve ? gridNoFace : face,crossing.coordinate);
-    return GridBandHit{cell.y*p.width+cell.x,face,column,crossing.depth,boundary,map.lighting.selector(x,y)};
+    return GridBandHit{cell.y*p.width+cell.x,face,column,crossing.depth,boundary,map.lighting.selector(x,y),crossing.coordinate};
 }
 
 }
@@ -193,7 +205,7 @@ FixedDirection TabulatedWalls::trace(RenderWorkers& workers,const GridTrace& inp
             const int depth=contact->sample.depth;
             const int scale=gridMath.narrow(std::int64_t(p.scale)*p.numerator/std::max(depth,p.nearDepth));
             b.hits[column]={c.x,c.y,value.kind,slot,columnOf(p,face,contact->sample.coordinate),
-                            depth,scale,face,map.lighting.selector(lightX,lightY)};
+                            depth,scale,face,map.lighting.selector(lightX,lightY),contact->sample.coordinate};
             return false;
         },&batch);
     return columns[columns.size()/2];
@@ -204,19 +216,58 @@ std::optional<IndexedColumnSurface> TabulatedWalls::primarySurface(const GridWal
     if (!hit.kind) return {};
     if (hit.slot<0 || hit.column<0 || hit.column>=profile_.texels)
         throw std::invalid_argument("Invalid grid wall hit");
-    const auto spans=primarySpans(profile_,hit.scale);
+    auto spans=primarySpans(profile_,hit.scale);
     const auto table=shade(m,hit.light,hit.scale/profile_.scale);
     const auto size=unsigned(profile_.texels);
-    const auto source=samples(profile_,m,hit.slot,size*hit.column,size,table);
-    return IndexedColumnSurface{source,spans[0],spans[1],m.maskZero};
+    auto source = samples(profile_, m, hit.slot, size * hit.column, size, table);
+    IndexedColumnSurface result{source,spans[0],spans[1],m.maskZero};
+    if (const auto light=m.lighting.radiance(); light.read) {
+        const double u=coordinate(profile_,hit);
+        const auto at=[&](int row) {
+            const double v=.5+(row+.5-profile_.horizon*profile_.scale)/(2.*(hit.scale+profile_.scale));
+            return light(Receiver::Wall,hit.x,hit.y,hit.face,u,v);
+        };
+        if (source.emission && !light.emits(Receiver::Wall, hit.x, hit.y, hit.face))
+            result.samples.emission = nullptr;
+        auto illuminate = [&](VerticalSpan& s) {
+            s.light = {at(s.begin), at(s.end - 1)};
+            if (result.samples.emission) s.light.enableEmission();
+        };
+        auto half = [&](VerticalSpan& s, int side, VerticalSpan& extra) {
+            const int split = profile_.horizon * profile_.scale +
+                              side * ((hit.scale + profile_.scale) / 2);
+            if (light.exposure && split > s.begin && split < s.end) {
+                extra = s;
+                s.end = extra.begin = split;
+                illuminate(extra);
+            }
+            illuminate(s);
+        };
+        half(result.upper, -1, result.extra[0]);
+        half(*result.lower, 1, result.extra[1]);
+    }
+    return result;
 }
 std::optional<IndexedColumnSurface> TabulatedWalls::bandSurface(const GridWallMaterials& m,const GridBandHit& hit,
                                                                const GridWallHit& primary) const {
     auto band=projectGridBand(profile_,m,hit,primary);
     if (!band) return {};
     auto& span=band->span;
-    const auto source=samples(profile_,m,band->slot,span.offset,profile_.bandRows,band->shade);
+    auto source = samples(profile_, m, band->slot, span.offset, profile_.bandRows, band->shade);
     span.offset=0;
+    if (const auto light=m.lighting.radiance(); light.read) {
+        const auto at=[&](int row) {
+            return light(Receiver::Band,hit.cell%profile_.width,hit.cell/profile_.width,hit.face,
+                         coordinate(profile_,hit),
+                         double(spanNumerator(span,row))/span.divisor/profile_.bandRows);
+        };
+        span.light={at(span.begin),at(span.end-1)};
+        if (source.emission &&
+            light.emits(Receiver::Band, hit.cell % profile_.width, hit.cell / profile_.width, hit.face))
+            span.light.enableEmission();
+        else
+            source.emission = nullptr;
+    }
     return IndexedColumnSurface{source,span,{}};
 }
 void primaryDepths(const std::vector<GridWallHit>& hits,std::vector<std::uint32_t>& depths) {

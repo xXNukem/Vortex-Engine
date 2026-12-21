@@ -93,6 +93,28 @@ struct Image {
 };
 
 void maskedColumns() {
+    // The addressable source includes only the visible row. Emission
+    // splitting must clip even without a transparent index.
+    {
+        IndexedColumns batch;
+        const std::uint8_t pixel=1;
+        batch.prepare(1,1,[](int){return 0;},
+            [](int,std::size_t)->std::optional<IndexedColumnSurface>{return {};},
+            [&](int) {
+                auto source=ColumnSamples::from(1,&pixel,0,1,{});
+                source.emission=&pixel;
+                VerticalSpan span{-1,2,0,0,1,1,0};
+                span.light={vortex::IndexedRadiance::unit,vortex::IndexedRadiance::unit};
+                span.light.enableEmission();
+                return IndexedColumnSurface{source,span,{},false};
+            },std::vector<std::vector<VerticalSpan>>{});
+        int runs=0;
+        batch.visit([&](int,const ColumnSamples*,const VerticalSpan& s) {
+            check(s.begin==0 && s.end==1 && s.light.emits(),"clipped emission");
+            ++runs;
+        });
+        check(runs==1,"one emission run");
+    }
     // Clipping preserves the sampling origin, both for fully opaque source
     // ranges and for a key at either end of the addressed samples.
     for (int count:{4,16}) for (int key:{-1,0,1,3,7}) {

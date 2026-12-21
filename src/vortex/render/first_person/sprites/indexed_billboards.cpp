@@ -183,10 +183,13 @@ void appendIndexedSpriteSpans(const IndexedProjection& view, const Bank& bank,
     for (const auto& column : sprite.columns) {
         auto& spans = columns[column.screen_x];
         for (const auto& run : runs) {
-            const auto source = indices[run.source * 64 + column.source_x];
-            const auto index = sprite.style.index(source, column.screen_x / view.scale,
-                                                  run.begin / view.scale);
-            if (index) first_person::appendConstantRun(spans, run.begin, run.end, *index);
+            const auto offset = run.source * 64 + column.source_x;
+            const auto source = indices[offset];
+            auto index = sprite.style.index(source, column.screen_x / view.scale, run.begin / view.scale);
+            if (!index) continue;
+            const bool emit = sprite.style.emission && sprite.style.emission[offset];
+            first_person::appendConstantRun(spans, run.begin, run.end, emit ? source : *index,
+                                            emit ? 0 : sprite.style.incident(run.source));
         }
     }
 }
@@ -202,7 +205,11 @@ void appendIndexedColumn64(const std::uint8_t* indices,const IndexedSpriteStyle&
         const int row = scale == 1 ? pairedRow(y, horizon, nativeHalf)
                                    : sourceTexel(y, horizon - half, 2 * half, 64);
         const auto index = style.index(indices[row], x / scale, y / scale);
-        if (index) first_person::appendConstantRun(out, y, y + 1, *index);
+        if (index) {
+            const bool emit = style.emission && style.emission[row];
+            first_person::appendConstantRun(out, y, y + 1, emit ? indices[row] : *index,
+                                            emit ? 0 : style.incident(row));
+        }
     }
 }
 
@@ -276,7 +283,10 @@ void appendSplitIndexedColumn64(const std::uint8_t* image, int u, IndexedSplit64
     std::array<std::uint8_t,64> shifted;
     const auto* column=splitColumn(image,u,split,shifted);
     if (!column) return;
-    appendIndexedColumn64(column, style, x, horizon, scale, k, physicalHalfHeight, out);
+    auto tint = style;
+    std::array<std::uint8_t, 64> mask;
+    if (style.emission) tint.emission = splitColumn(style.emission, u, split, mask);
+    appendIndexedColumn64(column, tint, x, horizon, scale, k, physicalHalfHeight, out);
 }
 
 bool composeIndexedSpriteColumns(const IndexedSpriteColumns& columns,

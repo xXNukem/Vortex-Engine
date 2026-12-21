@@ -1,3 +1,4 @@
+#include <vortex/render/first_person/vertical_spans.h>
 #include "test_check.h"
 
 #include <vortex/core/graphics/indexed_lighting.h>
@@ -211,6 +212,15 @@ void quantization() {
 }
 }
 int main() try {
+    const SpanLight rgb{0x800000,0x000080};
+    check(rgb.apply(0x404040ff,0,3)==0xa04040ff,"first sample");
+    check(rgb.apply(0x404040ff,1,3)==0x704070ff,"interpolated RGB");
+    check(rgb.apply(0x404040ff,2,3)==0x4040a0ff,"last sample");
+    check(SpanLight{}.apply(0xfca601ff,0,1)==0xfca601ff,"absent irradiance");
+    std::vector<first_person::VerticalSpan> strips;
+    first_person::appendMaskedSpan(strips,{0,5,0,0,1,1,0,rgb},0,5,[](auto n){ return n!=2; });
+    check(strips.size()==2 && strips[0].light.last==0x600020 && strips[1].light.first==0x200060,
+          "cutouts must not restart the light gradient");
     shadeHandles();
     fields();
     limits();
