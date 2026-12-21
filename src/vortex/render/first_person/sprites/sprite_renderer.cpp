@@ -1,4 +1,5 @@
 #include "vortex/render/first_person/sprites/sprite_renderer.h"
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include "../../worker_pool.h"
 #include "sprite_pass.h"
@@ -25,7 +26,37 @@
 #endif
 
 namespace vortex::sprites {
+std::uint32_t Projection::gain(const Instance& object) const {
+    unsigned rgb = 0;
+    if (radiance) {
+        if (!object.selfLit) rgb = radiance->point(object.x, object.y, object.z);
+        else if (radiance->exposure()) rgb = IndexedRadiance::unit & 0xffffffu;
+    }
+    return (rgb << 8) | lighting().sample(object.x, object.y);
+}
+
+IndexedBillboardLight Projection::vertical(const Instance& object, const Image& image) const {
+    if (!radiance) return {};
+    if (object.selfLit || object.height <= 0 || image.texture.height <= 1) {
+        const auto rgb = gain(object) >> 8;
+        return {rgb,rgb,rgb};
+    }
+    const auto at = [&](double row) {
+        const auto offset = double(image.anchorY)/image.texture.height-row;
+        return radiance->point(object.x,object.y,object.z+(object.flipY?-offset:offset)*object.height);
+    };
+    return {at(.06),at(.5),at(.94)};
+}
+
 namespace {
+unsigned rowGain(const IndexedBillboardLight& light, int row, int height, unsigned base) {
+    const auto y = unsigned(row)*2;
+    const auto last = unsigned(height-1);
+    const auto rgb = y <= last ? SpanLight{light.top,light.middle}.sample(y,height)
+                               : SpanLight{light.middle,light.bottom}.sample(y-last,height);
+    return (rgb << 8) | base;
+}
+
 using projection_detail::Bounds;
 using projection_detail::sampleAxis;
 
@@ -85,17 +116,18 @@ bool hidden(const Image& image, const Rectangle& rect, Bounds bounds, Occluder& 
 }
 
 // Borrow the texel. With a by-value Rgb, Apple Clang 21 scaled all three channels even at full brightness.
-std::uint32_t litTexel(const Rgb& texel, unsigned gain) {
-    const auto color = gain == 255 ? texel : scaleLight(texel, gain);
+std::uint32_t litTexel(const Rgb& texel, unsigned gain, const first_person::RayLighting* light, unsigned peak) {
+    const auto color = (gain & 255) == 255 ? texel : scaleLight(texel, gain & 255);
+    if (light && !(peak && std::max({texel.r,texel.g,texel.b}) >= peak)) return light->resolve(packOpaqueRgb(color.r,color.g,color.b),gain >> 8);
     return VORTEX_PROBE(SpriteTexel, packOpaqueRgb(color.r, color.g, color.b));
 }
 
 template<bool noNaN, bool overlaySpriteAtEqualDepth = false>
 void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
             const Instance& object, const Image& image, const Rectangle& rect,
-            const Projection& projection, int y0, int y1, const Run* runs, std::size_t runCount)
+            const Projection& projection, const IndexedBillboardLight& vertical, unsigned base,
+            int y0, int y1, const Run* runs, std::size_t runCount)
 {
-    const auto gain=projection.lighting().sample(object.x,object.y);
     const auto& texture = image.texture;
     const double objectDepth = rect.depth;
     const bool flipY = object.flipY;
@@ -105,6 +137,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
         auto* rowDepth = depth.data() + row;
         auto* rowPixels = pixels.data() + row;
         const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY, object.grid.rows);
+        const auto gain=projection.radiance ? rowGain(vertical,v,texture.height,base) : base;
         const auto textureRow = std::size_t(v) * texture.width;
         for (std::size_t i = 0; i < runCount; ++i) {
             const auto& run = runs[i];
@@ -113,7 +146,7 @@ void raster(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 VORTEX_WORK(TransparentPixels, run.end - run.begin);
                 continue;
             }
-            const auto color = litTexel(texture.pixels[source], gain);
+            const auto color = litTexel(texture.pixels[source], gain, projection.radiance, object.emissionPeak);
             int x = run.begin;
             if constexpr (noNaN && !overlaySpriteAtEqualDepth) {
                 // Classify four pixels of the same opaque texel before writing.
@@ -182,7 +215,8 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                 const Instance& object, const Image& image, const Rectangle& rect,
                 const Projection& projection, Bounds bounds, detail::WorkerPool* pool)
 {
-    const auto gain=projection.lighting().sample(object.x,object.y);
+    const auto vertical=projection.vertical(object,image);
+    const auto base=projection.lighting().sample(object.x,object.y);
     const auto& texture = image.texture;
     const auto plane = projection_detail::impactPlane(image, rect, projection, [&](int x, int y) {
         return depth[std::size_t(y) * projection.width + x];
@@ -196,6 +230,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
     detail::forRanges(pool, rows, rasterGrain(rows, work), [&](std::size_t begin, std::size_t end) {
         for (int y = bounds.y0 + int(begin); y < bounds.y0 + int(end); ++y) {
             const int v = sampleAxis(y, rect.top, rect.height, texture.height, flipY);
+            const auto gain=projection.radiance ? rowGain(vertical,v,texture.height,base) : base;
             for (int x = bounds.x0; x < bounds.x1; ++x) {
                 const auto target = std::size_t(y) * projection.width + x;
                 const double inverse = plane->inverseAt(x);
@@ -215,7 +250,7 @@ bool drawImpact(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
                     continue;
                 }
                 VORTEX_WORK(Stores, 1);
-                const auto color = litTexel(texture.pixels[source], gain);
+                const auto color = litTexel(texture.pixels[source], gain, projection.radiance, object.emissionPeak);
                 VORTEX_PROBE(SpriteWrite, (pixels[target] = color,
                                            depth[target] = std::min(depth[target], rect.depth)));
             }
@@ -280,6 +315,8 @@ struct Draw {
     Rectangle rect;
     int y0, y1;
     std::size_t firstRun, runCount;
+    IndexedBillboardLight vertical;
+    unsigned base;
 };
 
 template<bool noNaN>
@@ -288,10 +325,10 @@ void rasterDraw(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
 {
     if (noNaN && draw.object->overlaySpriteAtEqualDepth)
         raster<true, true>(pixels, depth, *draw.object, *draw.image, draw.rect,
-                           projection, y0, y1, runs + draw.firstRun, draw.runCount);
+                           projection, draw.vertical, draw.base, y0, y1, runs + draw.firstRun, draw.runCount);
     else
         raster<noNaN>(pixels, depth, *draw.object, *draw.image, draw.rect,
-                      projection, y0, y1, runs + draw.firstRun, draw.runCount);
+                      projection, draw.vertical, draw.base, y0, y1, runs + draw.firstRun, draw.runCount);
 }
 
 template<bool noNaN>
@@ -376,7 +413,8 @@ void renderLayer(std::vector<std::uint32_t>& pixels, std::vector<double>& depth,
             VORTEX_WORK(HiddenRects, 1);
             continue;
         }
-        const Draw draw{&object, &image, *rectangle, y0, y1, first, count};
+        const Draw draw{&object, &image, *rectangle, y0, y1, first, count,
+                        projection.vertical(object,image),projection.lighting().sample(object.x,object.y)};
         if (!pool) {
             rasterDraw<noNaN>(pixels, depth, projection, draw, runs.data(), y0, y1);
             runs.clear();

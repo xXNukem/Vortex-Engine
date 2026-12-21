@@ -1,4 +1,5 @@
 #include <vortex/gpu/sprites.h>
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include "../render/first_person/sprites/sprite_projection.h"
 #include "shader_setup.h"
@@ -307,7 +308,10 @@ bool Sprites::prepare(const CameraPose& camera, const sprites::Projection& p,
             std::fill(rows + run.begin, rows + run.end, rank(run.distance));
         }
     }
+    // Buffer byte size is bounded by UINT32_MAX. The word offset has two free bits.
     s.frame[2]=Word(s.words.size());
+    if (p.radiance) s.frame[2] |= 0x40000000u;
+    if (p.radiance && p.radiance->exposure()) s.frame[2] |= 0x80000000u;
     for (double z:s.depths) {
         float encoded=float(1/(1+z));
         Word bits;
@@ -343,6 +347,12 @@ bool Sprites::prepare(const CameraPose& camera, const sprites::Projection& p,
         Word descriptor=Word(s.words.size());
         s.words.insert(s.words.end(),{Word(d.x),Word(d.y),Word(d.w),Word(d.h),d.u,d.v,d.rank,d.overlayMin,d.impact,
             Word(p.lighting().sample(obj.x,obj.y))});
+        if (p.radiance) {
+            const auto light=p.vertical(obj,im);
+            s.words.back() |= light.top<<8;
+            s.words.insert(s.words.end(),{(light.middle<<8)|obj.emissionPeak,light.bottom,
+                                          Word(s.slots[obj.image].y),Word(im.texture.height)});
+        }
         s.draws.push_back(d);
         for (int y=d.y/tileSize;y<tiles(d.y+d.h);++y)
             for (int x=d.x/tileSize;x<tiles(d.x+d.w);++x) s.bins[y*s.frame[0]+x].push_back(descriptor);

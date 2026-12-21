@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+namespace vortex::first_person { class RayLighting; }
+
 namespace vortex::first_person {
 
 struct RegionLayer;
@@ -102,6 +104,8 @@ struct View {
     // side and prefer the rightmost source on equal integer heights.
     // A valid projected pair may replace an out-of-span physical hit.
     bool extendedPairEdges = false;
+    // Optional incident RGB for standard full-height scenes. Borrow through draw.
+    const first_person::RayLighting* radiance = nullptr;
 
     ProjectedColumn project(const RayHit& hit) const {
         const double base = wallBase ? wallBase(wallBaseContext, hit) : 0.;
@@ -156,6 +160,7 @@ using WallMaterial = WallSample (*)(const void*, const RayHit&);
 struct SpriteLayer {
     const sprites::Bank* bank;
     const std::vector<sprites::Instance>* objects;
+    bool selfLit = false; // Preserve authored colours under ray lighting.
 };
 
 // Optional full-height cutouts. Prepare these surfaces at View::camera, outside
@@ -226,6 +231,11 @@ struct PreparedStain {
     std::uint64_t revision=0, paletteSignature=0;
 };
 using StainCache=std::map<std::weak_ptr<const effects::StainLayer>,std::map<const effects::StainLayer*,PreparedStain>,std::owner_less<>>;
+// Winning wall sample, shared by the opaque receiver and its paint.
+struct WallLightColumn {
+    unsigned face{};
+    double u{}, top{}, inverseHeight{};
+};
 struct RenderBuffers {
     // Sprites and masked walls request pixel depth. Planes or decals request coverage.
     // Column depths and coverage describe opaque walls only. Coordinates are physical.
@@ -233,6 +243,7 @@ struct RenderBuffers {
     std::vector<std::pair<int, int>> wallCoverage;
     std::vector<double> wallDepthColumns;
     StainCache stains;
+    std::vector<WallLightColumn> wallLight;
 };
 
 // Pixels must contain exactly width * height entries.

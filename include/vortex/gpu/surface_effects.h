@@ -27,6 +27,10 @@ public:
     void draw(SDL_GPUCommandBuffer*, SDL_GPURenderPass*) const;
     SurfaceEffectStats stats() const;
 private:
+    friend class SceneRenderer;
+    bool initializePipelines(SDL_GPUTextureFormat, bool lit);
+    bool lightReceivers(const first_person::View&, const class Walls&, SDL_GPUTextureFormat);
+    void record(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, SDL_GPUBuffer* probes) const;
     struct State;
     std::unique_ptr<State> state_;
 };

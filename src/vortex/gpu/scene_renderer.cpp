@@ -1,4 +1,6 @@
 #include "vortex/gpu/scene_renderer.h"
+#include "resident_buffer.h"
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include "../render/first_person/planes/elevation_rows.h"
 #include "vortex/gpu/diagnostics.h"
@@ -16,6 +18,14 @@
 #include <vector>
 
 namespace vortex::gpu {
+struct SceneRenderer::Lighting {
+    explicit Lighting(SDL_GPUDevice* d) : probes{d}, walls(d), planes(d) {}
+    detail::Buffer probes;
+    std::uint64_t identity{};
+    Walls walls;
+    Planes planes;
+};
+
 SceneRenderer::SceneRenderer(SDL_GPUDevice* d, SDL_GPUTextureFormat f) : device(d), format(f) {}
 SceneRenderer::~SceneRenderer() {
     if(worldColor) SDL_ReleaseGPUTexture(device,worldColor);
@@ -151,6 +161,7 @@ bool SceneRenderer::prepareLayers(const first_person::SceneStyle& style) {
         }
         for (auto object:*layer.objects) if (object.image<layer.bank->images.size()) {
             object.image+=offset;
+            object.selfLit |= layer.selfLit;
             objects.push_back(object);
         }
     }
@@ -239,11 +250,21 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
     const auto& p=v.projection;
     if (!groups && style.maskedWalls && style.maskedWalls->bands)
         return SDL_SetError("Vertical bands require regional elevations");
-    if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style) ||
-        !walls.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
+    if (!initialize() || !resize(p.width,p.height) || !prepareLayers(style)) return false;
+    if (v.radiance && (groups || style.maskedWalls || v.wallBase || v.wallRows))
+        return SDL_SetError("Ray lighting requires opaque full-height segments");
+    if (v.radiance && !lighting) {
+        auto next = std::make_unique<Lighting>(device);
+        if (!next->walls.initializePipeline(format,false,true) ||
+            !next->planes.initializePipeline(format,false,true)) return false;
+        lighting = std::move(next);
+    }
+    auto& wallPass = v.radiance ? lighting->walls : walls;
+    auto& planePass = v.radiance ? lighting->planes : planes;
+    if (!wallPass.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
     if (spritePass) {
         const sprites::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight, depths.data(),
-                                             v.spriteReferenceHeight, v.light, v.lightField};
+                                             v.spriteReferenceHeight, v.light, v.lightField, v.radiance};
         if (!spritePass->useSceneDepth(format,elevated)) return false;
         // D32 already contains the visible vertical runs and regional planes.
         // Ordinary billboards need no additional per-pixel rank table.
@@ -259,7 +280,8 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
             if(!paintReady) return false;
         }
         palette.assign(style.decalMaterials,style.decalMaterials+style.decalMaterialCount);
-        if(!paint.prepare(v,*style.decals,palette,depths)) {
+        if(!paint.prepare(v,*style.decals,palette,depths) ||
+           (v.radiance && !paint.lightReceivers(v,wallPass,format))) {
             gpu::traceOperation("paint preparation failed",device,SDL_GetError());
             return false;
         }
@@ -282,7 +304,14 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
         paint.clear();
         return false;
     };
-    if (!walls.upload(cmd) || (spritePass && !spritePass->upload(cmd)) || (drawPaint && !paint.upload(cmd))) {
+    if (v.radiance) {
+        auto& probes = lighting->probes;
+        if (v.radiance->map().words.empty() ||
+            !probes.sendMap(cmd, &v.radiance->map(), lighting->identity == v.radiance->identity()))
+            return cancel();
+        wallPass.probes_ = planePass.probes_ = probes.gpu;
+    }
+    if (!wallPass.upload(cmd) || (spritePass && !spritePass->upload(cmd)) || (drawPaint && !paint.upload(cmd))) {
         gpu::traceOperation("world upload failed", device, SDL_GetError());
         return cancel();
     }
@@ -333,17 +362,23 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
     z.load_op = SDL_GPU_LOADOP_CLEAR;
     z.store_op = SDL_GPU_STOREOP_DONT_CARE;
     const bool recorded = recordRenderPass(cmd, color, &z, [&](SDL_GPURenderPass* pass) {
-        walls.draw(cmd, pass, atlas.binding());
+        wallPass.draw(cmd, pass, atlas.binding());
         if (groups || floor.width || ceiling.width) {
             const planes::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight,
-                                                 v.wallHeight, v.light, v.lightField};
-            planes.record(cmd, pass, v.camera, projection, style.planeRepeat, atlas.binding(), floor, ceiling, groups);
+                                                 v.wallHeight, v.light, v.lightField, v.radiance};
+            planePass.record(cmd, pass, v.camera, projection, style.planeRepeat, atlas.binding(), floor, ceiling, groups);
         }
-        if (drawPaint) paint.draw(cmd, pass);
+        if (drawPaint) paint.record(cmd, pass, wallPass.probes_);
         if (spritePass) spritePass->draw(cmd, pass);
     });
     if (!recorded || !post.tryComposite(cmd, worldColor)) return cancel();
-    if(gpu::submitCommands(device,cmd,"submit world")) return true;
+    if (gpu::submitCommands(device,cmd,"submit world")) {
+        if (v.radiance) {
+            lighting->identity = v.radiance->identity();
+            lighting->probes.revision = v.radiance->map().revision;
+        }
+        return true;
+    }
     paint.clear();
     return false;
 }

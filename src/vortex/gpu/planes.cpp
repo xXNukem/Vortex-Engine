@@ -2,6 +2,8 @@
 
 #include "horizontal_shaders.h"
 #include "planes_shaders.h"
+#include "lit_planes_shaders.h"
+#include <vortex/render/first_person/ray_lighting.h>
 #include "shader_setup.h"
 #include "upload_instances.h"
 
@@ -14,11 +16,20 @@
 
 namespace vortex::gpu {
 namespace {
-SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool horizontal) {
+SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool horizontal, bool lit) {
     SDL_GPUShaderCreateInfo info{};
     info.num_samplers = fragment;
     info.num_storage_buffers = horizontal && fragment;
     info.num_uniform_buffers = !horizontal || !fragment;
+    if (lit) {
+        info.num_storage_buffers = fragment;
+#ifdef __APPLE__
+        return detail::createShader(device, fragment, info, lit_planes_metal);
+#else
+        return detail::createShader(device, fragment, info, lit_planes_vs_dxil, lit_planes_fs_dxil,
+                                    lit_planes_vs_spv, lit_planes_fs_spv);
+#endif
+    }
 #ifdef __APPLE__
     if (horizontal) return detail::createShader(device, fragment, info, horizontal_metal);
     return detail::createShader(device, fragment, info, planes_metal);
@@ -48,11 +59,11 @@ bool Planes::initializeHorizontalSpans(SDL_GPUTextureFormat format) {
     return initializePipeline(format,true);
 }
 
-bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal) {
+bool Planes::initializePipeline(SDL_GPUTextureFormat format, bool horizontal, bool lit) {
     if (pipeline_) return SDL_SetError("Plane pipeline already initialized");
-    auto* vs = shader(device_,false,horizontal);
+    auto* vs = shader(device_,false,horizontal,lit);
     if (!vs) return false;
-    auto* fs = shader(device_,true,horizontal);
+    auto* fs = shader(device_,true,horizontal,lit);
     if (fs) {
         SDL_GPUColorTargetDescription color{};
         color.format = format;
@@ -95,16 +106,32 @@ void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ca
     if (horizontal_) return;
     if (!(period>0 && std::isfinite(period) && p.focal>0 && std::isfinite(p.focal))) return;
     // Reduce the camera origin in double before sending periodic coordinates to the shader.
-    struct Frame { float screen[4], camera[4], heights[4]; PlaneTile floor, ceiling; };
+    struct Frame {
+        float screen[4], camera[4], heights[4];
+        PlaneTile floor, ceiling;
+        float grid[4]{}, extent[4]{};
+    };
     Frame frame{{p.width*0.5f,p.height*0.5f,float(p.focal),float(period)},
         {float(std::remainder(camera.x,period)),float(std::remainder(camera.y,period)),
          float(std::cos(camera.angle)),float(std::sin(camera.angle))},
         {float(p.eyeHeight),float(p.ceilingHeight-p.eyeHeight),float(std::min(1e-9/period,1e-9/256)),0},
         floor,ceiling};
-    static_assert(sizeof(Frame)==80);
-    if (!groups) SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
+    const Uint32 frameBytes = probes_ ? sizeof(Frame) : 80;
+    if (probes_) {
+        const auto g = p.radiance->grid();
+        frame.grid[0] = float(camera.x - g.origin.x);
+        frame.grid[1] = float(camera.y - g.origin.y);
+        frame.grid[2] = float(1 / g.pitch);
+        frame.grid[3] = p.radiance->exposure() ? 1.f : 0.f;
+        frame.extent[0] = float(g.width);
+        frame.extent[1] = float(g.height);
+        frame.extent[2] = float(p.radiance->planeEmission(false));
+        frame.extent[3] = float(p.radiance->planeEmission(true));
+    }
+    if (!groups) SDL_PushGPUFragmentUniformData(cmd,0,&frame,frameBytes);
     SDL_BindGPUGraphicsPipeline(pass,pipeline_);
     SDL_BindGPUFragmentSamplers(pass,0,&atlas,1);
+    if (probes_) SDL_BindGPUFragmentStorageBuffers(pass,0,&probes_,1);
 
     // Keep projection and material sampling on the GPU. Only the half-open
     // lighting intervals need double precision. A batch fits in 2 KiB and
@@ -138,7 +165,7 @@ void Planes::record(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ca
             frame.floor=frame.ceiling=group.tile;
             frame.heights[0]=float(group.elevation>0 ? group.elevation : p.eyeHeight);
             frame.heights[1]=float(group.elevation>0 ? group.elevation : p.ceilingHeight-p.eyeHeight);
-            SDL_PushGPUFragmentUniformData(cmd,0,&frame,sizeof(frame));
+            SDL_PushGPUFragmentUniformData(cmd,0,&frame,frameBytes);
             for (auto span:group.spans) emit(span);
             flush();
         }

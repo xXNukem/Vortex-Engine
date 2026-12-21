@@ -62,16 +62,37 @@ Pixel fs(float4 pos : SV_Position) {
 #endif
         if (color.a==0) continue;
         uint gain=READ_WORDS(s+9);
-        if (gain!=255) color.rgb=float3(uint3(round(color.rgb*255))*gain/255u)/255;
+        bool exposure=(frame.z & 0x80000000u)!=0;
+        if ((frame.z & 0x40000000u)!=0) {
+            uint mid=READ_WORDS(s+10);
+            uint last=READ_WORDS(s+13)-1;
+            uint y=2*(texel.y-READ_WORDS(s+12));
+            uint a=y<=last ? gain>>8 : mid>>8;
+            uint b=y<=last ? mid>>8 : READ_WORDS(s+11);
+            uint t=last ? ((y<=last ? y : y-last)*256u)/last : 0u;
+            uint3 shift=uint3(16,8,0);
+            uint3 lo=(uint3(a,a,a)>>shift)&255u;
+            uint3 hi=(uint3(b,b,b)>>shift)&255u;
+            uint3 g=(lo*(256u-t)+hi*t+128u)>>8;
+            uint peak=mid&255u;
+            if(peak!=0 && round(max(color.r,max(color.g,color.b))*255)>=float(peak))
+                g=exposure?uint3(128u,128u,128u):uint3(0u,0u,0u);
+            gain=(g.r<<24)|(g.g<<16)|(g.b<<8)|(gain&255u);
+        }
+        if (gain!=255 || exposure) {
+            uint3 rgb=uint3(round(color.rgb*255))*(gain&255u)/255u;
+            uint3 energy=uint3(gain>>24,(gain>>16)&255u,min((gain>>8)&255u,254u));
+            color.rgb=float3(lightResponse(rgb,energy,exposure))/255;
+        }
         result.color = color;
         live = min(live,rank);
     }
 #ifdef __METAL_VERSION__
     if (result.color.a==0) discard_fragment();
-    result.depth = as_type<float>(READ_WORDS(frame.z+live));
+    result.depth = as_type<float>(READ_WORDS((frame.z & 0x3fffffffu)+live));
 #else
     if (result.color.a==0) discard;
-    result.depth = asfloat(READ_WORDS(frame.z+live));
+    result.depth = asfloat(READ_WORDS((frame.z & 0x3fffffffu)+live));
 #endif
     return result;
 }

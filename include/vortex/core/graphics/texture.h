@@ -74,6 +74,24 @@ inline bool validTexture(const Texture& texture)
     return texture.width > 0 && texture.height > 0 &&
            texture.pixels.size() == std::uint64_t(texture.width) * texture.height;
 }
+
+// Mean byte channels of a nonempty half-open texel rectangle. No retained
+// storage. An invalid image or rectangle returns black. See ray_lighting.cpp.
+inline std::array<double,3> meanRgb(const Texture& texture, int x, int y, int width, int height) {
+    if (!validTexture(texture) || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        width > texture.width - x || height > texture.height - y) return {};
+    std::array<double,3> sum{};
+    for (int row = y; row < y + height; ++row) {
+        const auto* start = texture.pixels.data() + std::size_t(row) * texture.width + x;
+        for (int col = 0; col < width; ++col) {
+            sum[0] += start[col].r;
+            sum[1] += start[col].g;
+            sum[2] += start[col].b;
+        }
+    }
+    for (auto& channel : sum) channel /= double(width) * height;
+    return sum;
+}
 namespace detail {
 inline bool textureRegionFits(const Texture& target, int x, int y, const Texture& source) {
     return validTexture(target) && validTexture(source) && x >= 0 && y >= 0 &&

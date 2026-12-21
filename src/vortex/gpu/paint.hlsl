@@ -17,12 +17,20 @@
 using namespace metal;
 struct Input {float4 box [[attribute(0)]], origin [[attribute(1)]], u [[attribute(2)]], v [[attribute(3)]], normal [[attribute(4)]]; uint4 meta [[attribute(5)]];};
 struct V {float4 pos [[position]]; float4 origin [[flat]],u [[flat]],v [[flat]],normal [[flat]]; uint4 meta [[flat]];};
-struct Frame {float4 screen,camera,projection,vertical;};
+struct Frame {float4 screen,camera,projection,vertical;
+#ifdef VORTEX_RADIANCE
+    float4 grid,extent;
+#endif
+};
 vertex V vs(Input i [[stage_in]],uint id [[vertex_id]],constant Frame& f [[buffer(0)]]) {
 #else
 struct Input {float4 box:TEXCOORD0; float4 origin:TEXCOORD1; float4 u:TEXCOORD2; float4 v:TEXCOORD3; float4 normal:TEXCOORD4; uint4 meta:TEXCOORD5;};
 struct V {float4 pos:SV_Position; nointerpolation float4 origin:TEXCOORD0; nointerpolation float4 u:TEXCOORD1; nointerpolation float4 v:TEXCOORD2; nointerpolation float4 normal:TEXCOORD3; nointerpolation uint4 meta:TEXCOORD4;};
-struct Frame {float4 screen,camera,projection,vertical;};
+struct Frame {float4 screen,camera,projection,vertical;
+#ifdef VORTEX_RADIANCE
+    float4 grid,extent;
+#endif
+};
 cbuffer ViewVS:register(b0,space1) {Frame fv;}
 V vs(Input i,uint id:SV_VertexID) { Frame f=fv;
 #endif
@@ -53,7 +61,11 @@ bool below(uint2 a,uint2 b) {
 #define REJECT discard_fragment()
 fragment float4 fs(V i [[stage_in]],constant Frame& f [[buffer(0)]],
     device const uint2* ink [[buffer(1)]],device const uint2* palette [[buffer(2)]],
-    device const float4* columns [[buffer(3)]],device const uint2* maps [[buffer(4)]]) {
+    device const float4* columns [[buffer(3)]],device const uint2* maps [[buffer(4)]]
+#ifdef VORTEX_RADIANCE
+    PROBE_BIND
+#endif
+) {
 #else
 #define REJECT discard
 #ifdef __spirv__
@@ -130,6 +142,24 @@ float4 fs(V i):SV_Target { Frame f=ff;
     uint mixValue=n==32?48+min(t.y>>8,7u)*23:t.y>>8;
     uint3 shift=uint3(0,8,16);
     uint3 rgb=(((uint3(m.x,m.x,m.x)>>shift)&255)*mixValue+((uint3(m.y,m.y,m.y)>>shift)&255)*(255-mixValue)+127)/255;
+#ifdef VORTEX_RADIANCE
+    float3 base=float3(rgb)/255;
+    if(i.meta.y==0) {
+        float4 wall=READ_COLUMNS(uint(f.screen.x)+uint(i.pos.x));
+        float2 at=float2(wall.y,1-(i.pos.y-wall.z)*wall.w);
+        base=illuminate(PROBE_DATA base,uint(wall.x),at,f.grid.w>0);
+    } else {
+        float2 cell=(f.grid.xy+delta.xy+i.origin.xy)*f.grid.z;
+        if(all(cell>=0) && all(cell<f.extent.xy)) {
+            uint2 ij=uint2(cell);
+            uint face=2*(ij.y*uint(f.extent.x)+ij.x)+(i.meta.y==2?1u:0u);
+            float2 at=cell-float2(ij);
+            if(i.meta.y==2) at.y=1-at.y;
+            base=illuminate(PROBE_DATA base,face,at,f.grid.w>0);
+        }
+    }
+    rgb=uint3(round(base*255));
+#endif
     if(n==32) rgb=(rgb*a+127)/255;
     return float4(float3(rgb)/255,float(a)/255);
 }

@@ -17,6 +17,9 @@ struct Image {
     Texture texture;
     int anchorX = 0, anchorY = 0;
     std::vector<std::uint8_t> indices; // Index 0 alone is transparent, regardless of RGB.
+    // Optional stable opacity plane for animated materials. Same extent as
+    // indices. Empty uses the displayed silhouette. Edit via Bank::editImage.
+    std::vector<std::uint8_t> shadowMask{};
 };
 
 inline bool validMaskedImage(const Image& image) {
@@ -132,6 +135,9 @@ struct Instance {
     double width = 0;
     // Optional explicit sampling, retaining world depth and lighting.
     SpriteGrid grid{};
+    bool selfLit = false; // Ignore ray lighting for this instance.
+    std::uint8_t emissionPeak{}; // Nonzero preserves texels reaching this peak channel.
+    double shadowYaw{}; // Radians in world space, independent of billboard rotation.
 };
 
 }

@@ -14,6 +14,7 @@ add_library(vortex_cpu STATIC
     effects/stain_accumulation.cpp
     render/worker_pool.cpp
     render/lighting.cpp
+    render/first_person/ray_lighting.cpp
     render/first_person/scene_renderer.cpp
     render/first_person/perspective.cpp
     render/first_person/indexed_grid.cpp

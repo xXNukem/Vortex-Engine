@@ -102,10 +102,7 @@ float4 fs(float4 pos:SV_Position):SV_Target {
         rgb=uint3(transformed>>24,(transformed>>16)&255u,(transformed>>8)&255u);
         if(lit) {
             uint3 gain=uint3(round(color.gba*255));
-            if(f.flags.y==3) {
-                uint3 base=min(gain,128u);
-                rgb=((rgb*base+64u)>>7)+(((gain-base)*(255u-rgb)*min(rgb+10u,64u)+4096u)>>13);
-            } else rgb+=((gain*(255u-rgb)*min(rgb+8u,64u)+8192u)>>14);
+            rgb=lightResponse(rgb,gain,f.flags.y==3);
         }
     }
     return float4(float3(rgb)/255.0,1);

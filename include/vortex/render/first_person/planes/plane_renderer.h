@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+namespace vortex::first_person { class RayLighting; }
+
 namespace vortex::planes {
 struct Projection {
     int width, height;
@@ -20,6 +22,8 @@ struct Projection {
     // overrides the single light. Neither changes material residency.
     const CellLight* light=nullptr;
     const IndexedLightField* lightField=nullptr;
+    // Optional incident RGB for standard full-height scenes. Borrow through draw.
+    const first_person::RayLighting* radiance = nullptr;
     SceneLighting lighting() const { return {light,lightField}; }
 };
 struct Row {

@@ -15,6 +15,7 @@
 #include <vortex/gpu/scene_materials.h>
 #include <vortex/gpu/scene_renderer.h>
 #include <vortex/render/first_person/planes/grid_planes.h>
+#include <vortex/render/first_person/ray_lighting.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
 
 #include <SDL3/SDL.h>
@@ -1016,6 +1017,44 @@ bool sceneUpdates(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
            return static_cast<const gpu::Materials*>(ctx)->wall(0,0);
        },&materials,{},{},{1,0}) ||
        !compareFrame(device,renderer.colorTarget(),transfer,32,32,reference)) return false;
+    {
+        // Stationary paint keeps one depth row and one receiver row. Even a
+        // change of ambient should upload only the light map after warm-up.
+        first_person::RayLighting::Options options;
+        options.ambient=lighting::Color{.5f,.5f,.5f};
+        first_person::RayLighting light(scene,2,2,.25,options);
+        auto litView=view;
+        litView.radiance=&light;
+        std::vector<effects::Decal> paint(1);
+        auto& mark=paint.front();
+        mark.point={8,0,1};
+        mark.normal={-1,0,0};
+        mark.surface=effects::Surface::Wall;
+        mark.width=mark.height=1.5;
+        mark.stain=std::make_shared<effects::StainLayer>();
+        mark.stain->texels.fill({0,255,0});
+        mark.stain->left=mark.stain->top=0;
+        mark.stain->right=mark.stain->bottom=32;
+        const decals::Material ink{{0,192,0},{0,192,0},255};
+        auto painted=style;
+        painted.decals=&paint;
+        painted.decalMaterials=&ink;
+        painted.decalMaterialCount=1;
+        painted.layerCount=0;
+        const auto draw=[&] {
+            light.update(scene,{},0);
+            return renderer.render(litView,painted,materials,[](const void* ctx,const RayHit&) {
+                return static_cast<const gpu::Materials*>(ctx)->wall(0,0);
+            },&materials,{},{},{1,0});
+        };
+        if (!draw() || !renderer.paintStats().visible || !renderer.paintStats().frameBytes) return false;
+        light.setAmbient({.12f,.12f,.12f});
+        if (!draw()) return false;
+        const auto stats=renderer.paintStats();
+        if (stats.frameBytes || stats.tileBytes || stats.paletteBytes)
+            return SDL_SetError("Stationary lit paint uploaded unchanged data");
+        renderer.clearPaint();
+    }
     scene.walls.clear();
     auto frame=[&](Uint8 red,Uint8 green) {
         return renderer.render(view,style,materials,

@@ -2,6 +2,9 @@
 
 #include "../effects/stamp_masks.h"
 #include "paint_shaders.h"
+#include "lit_paint_shaders.h"
+#include <vortex/gpu/walls.h>
+#include <vortex/render/first_person/ray_lighting.h>
 #include "shader_setup.h"
 
 #include <SDL3/SDL_timer.h>
@@ -31,7 +34,7 @@ struct Instance {
 };
 struct Pair { Uint32 x,y; };
 struct Column {float z,top,bottom,pad;};
-struct Frame {float screen[4],camera[4],projection[4],vertical[4];};
+struct Frame {float screen[4],camera[4],projection[4],vertical[4],grid[4]{},extent[4]{};};
 struct Chunk {Uint32 start,count;};
 struct Range {Uint32 first,count;bool legacy;};
 
@@ -51,13 +54,16 @@ std::size_t patchBytes(const std::vector<Chunk>& patches) {
     return bytes;
 }
 
-SDL_GPUShader* makeShader(SDL_GPUDevice* device, bool fragment) {
+SDL_GPUShader* makeShader(SDL_GPUDevice* device, bool fragment, bool lit) {
     SDL_GPUShaderCreateInfo info{};
-    info.num_storage_buffers = fragment ? 4 : 0;
+    info.num_storage_buffers = fragment ? (lit ? 5 : 4) : 0;
     info.num_uniform_buffers = 1;
 #ifdef __APPLE__
+    if (lit) return detail::createShader(device, fragment, info, lit_paint_metal);
     return detail::createShader(device, fragment, info, paint_hlsl);
 #else
+    if (lit) return detail::createShader(device,fragment,info,lit_paint_vs_dxil,lit_paint_fs_dxil,
+                                          lit_paint_vs_spv,lit_paint_fs_spv);
     return detail::createShader(device, fragment, info, paint_vs_dxil, paint_fs_dxil,
                                 paint_vs_spv, paint_fs_spv);
 #endif
@@ -140,7 +146,7 @@ struct Buffer {
 
 struct SurfaceEffects::State {
     SDL_GPUDevice* gpu;
-    SDL_GPUGraphicsPipeline* pipeline[2]{};
+    SDL_GPUGraphicsPipeline* pipeline[4]{};
     Buffer ink,palette,vertices,columns,maps;
     std::vector<TexelMap> mapData,lastMaps;
     SDL_GPUTransferBuffer* transfer{};
@@ -250,11 +256,16 @@ void SurfaceEffects::clear() {
     s.statistics = {};
 }
 bool SurfaceEffects::initialize(SDL_GPUTextureFormat format) {
+    return initializePipelines(format,false);
+}
+
+bool SurfaceEffects::initializePipelines(SDL_GPUTextureFormat format, bool lit) {
     auto& s=*state_;
-    if(s.pipeline[0]) return SDL_SetError("Surface effects already initialized");
-    auto* vs=makeShader(s.gpu,false);
+    auto* pair=s.pipeline+(lit?2:0);
+    if(pair[0]) return SDL_SetError("Surface effects already initialized");
+    auto* vs=makeShader(s.gpu,false,lit);
     if(!vs) return false;
-    auto* fs=makeShader(s.gpu,true);
+    auto* fs=makeShader(s.gpu,true,lit);
     if(fs) {
         SDL_GPUVertexBufferDescription buf{0,sizeof(Instance),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
         SDL_GPUVertexAttribute attrs[6]{};
@@ -274,15 +285,15 @@ bool SurfaceEffects::initialize(SDL_GPUTextureFormat format) {
         p.target_info = detail::colorTarget(&color, true);
         for(int i=0;i<2;++i) {
             blend.src_color_blendfactor=i?SDL_GPU_BLENDFACTOR_SRC_ALPHA:SDL_GPU_BLENDFACTOR_ONE;
-            s.pipeline[i]=SDL_CreateGPUGraphicsPipeline(s.gpu,&p);
-            if(!s.pipeline[i]) break;
+            pair[i]=SDL_CreateGPUGraphicsPipeline(s.gpu,&p);
+            if(!pair[i]) break;
         }
         SDL_ReleaseGPUShader(s.gpu,fs);
     }
     SDL_ReleaseGPUShader(s.gpu,vs);
-    if(s.pipeline[1]) { (void)masks(); return true; }
-    if(s.pipeline[0]) SDL_ReleaseGPUGraphicsPipeline(s.gpu,s.pipeline[0]);
-    s.pipeline[0]=nullptr;return false;
+    if(pair[1]) { (void)masks(); return true; }
+    if(pair[0]) SDL_ReleaseGPUGraphicsPipeline(s.gpu,pair[0]);
+    pair[0]=nullptr;return false;
 }
 
 bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<effects::Decal>& marks,
@@ -324,7 +335,10 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
     if(reuse) {
         for(auto index:s.visibleIndices) if(marks[index].stain) s.source(marks[index]);
         s.statistics.visible=s.instances.size();
-        if(s.depthCache==depth) return true;
+        if(s.depthCache==depth) {
+            if (!view.radiance && !s.instances.empty()) s.depths.resize(depth.size());
+            return true;
+        }
     } else {
         s.instances.clear();s.mapData.clear();s.batches.clear();s.visibleIndices.clear();
         s.cached = false;
@@ -373,6 +387,27 @@ bool SurfaceEffects::prepare(const first_person::View& view,const std::vector<ef
                        float(wall_detail::coverageEdge(rect.unclippedBottom, p.height)), 0};
     }
     s.statistics.visible=s.instances.size();
+    return true;
+}
+
+// Reuse the winning wall sample. RGB changes leave columns and ink resident.
+bool SurfaceEffects::lightReceivers(const first_person::View& view, const Walls& walls, SDL_GPUTextureFormat format) {
+    auto& s=*state_;
+    if (s.instances.empty()) return true;
+    if (!s.pipeline[3] && !initializePipelines(format,true)) return false;
+    const auto g=view.radiance->grid();
+    s.frame.grid[0]=float(view.camera.x-g.origin.x);
+    s.frame.grid[1]=float(view.camera.y-g.origin.y);
+    s.frame.grid[2]=float(1/g.pitch);
+    s.frame.grid[3]=view.radiance->exposure()?1.f:0.f;
+    s.frame.extent[0]=float(g.width);
+    s.frame.extent[1]=float(g.height);
+    // A cached view can already contain the receiver row from the last draw.
+    // Its offset is the number of depth columns, independent of stored rows.
+    const auto width=s.depthCache.size();
+    s.depths.resize(2*width);
+    for (const auto& c:walls.litColumns_)
+        s.depths[width+std::size_t(c.base.x)]={c.face,c.u,c.base.top,std::abs(c.inverseHeight)};
     return true;
 }
 
@@ -435,15 +470,19 @@ bool SurfaceEffects::upload(SDL_GPUCommandBuffer* cmd) {
     return ok;
 }
 void SurfaceEffects::draw(SDL_GPUCommandBuffer* cmd,SDL_GPURenderPass* pass) const {
+    record(cmd,pass,nullptr);
+}
+void SurfaceEffects::record(SDL_GPUCommandBuffer* cmd,SDL_GPURenderPass* pass,SDL_GPUBuffer* probes) const {
     auto& s=*state_;
     if(s.instances.empty()) return;
-    SDL_PushGPUVertexUniformData(cmd,0,&s.frame,sizeof(s.frame));
-    SDL_PushGPUFragmentUniformData(cmd,0,&s.frame,sizeof(s.frame));
-    SDL_GPUBuffer* stores[]{s.ink.handle,s.palette.handle,s.columns.handle,s.maps.handle};
-    SDL_BindGPUFragmentStorageBuffers(pass,0,stores,4);
+    const Uint32 bytes=probes?sizeof(Frame):offsetof(Frame,grid);
+    SDL_PushGPUVertexUniformData(cmd,0,&s.frame,bytes);
+    SDL_PushGPUFragmentUniformData(cmd,0,&s.frame,bytes);
+    SDL_GPUBuffer* stores[]{s.ink.handle,s.palette.handle,s.columns.handle,s.maps.handle,probes};
+    SDL_BindGPUFragmentStorageBuffers(pass,0,stores,probes?5:4);
     traceOperation("record paint batches",s.gpu);
     for(auto r:s.batches) {
-        SDL_BindGPUGraphicsPipeline(pass,s.pipeline[r.legacy]);
+        SDL_BindGPUGraphicsPipeline(pass,s.pipeline[(probes?2:0)+r.legacy]);
         SDL_GPUBufferBinding bind{s.vertices.handle,Uint32(r.first*sizeof(Instance))};
         SDL_BindGPUVertexBuffers(pass,0,&bind,1);
         SDL_DrawGPUPrimitives(pass,4,r.count,0,0);

@@ -1,5 +1,13 @@
-struct Column { float4 rect : TEXCOORD0; float4 uv : TEXCOORD1; float3 tile : TEXCOORD2; };
-struct Vertex { float4 pos : SV_Position; nointerpolation float4 uv : TEXCOORD0; nointerpolation float3 tile : TEXCOORD1; };
+struct Column { float4 rect : TEXCOORD0; float4 uv : TEXCOORD1; float3 tile : TEXCOORD2;
+#ifdef VORTEX_RADIANCE
+    float3 receiver : TEXCOORD3;
+#endif
+};
+struct Vertex { float4 pos : SV_Position; nointerpolation float4 uv : TEXCOORD0; nointerpolation float3 tile : TEXCOORD1;
+#ifdef VORTEX_RADIANCE
+    nointerpolation float3 receiver : TEXCOORD2;
+#endif
+};
 cbuffer Frame : register(b0,space1) { float4 viewport; };
 Vertex vs(Column c, uint id : SV_VertexID) {
     float x = c.rect.x + (id & 1);
@@ -8,6 +16,10 @@ Vertex vs(Column c, uint id : SV_VertexID) {
     v.pos = float4(x*2/viewport.x-1,1-y*2/viewport.y,c.rect.w,1);
     v.uv = c.uv;
     v.tile = c.tile;
+#ifdef VORTEX_RADIANCE
+    v.receiver = c.receiver;
+#endif
+
     return v;
 }
 #ifdef __spirv__
@@ -24,7 +36,11 @@ float4 fs(Vertex v) : SV_Target {
     atlas.GetDimensions(w,h);
     float2 uv = (float2(v.uv.w,v.tile.x+row)+0.5)/float2(w,h);
     float3 rgb = round(atlas.SampleLevel(nearestSampler,uv,0).rgb*255);
-    if (v.tile.z>=0)
-        return float4(float3(uint3(rgb)*uint(v.tile.z)/(255u*65536u))/255,1);
-    return float4(floor(rgb*v.uv.z)/255,1);
+    float3 base = v.tile.z>=0 ? float3(uint3(rgb)*uint(v.tile.z)/(255u*65536u))/255
+                              : floor(rgb*v.uv.z)/255;
+#ifdef VORTEX_RADIANCE
+    float2 at = float2(v.receiver.y,1-(v.pos.y-v.uv.x)*abs(v.receiver.z));
+    base = illuminate(PROBE_DATA base,uint(v.receiver.x),at,v.receiver.z<0);
+#endif
+    return float4(base,1);
 }

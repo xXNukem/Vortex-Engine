@@ -1,4 +1,5 @@
 #include "decal_pass.h"
+#include "vortex/render/first_person/ray_lighting.h"
 #include "decal_raster_audit.h"
 
 #include "../../../effects/stamp_masks.h"
@@ -102,25 +103,47 @@ std::vector<Projected> prepare(const first_person::View& view,
     return output;
 }
 
-std::uint32_t blend(std::uint32_t background, Pixel pixel, const Material& material)
+struct Receiver {
+    const first_person::RayLighting* light;
+    const first_person::WallLightColumn* wall;
+    const planes::Row* plane;
+
+    std::uint32_t shade(std::uint32_t color, int x, int y) const {
+        if (plane) return light->resolve(color, light->plane(plane->x + x * plane->stepX,
+                                                            plane->y + x * plane->stepY, plane->ceiling));
+        const auto v = 1 - (y + .5 - wall->top) * wall->inverseHeight;
+        return light->resolve(color, light->map().radiance(wall->face, wall->u, v));
+    }
+};
+
+std::uint32_t blend(std::uint32_t background, Pixel pixel, const Material& material,
+                    const Receiver& receiver, int x, int y)
 {
     const unsigned alpha=(unsigned(pixel.coverage)*material.opacity+127)/255;
     if (!alpha) return background;
     const unsigned mix=pixel.contrast;
-    const auto component=[&](unsigned a,unsigned b,unsigned old) {
-        const unsigned ink=(a*mix+b*(255-mix)+127)/255;
-        return (ink*alpha+old*(255-alpha)+127)/255;
+    const auto channel=[&](unsigned a,unsigned b) { return (a*mix+b*(255-mix)+127)/255; };
+    auto ink = packOpaqueRgb(channel(material.primary.r,material.secondary.r),
+                             channel(material.primary.g,material.secondary.g),
+                             channel(material.primary.b,material.secondary.b));
+    if (receiver.light) ink = receiver.shade(ink,x,y);
+    const auto component=[&](unsigned shift) {
+        return (((ink>>shift)&255)*alpha+((background>>shift)&255)*(255-alpha)+127)/255;
     };
-    const unsigned red=component(material.primary.r,material.secondary.r,(background>>24)&255);
-    const unsigned green=component(material.primary.g,material.secondary.g,(background>>16)&255);
-    const unsigned blue=component(material.primary.b,material.secondary.b,(background>>8)&255);
-    return packOpaqueRgb(red, green, blue);
+    return packOpaqueRgb(component(24), component(16), component(8));
 }
 
-inline std::uint32_t applyInk(std::uint32_t pixel, std::uint32_t ink)
+inline std::uint32_t applyInk(std::uint32_t pixel, std::uint32_t ink, const Receiver& receiver, int x, int y)
 {
     const unsigned alpha=ink&255u;
     if (!alpha) return pixel;
+    // With spatial light the cache holds straight colour. Shade before
+    // premultiplication so a translucent mark cannot glow at its edges.
+    if (receiver.light) {
+        const auto rgb = receiver.shade(ink,x,y);
+        const auto premultiply = [&](unsigned shift) { return (((rgb>>shift)&255)*alpha+127)/255; };
+        ink = (premultiply(24)<<24) | (premultiply(16)<<16) | (premultiply(8)<<8) | alpha;
+    }
     const unsigned remain=255u-alpha;
     const auto channel=[&](unsigned foreground,unsigned background) {
         return std::min(255u,foreground+(background*remain+127)/255);
@@ -132,7 +155,7 @@ inline std::uint32_t applyInk(std::uint32_t pixel, std::uint32_t ink)
 
 template<bool Count, class Record>
 void paint(std::vector<std::uint32_t>& pixels, int width, int x, int y,
-           const Projected& d, double u, double v, const Record& record)
+           const Projected& d, double u, double v, const Record& record, const Receiver& receiver)
 {
     if (!(u>=0 && u<1 && v>=0 && v<1)) return;
     auto& pixel=pixels[std::size_t(y)*width+x];
@@ -140,17 +163,15 @@ void paint(std::vector<std::uint32_t>& pixels, int width, int x, int y,
         const auto& layer=*d.baked;
         constexpr int N=effects::StainLayer::resolution;
         const int xx=std::min(N-1,int(u*N)),yy=std::min(N-1,int(v*N));
-        // Baked premultiplied ink: one texel lookup and three background
-        // multiplies. Palette interpolation and foreground multiplication
-        // happen only when the tile is dirty, outside the render workers.
+        // The unlit path keeps the cached premultiplied ink.
         if constexpr (Count) record(x,y,layer.packed[std::size_t(yy)*N+xx]&255u);
-        pixel=applyInk(pixel,layer.packed[std::size_t(yy)*N+xx]);
+        pixel=applyInk(pixel,layer.packed[std::size_t(yy)*N+xx],receiver,x,y);
     } else {
         const int ix=std::min(maskSize-1,int(u*maskSize));
         const int iy=std::min(maskSize-1,int(v*maskSize));
         const Pixel sample=(*d.mask)[std::size_t(iy)*maskSize+ix];
         if constexpr (Count) record(x,y,(unsigned(sample.coverage)*d.material->opacity+127)/255);
-        if (sample.coverage) pixel=blend(pixel,sample,*d.material);
+        if (sample.coverage) pixel=blend(pixel,sample,*d.material,receiver,x,y);
     }
 }
 
@@ -271,7 +292,7 @@ std::uint64_t paletteSignature(const Material* materials, std::size_t count) {
 
 void bakeStain(const effects::StainLayer& source, first_person::PreparedStain& layer,
                const Material* materials, std::size_t materialCount, const std::vector<Rgb>& inks,
-               std::uint64_t signature) {
+               std::uint64_t signature, bool straight) {
     for (std::size_t i = 0; i < source.texels.size(); ++i) {
         const auto& texel = source.texels[i];
         if (!texel.coverage || texel.material >= materialCount) {
@@ -281,7 +302,7 @@ void bakeStain(const effects::StainLayer& source, first_person::PreparedStain& l
         const unsigned shade = std::min(unsigned(texel.shade), shadesPerMaterial - 1);
         const auto ink = inks[std::size_t(texel.material) * shadesPerMaterial + shade];
         const unsigned alpha = (unsigned(texel.coverage) * materials[texel.material].opacity + 127) / 255;
-        const auto premultiply = [alpha](unsigned v) { return (v * alpha + 127) / 255; };
+        const auto premultiply = [alpha,straight](unsigned v) { return straight ? v : (v * alpha + 127) / 255; };
         layer.packed[i] = (premultiply(ink.r) << 24) | (premultiply(ink.g) << 16) |
                           (premultiply(ink.b) << 8) | alpha;
     }
@@ -341,7 +362,8 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
                 detail::WorkerPool* pool, audit::Capture* capture,
-                [[maybe_unused]] std::array<double, 3>* elapsed, first_person::StainCache* cache = nullptr)
+                [[maybe_unused]] std::array<double, 3>* elapsed, first_person::StainCache* cache = nullptr,
+                const first_person::WallLightColumn* walls = nullptr)
 {
     const auto& p=view.projection;
 #ifdef VORTEX_DECAL_RASTER_AUDIT
@@ -354,7 +376,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
     const auto p1=PerfClock::now();
 #endif
     const auto inks = mixStainInks(materials, materialCount);
-    const auto signature = paletteSignature(materials, materialCount);
+    const auto signature = paletteSignature(materials, materialCount) ^ (view.radiance ? 1u : 0u);
     first_person::StainCache temporary;
     const auto dirty = collectDirtyStains(prepared, cache ? *cache : temporary, signature);
 #ifdef VORTEX_DECAL_RASTER_AUDIT
@@ -362,7 +384,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
 #endif
     const auto bake=[&](std::size_t first,std::size_t last) {
         for (auto n=first;n<last;++n) {
-            bakeStain(*dirty[n].source, *dirty[n].result, materials, materialCount, inks, signature);
+            bakeStain(*dirty[n].source, *dirty[n].result, materials, materialCount, inks, signature, view.radiance != nullptr);
         }
     };
     // Small impact bursts stay serial. No new threads and no nested dispatch:
@@ -430,6 +452,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                     const int bottom=std::min(yEnd,wallCoverage[x].second);
                     if constexpr (Count) counts->coverage+=yEnd-yBegin-std::max(0,bottom-top);
                     if (top>=bottom) continue;
+                    const Receiver receiver{view.radiance, walls ? walls+x : nullptr, nullptr};
                     const double verticalStep=-column.depth/p.focal;
                     const double startZ=p.eyeHeight+(p.height*.5-.5)*column.depth/p.focal;
                     const double baseU=.5+(column.uXY+(startZ-d.point.z)*item.basis.u.z)/d.width;
@@ -462,7 +485,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                                 for(int y=begin;y<end;++y) {
                                     if constexpr (Count) { visit(x,y); record(x,y,ink&255u); }
                                     auto& out=pixels[std::size_t(y)*p.width+x];
-                                    out=applyInk(out,ink);
+                                    out=applyInk(out,ink,receiver,x,y);
                                 }
                             }
                         } else {
@@ -473,7 +496,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                                 if (!(v>=0 && v<1)) continue;
                                 const auto ink=packed[std::size_t(std::min(N-1,int(v*N)))*N];
                                 if constexpr (Count) record(x,y,ink&255u);
-                                if ((ink&255u)!=0) pixels[offset]=applyInk(pixels[offset],ink);
+                                if ((ink&255u)!=0) pixels[offset]=applyInk(pixels[offset],ink,receiver,x,y);
                             }
                         }
                     } else {
@@ -481,7 +504,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                         // Repeated increments caused tiny differences at texel seams.
                         for (int y=top;y<bottom;++y) {
                             if constexpr (Count) visit(x,y);
-                            paint<Count>(pixels,p.width,x,y,item,baseU+du*y,baseV+dv*y,record);
+                            paint<Count>(pixels,p.width,x,y,item,baseU+du*y,baseV+dv*y,record,receiver);
                         }
                     }
                 }
@@ -528,7 +551,7 @@ static void runPass(const first_person::View& view, const std::vector<effects::D
                             if constexpr (Count) ++counts->depth;
                             continue;
                         }
-                        paint<Count>(pixels,p.width,x,y,item,u,v,record);
+                        paint<Count>(pixels,p.width,x,y,item,u,v,record,{view.radiance,nullptr,&*row});
                     }
                     if constexpr (Count) {
                         if (d.stain) {
@@ -589,7 +612,8 @@ void renderPass(const first_person::View& view, const std::vector<effects::Decal
                 std::vector<std::uint32_t>& pixels,
                 const std::vector<double>& wallDepth,
                 const std::vector<std::pair<int, int>>& wallCoverage,
-                detail::WorkerPool* pool, first_person::StainCache* cache)
+                detail::WorkerPool* pool, first_person::StainCache* cache,
+                const first_person::WallLightColumn* walls)
 {
     const auto& p=view.projection;
     if (!materials || !materialCount || decals.empty() || p.width<=0 || p.height<=0 ||
@@ -604,6 +628,18 @@ void renderPass(const first_person::View& view, const std::vector<effects::Decal
         replayFrozen(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool);
     }
 #endif
-    runPass<false>(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool,nullptr,nullptr,cache);
+    std::vector<first_person::WallLightColumn> fallback;
+    if (view.radiance && !walls) {
+        fallback.resize(p.width);
+        auto context = std::make_pair(&view,fallback.data());
+        first_person::visitWallColumns(view, [](void* data,int x,const RayHit& hit,const ProjectedColumn& col) {
+            auto& sample = *static_cast<decltype(context)*>(data);
+            const auto c = sample.first->radiance->wall(sample.first->scene,hit);
+            sample.second[x] = {c.face,c.u,col.unclippedTop,1./(col.unclippedBottom-col.unclippedTop)};
+            return true;
+        }, &context);
+        walls = fallback.data();
+    }
+    runPass<false>(view,decals,materials,materialCount,pixels,wallDepth,wallCoverage,pool,nullptr,nullptr,cache,walls);
 }
 } // namespace vortex::decals

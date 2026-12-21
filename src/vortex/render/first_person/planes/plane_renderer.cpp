@@ -1,4 +1,5 @@
 #include "plane_pass.h"
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include "../../worker_pool.h"
 
@@ -14,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -35,11 +37,12 @@ struct CoverageBlock {
     }
 };
 
-template <bool CheckCoverage>
+template <bool CheckCoverage, bool Lit>
 void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row,
                 Surface surface, const plane_material::Sampling& sampling,
                 const std::pair<int, int>* coverage, bool fixedPoint, unsigned guard,unsigned gain,
-                std::uint64_t u, std::uint64_t v, std::uint64_t du, std::uint64_t dv)
+                std::uint64_t u, std::uint64_t v, std::uint64_t du, std::uint64_t dv,
+                const first_person::RayLighting* light)
 {
     if (!surface.texture) {
         const auto color = scaleLight(surface.fallback, gain);
@@ -72,13 +75,19 @@ void renderSpan(std::uint32_t* pixels, int begin, int end, int y, const Row& row
         }
         auto rgb = source[uv.y * std::size_t(texture.width) + uv.x];
         if (gain!=255) rgb=scaleLight(rgb,gain);
-        pixels[x] = packOpaqueRgb(rgb.r, rgb.g, rgb.b);
+        const auto color = packOpaqueRgb(rgb.r, rgb.g, rgb.b);
+        if constexpr (Lit) {
+            const auto rgbGain = light->plane(row.x + x * row.stepX, row.y + x * row.stepY, row.ceiling);
+            const auto peak=light->planeEmission(row.ceiling);
+            pixels[x] = peak && std::max({rgb.r,rgb.g,rgb.b})>=peak ? color : light->resolve(color,rgbGain);
+        } else pixels[x] = color;
     }
 }
 
 void renderRow(std::uint32_t* pixels, int width, int y, const Row& row, int left, int right,
                Surface surface, const plane_material::Sampling& sampling,
-               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,SceneLighting lighting)
+               const std::pair<int, int>* coverage, const std::vector<CoverageBlock>& blocks,SceneLighting lighting,
+               const first_person::RayLighting* light = nullptr)
 {
     // A 32.32 texel accumulator leaves
     // less than one low bit of truncation error per column (including origin).
@@ -108,12 +117,16 @@ void renderRow(std::uint32_t* pixels, int width, int y, const Row& row, int left
     const unsigned guard = unsigned(width) + 16;
     const auto draw=[&](int begin,int end,bool check) {
         visitLightSpans(row,begin,end,lighting,[&](int first,int past,unsigned gain) {
-            if (check)
-                renderSpan<true>(pixels,first,past,y,row,surface,sampling,coverage,
-                                 fixedPoint,guard,gain,u,v,du,dv);
-            else
-                renderSpan<false>(pixels,first,past,y,row,surface,sampling,coverage,
-                                  fixedPoint,guard,gain,u,v,du,dv);
+            const auto run = [&](auto lit) {
+                if (check)
+                    renderSpan<true,decltype(lit)::value>(pixels,first,past,y,row,surface,sampling,coverage,
+                                                          fixedPoint,guard,gain,u,v,du,dv,light);
+                else
+                    renderSpan<false,decltype(lit)::value>(pixels,first,past,y,row,surface,sampling,coverage,
+                                                           fixedPoint,guard,gain,u,v,du,dv,light);
+            };
+            if (light) run(std::true_type{});
+            else run(std::false_type{});
         });
     };
     if (blocks.empty()) {
@@ -231,7 +244,7 @@ bool renderPass(std::vector<std::uint32_t>& pixels, const CameraPose& camera,
                 const auto& texture = plane_material::select(*materials, row->ceiling);
                 if (validTexture(texture))
                     renderRow(target, p.width, y, *row, 0, p.width, {&texture}, sampling,
-                              coverage, blocks, p.lighting());
+                              coverage, blocks, p.lighting(), p.radiance);
                 continue;
             }
             if (!scratch.intervals(regions->geometry, *row, p.width, intervals)) {

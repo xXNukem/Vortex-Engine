@@ -138,6 +138,11 @@ private:
         }
         if (global) return renderer.render(view,style,*atlas_,resolve,&context,
             atlas_->tile(*slot(global->floor)),atlas_->tile(*slot(global->ceiling)),post);
+        // A flat fallback represents the unlit background. With ray lighting,
+        // use the renderer's native background fill instead of treating these
+        // synthetic texels as world-space receivers.
+        if (view.radiance && !style.planes)
+            return renderer.render(view,style,*atlas_,resolve,&context,{},{},post);
         return renderer.render(view,style,*atlas_,resolve,&context,floor_,ceiling_,post);
     }
     bool replace(const first_person::SceneStyle& style,const TextureBank* bank,const Texture* extra,Rgb fallback,

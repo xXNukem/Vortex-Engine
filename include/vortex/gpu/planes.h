@@ -61,7 +61,8 @@ private:
     void record(SDL_GPUCommandBuffer*, SDL_GPURenderPass*, const CameraPose&,
                 const planes::Projection&, double, SDL_GPUTextureSamplerBinding,
                 PlaneTile, PlaneTile, const std::vector<Group>*) const;
-    bool initializePipeline(SDL_GPUTextureFormat, bool horizontal);
+    bool initializePipeline(SDL_GPUTextureFormat format, bool horizontal, bool lit = false);
+    SDL_GPUBuffer* probes_{}; // Owned and committed by SceneRenderer.
     SDL_GPUTransferBuffer* transfer_{};
     SDL_GPUBuffer* instances_{};
     Uint32 capacity_{};

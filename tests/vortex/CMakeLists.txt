@@ -268,3 +268,7 @@ endif()
 add_executable(vortex_runtime runtime.cpp)
 target_link_libraries(vortex_runtime PRIVATE Vortex::CPU)
 add_test(NAME vortex_runtime COMMAND vortex_runtime)
+
+add_executable(vortex_ray_lighting ray_lighting.cpp)
+target_link_libraries(vortex_ray_lighting PRIVATE Vortex::CPU)
+add_test(NAME vortex_ray_lighting COMMAND vortex_ray_lighting)

@@ -4,7 +4,7 @@
 #include "perspective_shaders.h"
 #include "shader_setup.h"
 #include "submit_commands.h"
-#include "upload_instances.h"
+#include "resident_buffer.h"
 
 namespace vortex::gpu {
 namespace {
@@ -69,22 +69,7 @@ SDL_GPUGraphicsPipeline* pipeline(SDL_GPUDevice* device,bool overlays) {
     SDL_ReleaseGPUShader(device,vs);
     return result;
 }
-struct Buffer {
-    SDL_GPUDevice* device;
-    SDL_GPUTransferBuffer* transfer{};
-    SDL_GPUBuffer* gpu{};
-    Uint32 capacity{};
-    std::optional<std::uint64_t> revision{};
-    ~Buffer() {
-        if (transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
-        if (gpu) SDL_ReleaseGPUBuffer(device,gpu);
-    }
-    bool send(SDL_GPUCommandBuffer* commands,const void* p,std::size_t n,SDL_GPUBufferUsageFlags usage) {
-        revision.reset();
-        if (n>UINT32_MAX) return SDL_SetError("Perspective buffer exceeds device limits");
-        return detail::uploadInstances(device,commands,transfer,gpu,capacity,p,Uint32(n),usage);
-    }
-};
+using detail::Buffer;
 }
 struct Perspective::State {
     SDL_GPUDevice* device;
@@ -140,32 +125,6 @@ struct Perspective::State {
         height=h;
         return true;
     }
-    bool lightingData(SDL_GPUCommandBuffer* cmd,const lighting::Map* map) {
-        if (!map || map->words.empty()) return true;
-        if (active==map && probes.revision==map->revision) return true;
-        const auto size=map->words.size()*sizeof(Uint32);
-        if (active!=map || !probes.revision || *probes.revision+1!=map->revision ||
-            size>probes.capacity || (map->changes.size()==1 && map->changes[0].end-map->changes[0].start==map->words.size()))
-            return probes.send(cmd,map->words.data(),size,SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
-        return patch(cmd,probes,map->words.data(),map->changes);
-    }
-    template<class Ranges>
-    bool patch(SDL_GPUCommandBuffer* cmd,Buffer& buffer,const Uint32* words,const Ranges& ranges) {
-        for (auto r:ranges)
-            if (r.start>=r.end || r.end>buffer.capacity/4) return SDL_SetError("Invalid buffer patch");
-        buffer.revision.reset();
-        auto* data=static_cast<Uint32*>(SDL_MapGPUTransferBuffer(device,buffer.transfer,true));
-        if (!data) return false;
-        for (auto r:ranges) std::memcpy(data+r.start,words+r.start,(r.end-r.start)*4);
-        SDL_UnmapGPUTransferBuffer(device,buffer.transfer);
-        return recordCopyPass(cmd,[&](auto* pass) {
-            for (auto r:ranges) {
-                SDL_GPUTransferBufferLocation src{buffer.transfer,Uint32(r.start*4)};
-                SDL_GPUBufferRegion dst{buffer.gpu,src.offset,Uint32((r.end-r.start)*4)};
-                SDL_UploadToGPUBuffer(pass,&src,&dst,false);
-            }
-        });
-    }
     bool upload(SDL_GPUCommandBuffer* cmd,Buffer& buf,const Batch& batch,std::uint64_t revision,Uint32 offset=0) {
         if (buf.revision==revision) return true;
         staging.resize(batch.size());
@@ -205,7 +164,7 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
                 data.size()<=s.pixels.capacity/4) {
                 for (auto r:catalog.patches)
                     if (r.end>data.size()) return SDL_SetError("Invalid atlas patch");
-                if (!s.patch(cmd,s.pixels,data.data(),catalog.patches)) return false;
+                if (!s.pixels.patch(cmd,data.data(),catalog.patches)) return false;
             } else if (!s.pixels.send(cmd,data.empty()?&empty:data.data(),
                        std::max<std::size_t>(1,data.size())*4,SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ)) return false;
         }
@@ -222,7 +181,7 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
         totals.moving+=s.actors.revision!=motion && !moving.empty();
         if (!select(s.worldTiles,fixed,s.world.revision!=geometry) ||
             !select(s.actorTiles,moving,s.actors.revision!=motion)) return false;
-        if (!s.lightingData(cmd,tint.lighting) || !s.upload(cmd,s.world,fixed,geometry) ||
+        if (!s.probes.sendMap(cmd,tint.lighting,s.active==tint.lighting) || !s.upload(cmd,s.world,fixed,geometry) ||
             !s.upload(cmd,s.actors,moving,motion,Uint32(fixed.size()))) return false;
         SDL_GPUColorTargetInfo targetInfo{};
         targetInfo.texture=s.color;

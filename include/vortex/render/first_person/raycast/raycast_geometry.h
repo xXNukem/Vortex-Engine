@@ -25,6 +25,8 @@ struct RayHit {
     // In that case this is the destination column. All fields above still
     // describe the source ray and segment. Direct ray queries leave -1.
     int sampleColumn = -1;
+    // Ordinal in the prepared scene (static followed by dynamic), no borrowed pointers.
+    std::uint32_t surfaceIndex = UINT32_MAX;
 };
 
 constexpr double rayParallelTolerance = 1e-9;

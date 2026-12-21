@@ -9,9 +9,17 @@ vertex Vertex vs(uint id [[vertex_id]], uint instance [[instance_id]], constant 
     float y=span.z+(id>>1);
     return {float4(x*b.pixel.x-1,1-y*b.pixel.y,0,1),span.w};
 }
-struct Frame { float4 screen, camera, heights; uint4 floorTile, ceilingTile; };
+struct Frame { float4 screen, camera, heights; uint4 floorTile, ceilingTile;
+#ifdef VORTEX_RADIANCE
+    float4 grid, extent;
+#endif
+};
 struct Pixel { float4 color [[color(0)]]; float depth [[depth(any)]]; };
-fragment Pixel fs(Vertex v [[stage_in]], constant Frame& f [[buffer(0)]], texture2d<float> atlas [[texture(0)]]) {
+fragment Pixel fs(Vertex v [[stage_in]], constant Frame& f [[buffer(0)]], texture2d<float> atlas [[texture(0)]]
+#ifdef VORTEX_RADIANCE
+    PROBE_BIND
+#endif
+) {
     float4 pos=v.pos;
     float offset = pos.y-f.screen.y;
     float elevation = offset < 0 ? f.heights.y : f.heights.x;
@@ -38,5 +46,17 @@ fragment Pixel fs(Vertex v [[stage_in]], constant Frame& f [[buffer(0)]], textur
     if (wrapped.y==size.y-1 && error.y<0 && -error.y<seam.y) texel.y=0;
     float4 color=atlas.read(tile.xy+texel);
     if (v.gain!=255) color.rgb=float3(uint3(round(color.rgb*255))*v.gain/255u)/255;
+#ifdef VORTEX_RADIANCE
+    float2 cell = (f.grid.xy+ray*(elevation/abs(offset)))*f.grid.z;
+    if (all(cell>=0) && all(cell<f.extent.xy)) {
+        uint2 ij = uint2(cell);
+        uint face = 2*(ij.y*uint(f.extent.x)+ij.x)+(offset<0 ? 1u : 0u);
+        float2 at = cell-float2(ij);
+        if (offset<0) at.y=1-at.y;
+        float peak=offset<0 ? f.extent.w : f.extent.z;
+        if (peak==0 || round(max(color.r,max(color.g,color.b))*255)<peak)
+            color.rgb = illuminate(PROBE_DATA color.rgb,face,at,f.grid.w>0);
+    }
+#endif
     return {color,1/(1+distance)};
 }

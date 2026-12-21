@@ -1,4 +1,5 @@
 #include "vortex/render/first_person/scene_renderer.h"
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include "../worker_pool.h"
 #include "decals/decal_pass.h"
@@ -219,6 +220,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     if (p.width <= 0 || p.height <= 0) return false;
 
     const bool elevated = regions && regions->elevations;
+    if (view.radiance && (regions || style.maskedWalls || view.wallBase || view.wallRows)) return false;
     if (!elevated && style.maskedWalls && style.maskedWalls->bands) return false;
     const bool requiresDepth = elevated || style.layerCount != 0 || style.maskedWalls;
     const bool requiresDecals = style.decals && !style.decals->empty() && style.decalMaterialCount;
@@ -262,6 +264,8 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         VORTEX_MEASURE(Setup);
         buffers.wallCoverage.assign(std::size_t(p.width), {p.height, 0});
     }
+    buffers.wallLight.clear();
+    if (view.radiance && requiresDecals) buffers.wallLight.resize(p.width);
     if (requiresDecals) {
         buffers.wallDepthColumns.assign(std::size_t(p.width),
             std::numeric_limits<double>::infinity());
@@ -279,6 +283,17 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
                                        projected, material.texture, material.textureX, material.color, nullptr,
                                        view.wallAttenuation,wallLightGain(view,column,hit));
         }();
+        if (view.radiance && rows.first < rows.second && hit.surfaceIndex != UINT32_MAX) {
+            const auto& light = *view.radiance;
+            const auto coord = light.wall(view.scene, hit);
+            const auto scale = 1. / (projected.unclippedBottom - projected.unclippedTop);
+            if (requiresDecals) buffers.wallLight[column] = {coord.face, coord.u, projected.unclippedTop, scale};
+            for (int y = rows.first; y < rows.second; ++y) {
+                auto& pixel = pixels[std::size_t(y) * p.width + column];
+                const auto v = 1 - (y + .5 - projected.unclippedTop) * scale;
+                pixel = light.resolve(pixel, light.map().radiance(coord.face, coord.u, v));
+            }
+        }
         if (requiresDepth) {
             VORTEX_MEASURE(Depth);
             depth[column] = hit.distance;
@@ -313,7 +328,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         VORTEX_MEASURE(Planes);
         const Sample<Timed> sample(timing, Stage::Planes);
         const planes::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
-                                            view.wallHeight, view.light, view.lightField};
+                                            view.wallHeight, view.light, view.lightField, view.radiance};
         const bool ok = planes::renderPass(pixels, view.camera, projection, style.planes, regions,
                                            style.planeRepeat, elevated ? nullptr : &buffers.wallCoverage,
                                            pool, elevated ? depth.data() : nullptr);
@@ -324,7 +339,7 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
     if (requiresDecals) {
         decals::renderPass(view, *style.decals, style.decalMaterials,
                            style.decalMaterialCount, pixels,
-                           buffers.wallDepthColumns, buffers.wallCoverage, pool, &buffers.stains);
+                           buffers.wallDepthColumns, buffers.wallCoverage, pool, &buffers.stains,buffers.wallLight.data());
     }
     if (requiresDepth) {
         // Decals already consumed these immutable wall depths.
@@ -335,13 +350,14 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
         }
         if (!elevated && style.maskedWalls && !drawMaskedWalls(view, style, pixels, buffers, pool)) return false;
         VORTEX_MEASURE(Sprites);
-        const sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
+        sprites::Projection projection{p.width, p.height, view.planeAndSpriteFocal, p.eyeHeight,
                                              buffers.wallDepthColumns.data(), view.spriteReferenceHeight,
-                                             view.light, view.lightField};
+                                             view.light, view.lightField, view.radiance};
         for (std::size_t i = 0; i < style.layerCount; ++i) {
             const auto& layer = style.layers[i];
             if (!layer.bank || !layer.objects) continue;
             if (style.observeLayer) style.observeLayer(style.layerContext, i, false, pixels);
+            projection.radiance = layer.selfLit ? nullptr : view.radiance;
             sprites::renderPass(pixels, depth, *layer.bank, *layer.objects, view.camera, projection, pool);
             if (style.observeLayer) style.observeLayer(style.layerContext, i, true, pixels);
         }
@@ -450,7 +466,7 @@ bool RenderWorkers::applyFisheye(FisheyeEffect& effect,std::vector<std::uint32_t
 void RenderWorkers::composeDecals(const View& v,const std::vector<effects::Decal>& marks,
     const decals::Material* palette,std::size_t count,std::vector<std::uint32_t>& pixels,RenderBuffers& buffers) {
     decals::renderPass(v,marks,palette,count,pixels,buffers.wallDepthColumns,buffers.wallCoverage,
-                       pool_.get(),&buffers.stains);
+                       pool_.get(),&buffers.stains,nullptr);
 }
 
 bool RenderWorkers::render(const View& view, const SceneStyle& style,

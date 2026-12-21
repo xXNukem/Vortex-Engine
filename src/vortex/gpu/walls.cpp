@@ -5,6 +5,8 @@
 #include "shader_setup.h"
 #include "upload_instances.h"
 #include "walls_shaders.h"
+#include "lit_walls_shaders.h"
+#include <vortex/render/first_person/ray_lighting.h>
 
 #include <vortex/gpu/materials.h>
 
@@ -16,10 +18,19 @@
 
 namespace vortex::gpu {
 namespace {
-SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool prepared) {
+SDL_GPUShader* shader(SDL_GPUDevice* device, bool fragment, bool prepared, bool lit) {
     SDL_GPUShaderCreateInfo info{};
     info.num_samplers = fragment;
     info.num_uniform_buffers = !fragment;
+    if (lit) {
+        info.num_storage_buffers = fragment;
+#ifdef __APPLE__
+        return detail::createShader(device, fragment, info, lit_walls_metal);
+#else
+        return detail::createShader(device, fragment, info, lit_walls_vs_dxil, lit_walls_fs_dxil,
+                                    lit_walls_vs_spv, lit_walls_fs_spv);
+#endif
+    }
 #ifdef __APPLE__
     if (prepared) return detail::createShader(device, fragment, info, prepared_metal);
     return detail::createShader(device, fragment, info, walls_metal);
@@ -47,21 +58,24 @@ bool Walls::initializeVerticalSpans(SDL_GPUTextureFormat format) {
     return initializePipeline(format,true);
 }
 
-bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared) {
+bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared, bool lit) {
     if (pipeline_) return SDL_SetError("Wall pipeline already initialized");
-    auto* vs = shader(device_,false,prepared);
+    auto* vs = shader(device_,false,prepared,lit);
     if (!vs) return false;
-    auto* fs = shader(device_,true,prepared);
+    auto* fs = shader(device_,true,prepared,lit);
     if (fs) {
         SDL_GPUVertexBufferDescription buffer{0,sizeof(Column),SDL_GPU_VERTEXINPUTRATE_INSTANCE,0};
         SDL_GPUVertexAttribute attrs[] = {{0,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,0},
-            {1,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,16},{2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,32}};
+            {1,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,16},{2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,32},
+            {3,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,sizeof(Column)}};
         SDL_GPUColorTargetDescription color{};
         color.format = format;
         SDL_GPUGraphicsPipelineCreateInfo p{};
         p.vertex_shader = vs;
         p.fragment_shader = fs;
-        p.vertex_input_state = {&buffer,1,attrs,3};
+        lit_ = lit;
+        if (lit) buffer.pitch = sizeof(LitColumn);
+        p.vertex_input_state = {&buffer,1,attrs,lit ? 4u : 3u};
         SDL_GPUVertexAttribute spanAttrs[] = {{0,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,0},
                                               {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT4,16},
                                               {2,0,SDL_GPU_VERTEXELEMENTFORMAT_UINT2,32}};
@@ -143,6 +157,8 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
 bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const void* context,
                     std::vector<double>* spriteColumnDepth) {
     if (prepared_) return SDL_SetError("Expected standard wall pipeline");
+    if (lit_ != bool(view.radiance)) return SDL_SetError("Use SceneRenderer for spatial lighting");
+    litColumns_.clear();
     columns_.clear();
     int w = view.projection.width, h = view.projection.height;
     if (!resolve || w <= 0 || h <= 0 || size_t(w) > UINT32_MAX/sizeof(Column))
@@ -169,9 +185,18 @@ bool Walls::appendWall(const first_person::View& view, int x, const RayHit& hit,
     if (t.x < 0 || t.firstRow < 0 || t.rows <= 0) return SDL_SetError("Invalid wall texel range");
     const double shade = distanceShade(p.depth, view.wallAttenuation);
     const int lightScale = wallLightScale(shade, first_person::wallLightGain(view, x, hit));
+    const auto first = columns_.size();
     appendColumn({float(x), float(begin), float(end), float(1 / (1 + hit.distance)), float(p.unclippedTop),
                   float(t.rows / (p.unclippedBottom - p.unclippedTop)), float(shade),
                   float(t.x), float(t.firstRow), float(t.rows), float(lightScale)}, p);
+    if (lit_) {
+        const auto coord = view.radiance->wall(view.scene, hit);
+        // The inverse projected height is positive. Its sign selects the response.
+        const auto scale = float((view.radiance->exposure() ? -1. : 1.) /
+                                 (p.unclippedBottom - p.unclippedTop));
+        for (auto k = first; k < columns_.size(); ++k)
+            litColumns_.push_back({columns_[k],float(coord.face),float(coord.u),scale});
+    }
     return true;
 }
 
@@ -237,6 +262,7 @@ bool Walls::prepareVerticalSpans(int width, int height, const first_person::Colu
 }
 
 size_t Walls::uploadBytes() const {
+    if (lit_) return litColumns_.size()*sizeof(LitColumn);
     return prepared_ ? spans_.size()*sizeof(SpanInstance) : columns_.size()*sizeof(Column);
 }
 
@@ -244,11 +270,12 @@ bool Walls::upload(SDL_GPUCommandBuffer* cmd) {
     const auto bytes = uploadBytes();
     if (bytes > UINT32_MAX) return SDL_SetError("Wall instance buffer exceeds device range");
     const void* data=prepared_ ? static_cast<const void*>(spans_.data()) : columns_.data();
+    if (lit_) data = litColumns_.data();
     return detail::uploadInstances(device_, cmd, transfer_, instances_, capacity_, data, Uint32(bytes));
 }
 
 void Walls::draw(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, SDL_GPUTextureSamplerBinding atlas) const {
     const auto count=prepared_ ? spans_.size() : columns_.size();
-    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, count);
+    detail::drawInstances(cmd, pass, pipeline_, instances_, viewport_, atlas, count, probes_);
 }
 }

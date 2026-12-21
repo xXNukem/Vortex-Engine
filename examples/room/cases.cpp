@@ -1,4 +1,5 @@
 #include "field_scene.h"
+#include <vortex/render/first_person/ray_lighting.h>
 #include "grid_scene.h"
 #include "light_reference.h"
 #include "light_scene.h"
@@ -427,6 +428,33 @@ void fieldCase() {
         require(pixels==fieldReference(step,false),"field RGB geometry");
         require(scene.indexed.cpu()==fieldReference(step,true),"field indexed geometry");
     }
+    vortex::first_person::RayLighting field(scene.geometry,2,1,.25);
+    vortex::lighting::Light lamp;
+    lamp.id = 1;
+    lamp.position = {4.5,1,1};
+    lamp.radius = 4;
+    lamp.color = {1,0,0};
+    field.update(scene.geometry,{lamp},0);
+    scene.view.radiance = &field;
+    const auto original = pixels;
+    require(vortex::first_person::render(scene.view,scene.style,pixels,buffers) && pixels != original,
+            "spatial RGB in a segment scene");
+    vortex::first_person::RayLighting::Options options;
+    options.ambient = vortex::lighting::Color{.25f,.25f,.25f};
+    options.occluders.push_back({{4,0},{4,2}});
+    vortex::first_person::RayLighting exposed(scene.geometry,2,1,.25,options);
+    exposed.setCasters(scene.style.layers,scene.style.layerCount);
+    exposed.update(scene.geometry,{lamp},0);
+    scene.view.radiance = &exposed;
+    const auto additive = pixels;
+    require(vortex::first_person::render(scene.view,scene.style,pixels,buffers) && pixels != additive,
+            "exposure in a segment scene");
+    const auto previous = exposed.map().revision;
+    exposed.setPlaneEmission(true,172);
+    exposed.setAmbient({.05f,.06f,.08f});
+    exposed.update(scene.geometry,{lamp},0,nullptr,true);
+    require(exposed.map().revision != previous && !exposed.field().stats().rays,
+            "changing ambient with cached visibility");
 }
 void layersCase() {
     vortex::IndexedLayers layers(2);

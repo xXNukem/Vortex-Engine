@@ -1,5 +1,6 @@
 #pragma once
 #include "vortex/core/graphics/cell_light.h"
+#include "vortex/core/graphics/indexed_radiance.h"
 
 #include "vortex/render/first_person/camera_pose.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
@@ -7,6 +8,8 @@
 #include <cstdint>
 #include <optional>
 #include <vector>
+
+namespace vortex::first_person { class RayLighting; }
 
 namespace vortex::sprites {
 
@@ -21,6 +24,12 @@ struct Projection {
     // overrides the single light. Neither changes material residency.
     const CellLight* light=nullptr;
     const IndexedLightField* lightField=nullptr;
+    // Optional incident RGB for standard full-height scenes. Borrow through draw.
+    const first_person::RayLighting* radiance = nullptr;
+    // Packed incident RGB above the original intensity byte.
+    std::uint32_t gain(const Instance&) const;
+    // Incident RGB at three heights in source-row order. Borrow through draw.
+    IndexedBillboardLight vertical(const Instance&, const Image&) const;
     SceneLighting lighting() const { return {light,lightField}; }
 };
 

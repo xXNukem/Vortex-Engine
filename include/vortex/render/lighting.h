@@ -11,6 +11,9 @@ struct Surface {
     Response response;
     std::optional<Color> ambient;
     bool billboard = false; // use fixed centre, never cast a rotating silhouette
+    // Axis-aligned XY receivers with opaque vertical partitions. Exclude
+    // probes whose bilinear footprint straddles a partition.
+    bool guardXY = false;
 };
 struct Settings {
     Color ambient{.16f, .16f, .2f};
@@ -25,6 +28,8 @@ struct Settings {
     std::optional<std::uint64_t> fixedRevision;
     const Environment* environment{};
     bool indirectOnly{}, occlusionOnly{};
+    // Reserve all receiver probes even in darkness for incremental source motion.
+    bool stableLayout{};
 };
 struct Statistics {
     std::size_t rays{}, hits{}, misses{}, pending{}, bytes{}, influencing{}, transferred{};

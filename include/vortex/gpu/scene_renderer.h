@@ -37,6 +37,7 @@ public:
                            PlaneTile background = {});
     // Changes only after replacing the resident sprite bank set.
     std::uint64_t spriteAtlasGeneration() const { return atlasGeneration_; }
+    SurfaceEffectStats paintStats() const { return paint.stats(); }
     void clearPaint() { paint.clear(); }
     SDL_GPUTexture* colorTarget() const { return worldColor; }
 private:
@@ -53,6 +54,8 @@ private:
     bool prepareLayers(const first_person::SceneStyle&);
     SDL_GPUDevice* device;
     SDL_GPUTextureFormat format;
+    struct Lighting;
+    std::unique_ptr<Lighting> lighting;
     Walls walls{device};
     Planes planes{device};
     SurfaceEffects paint{device};

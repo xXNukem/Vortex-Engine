@@ -60,8 +60,8 @@ std::optional<SegmentHit> intersectPreparedRay(const PreparedRaySurface& surface
     return hit;
 }
 
-void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface& wall,
-                     const SegmentHit& intersection)
+static void considerIndexedHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface& wall,
+                               const SegmentHit& intersection, std::uint32_t index)
 {
     const bool coincident = std::isfinite(hit.distance) &&
         std::abs(intersection.distance - hit.distance) <=
@@ -69,9 +69,14 @@ void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface
     if (coincident ? (wall.facesCamera && !hitFacesCamera)
                    : intersection.distance < hit.distance) {
         hit = {intersection.distance, wall.material, intersection.position, 1.,
-               surfacePoint(wall,intersection.position)};
+               surfacePoint(wall,intersection.position), -1, index};
         hitFacesCamera = wall.facesCamera;
     }
+}
+
+void considerWallHit(RayHit& hit, bool& hitFacesCamera, const PreparedRaySurface& wall,
+                     const SegmentHit& intersection) {
+    considerIndexedHit(hit, hitFacesCamera, wall, intersection, UINT32_MAX);
 }
 
 RayHit castDynamicSurfaces(const PreparedRayScene& scene, Point direction, RayHit hit)
@@ -81,7 +86,8 @@ RayHit castDynamicSurfaces(const PreparedRayScene& scene, Point direction, RayHi
         SegmentHit intersection;
         if (intersect(surface, direction, intersection) && intersection.distance < hit.distance)
             hit = {intersection.distance, surface.material, intersection.position,
-                   surface.textureSpan, surfacePoint(surface, intersection.position)};
+                   surface.textureSpan, surfacePoint(surface, intersection.position), -1,
+                   std::uint32_t(scene.walls.size() + (&surface - scene.dynamicSurfaces.data()))};
     }
     return hit;
 }
@@ -93,7 +99,7 @@ RayHit castPreparedSceneRay(const PreparedRayScene& scene, Point direction)
     for (const auto& wall : scene.walls) {
         SegmentHit intersection;
         if (intersect(wall, direction, intersection))
-            considerWallHit(hit, hitFacesCamera, wall, intersection);
+            considerIndexedHit(hit, hitFacesCamera, wall, intersection, std::uint32_t(&wall - scene.walls.data()));
     }
     return castDynamicSurfaces(scene, direction, hit);
 }
@@ -234,7 +240,7 @@ RayHit StaticRayGrid::castWithScratch(const PreparedRayScene& scene, Point camer
     for (std::size_t block = 0; block < hitMasks_.size(); ++block) {
         for (auto bits = scratch.hitMasks[block]; bits; bits &= bits - 1) {
             const auto id = block * 64 + firstBit(bits);
-            considerWallHit(hit, hitFacesCamera, walls[id], scratch.intersections[id]);
+            considerIndexedHit(hit, hitFacesCamera, walls[id], scratch.intersections[id], id);
         }
     }
     return castDynamicSurfaces(scene, direction, hit);

@@ -20,6 +20,10 @@ Vertex vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
 cbuffer Frame : register(b0,space3) {
     float4 screen, camera, heights;
     uint4 floorTile, ceilingTile;
+#ifdef VORTEX_RADIANCE
+    float4 grid, extent;
+#endif
+
 };
 #ifdef __spirv__
 [[vk::combinedImageSampler]]
@@ -60,6 +64,18 @@ Pixel fs(Vertex v) {
     Pixel p;
     p.color = atlas.SampleLevel(nearestSampler,(tile.xy+texel+0.5)/float2(w,h),0);
     if (v.gain!=255) p.color.rgb=float3(uint3(round(p.color.rgb*255))*v.gain/255u)/255;
+#ifdef VORTEX_RADIANCE
+    float2 cell = (grid.xy+ray*(elevation/abs(offset)))*grid.z;
+    if (all(cell>=0) && all(cell<extent.xy)) {
+        uint2 ij = uint2(cell);
+        uint face = 2*(ij.y*uint(extent.x)+ij.x)+(offset<0 ? 1u : 0u);
+        float2 at = cell-float2(ij);
+        if (offset<0) at.y=1-at.y;
+        float peak=offset<0 ? extent.w : extent.z;
+        if (peak==0 || round(max(p.color.r,max(p.color.g,p.color.b))*255)<peak)
+            p.color.rgb = illuminate(PROBE_DATA p.color.rgb,face,at,grid.w>0);
+    }
+#endif
     p.depth = 1/(1+distance);
     return p;
 }

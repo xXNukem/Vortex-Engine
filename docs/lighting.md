@@ -51,13 +51,71 @@ Use finite CCW quads with the visible winding of each face. Submit both windings
 
 Increment scene revision on any change to positions, winding, moving leaves, masks, atlas or per-tag policy. Increment fixed revision if the static subset, its tags, policies or mask data changed. Omit the fixed revision if the caller cannot make this guarantee. The split median trees can then retain the entire static index across moving updates. The per-emitter cache associates a receiver geometry fingerprint with relevant blocker geometry, opacity pattern, mask UVs and filter. RGB-only texture changes leave visibility reusable. Moving a source re-evaluates its affected patches. Moving geometry also triggers conservative candidate tests. A receiver can cover a larger area than the directly visible shadow. Energy, time tracks and level ambient never require new occlusion calculations on a settled map. Spacing, falloff and spread currently invalidate spatial coefficients.
 
+With a stable layout, a lower bound from the emitter aperture to each receiver rejects unreachable patches before allocating coefficients. Compact layouts retain their original receiver set. The field gathers front-facing blockers in source range once per emitter, sorts them in face order and intersects that list with each receiver path. The probe segment box skips disjoint triangles after checking the interpolation guard. The guard can still cover a wider area than the centre ray.
+
+If only shadow geometry changes in a settled incremental layout, unmoved sources in the affected region recheck their existing contribution keys in place. Receiver offsets, contribution order and unchanged sample arrays remain valid. Changed receiver geometry, changed source reach, pending work and work budgets keep their normal collection paths. The [ray tests](../tests/vortex/ray_lighting.cpp) compare moving cutouts with a fresh field while one source changes energy and a second orbits them. These are private changes to Render. The public contract and ABI remain unchanged.
+
 The synchronous update groups probe rows over RenderWorkers, then combines affected receivers. It never schedules asynchronous publication. With a nonzero work allowance, omitted patches are reconsidered from current inputs next call. Old results cannot arrive after a newer edit. A patch is indivisible, so the first patch can exceed the allowance. Pending mode marks incomplete receivers orange. Other diagnostics expose incident color, isolation and visibility weighted by spatial gain. Statistics count scheduled samples including area taps, cache reuse, fresh patches, remaining patches, coefficient/map bytes and published byte ranges. They do not measure actual triangle hits, heap overhead, driver allocation or presentation.
 
 Probes use the requested world spacing with at most 1025 samples on either quad axis. Use tiled receivers for very large surfaces. Thin patterns below the spacing may alias or blur. Compare against direct `transmission` queries and choose denser spacing when needed. Storage is proportional to the affected receiver patches for each emitter. The default 128 MiB limit applies separately to coefficient storage and the packed map. Dead entries are retired on rebuild. A request over budget throws, invalidates the partial calculation and permits retry with a different spacing or budget. No persistent light cache or offline bake step is required.
 
 The packed map holds a two-word offset and extent per face followed by RGBA gain words. The CPU and the GPU fragment shader bilinearly sample the map in receiver coordinates independent of UV repetition. A second resident storage buffer receives dirty ranges. Topology changes that repack the map, skipped revisions and buffer growth use full uploads. The GPU rasterizes the scene. The Metal and HLSL paths share the projection pass and the existing SDL shader generation machinery. Readback is only used by capture tests.
 
-## Legacy and indexed integration
+## Full-height ray scenes
+
+Use [RayLighting](../include/vortex/render/first_person/ray_lighting.h) with opaque segments and a single floor and ceiling. This option uses the same `lighting::Field`, `Light` and `Map` as Perspective. Rebuild consumers against ABI 4. In particular, `View`, sprite, projection and GPU pass layouts have changed. The default `View::radiance` is null.
+
+```cpp
+// Construct once for the lifetime of the static world, in its own units.
+vortex::first_person::RayLighting lights(view.scene, view.wallHeight, tileSize, spacing);
+
+// Update after preparing the view and before dispatching either renderer.
+lights.update(view.scene, sources, seconds, workers);
+view.radiance = &lights;
+```
+
+The [adapter](../src/vortex/render/first_person/ray_lighting.cpp) builds two opposite receivers per segment and tiles the XY bounds of the static geometry. Z runs from zero to wall height. The atlas has floor and ceiling pairs first, then fixed wall pairs, optional fixed occluders, moving wall pairs and optional shadow-only sprite quads. The winning `RayHit::surfaceIndex` and fractional segment position select the receiver in indexed and linear ray queries. Maintain fixed order and coordinates. Reconstruct the adapter on replacement of the static world. Moving segments follow the current prepared endpoints. A change to either endpoint invalidates affected dependencies even when the light list is unchanged. Set the optional final argument of `update` only if geometry and evaluated energy of every source are unchanged, including animation and lifetime. Finish all reads before updating again.
+
+`Settings::stableLayout` reserves probes on all receivers to keep incremental updates local without a diffuse environment. The grid is limited to 262144 tiles and the field cache has its own byte budget. Choose a tile pitch and spacing suitable for world scale. `Surface::guardXY` is for axis-aligned XY receivers crossed by opaque vertical segments. It rejects a sample when its bilinear footprint crosses the partition inside the tile. This conservative guard can darken a narrow border. Generic perspective materials keep the default disabled. Points use the field visibility trace directly.
+
+The four-argument constructor uses the additive RGB response of `SpanLight`. For exposure and optional extra geometry, pass a fifth argument.
+
+```cpp
+vortex::first_person::RayLighting::Options options;
+options.ambient = vortex::lighting::Color{.25f, .25f, .25f};
+options.occluders.push_back({{3, 3.8}, {3, 4.2}});
+vortex::first_person::RayLighting lit(view.scene, view.wallHeight, tileSize, spacing, options);
+```
+
+A supplied ambient colour selects the existing exposure curve, including when all three channels are zero. The field combines this incident floor and local contributions. Gain 128 reproduces the base channel and 64 halves it. Call `resolve` for the configured response. The static `apply` keeps additive semantics for raw RGB. Both renderers preserve self-lit instances. The shared [GPU response](../src/vortex/gpu/light_response.inc) is also used by the indexed overlay. No extra storage binding is needed for exposure.
+
+Call `RayLighting::setAmbient(color)` between draws, after all readers finish. The adapter copies the RGB value and rejects nonfinite channels or values outside [0,1] with `std::invalid_argument`. A changed value takes effect on the next `update` even with `sourcesUnchanged` set. It preserves the response selected at construction, the map identity and cached visibility. Repeating the current value leaves a clean map untouched.
+
+The stationary segments in `Options::occluders` are finite, nondegenerate segments spanning the full height. They cast from both sides without receiving, contributing to the XY bounds, changing ray hits or taking part in collision. Use `wall()` to resolve moving faces. The [regression](../tests/vortex/ray_lighting.cpp) checks the shadow on a leaf, wall, floor, ceiling and billboard, a partial opening and zero new rays for power or hue changes. Retain the same source ID and geometry at zero energy to preserve visibility coefficients.
+
+### Sprite masks and lit receivers
+
+The ray adapter accepts world-aligned shadow casters independently of the visible layers. Rebuild consumers with ABI 5. The public image, instance and render state layouts changed.
+
+```cpp
+vortex::first_person::SpriteLayer casters[] = {{&bank, &instances}};
+lit.setCasters(casters, 1);
+lit.setPlaneEmission(true, 180);
+lit.update(view.scene, sources, seconds, workers);
+view.radiance = &lit;
+```
+
+Call `setCasters` before updating changed layers. It copies poses and opacity, with no retained borrow. Call `setCasters(nullptr, 0)` to clear. Each instance contributes two crossed, two-sided finite planes using the image anchor, dimensions, flips and `shadowYaw` in world radians. Occlusion follows the source mask independently of view rotation. These planes approximate a solid silhouette. They do not participate in camera hits, collision or colour reception. Wall impacts are excluded. Submit solid layers only. A nonempty `Image::shadowMask` overrides the visual indices for shadows and must have the same size, with zero for holes. This permits an animated overlay on a fixed support. Use bank revision APIs when updating image contents. Attach the same `lit.atlas()` to visibility queries on `lit.field()`.
+
+The adapter caches opacity by bank identity, image slot and revision. A pure colour change leaves the caster geometry intact. The XY footprint guard applies to untextured partitions. Masked faces use the actual segment intersection and texture coverage, including near a plane probe. Moving shadow-only faces retain the single-word layout when receiver order is stable. The field checks the old and new mask boxes separately up to 128 boxes and uses their conservative union beyond that limit. Rectangular source reach accounts for each world-axis projection of the aperture plus the radius. Energy, hue and ambient changes can reuse spatial coefficients.
+
+Ordinary lit sprites sample the field at 6%, 50% and 94% of the source height with world Z clamped to the scene. `SpanLight` interpolates the two spans by texture row. Both backends use the same prepared gains. The GPU appends the extra four words only for lit data. Set `SpriteLayer::selfLit` or `sprites::Instance::selfLit` for an entirely emissive image. Use `Instance::emissionPeak` for a bright subset. `setPlaneEmission(ceiling, peak)` controls a plane independently. Zero disables the threshold. A channel at or above the threshold preserves the base texel. These controls describe material response only. Supply a separate `Light` for energy delivered to nearby receivers.
+
+Surface marks use the winning wall face and UV or the world plane XY, including in the staged CPU pass. Cache straight ink for lit persistent paint. Apply the same receiver gain before premultiplication and compositing. Changes in illumination leave the stored paint untouched. GPU `SurfaceEffects` binds the resident map to the lit paint variant. Its two rows of per-column data hold depth and receiver coordinates respectively. The receiver offset stays equal to the original depth count even when the previous view was cached. `SceneRenderer::paintStats()` exposes upload counters. The [GPU residency regression](../tests/vortex/scene_residency.cpp) checks that a stationary view with changed ambient sends no ink, palette or column data. Unlit material paths retain their existing cache format and shader. Wall coverage, depth, paint order, lens distortion and overlays retain their existing owners. Masked layers, regional planes and custom wall bases or row callbacks are rejected with ray radiance. Keep the adapter attached only to the matching prepared view. GPU wall, plane and paint variants are created on demand. A new identity or skipped revision sends a full map. Consecutive revisions patch changed word ranges with the same [resident buffer](../src/vortex/gpu/resident_buffer.h) used for Perspective. Publication follows successful submission.
+
+[Ray lighting tests](../tests/vortex/ray_lighting.cpp) cover a sliding opening, a diagonal cutting a tile, unchanged and removed sources, cold reconstruction, serial and worker identity, self-lit sprites, interpolated gains, masked movement and transparency, persistent paint exposure, coverage and depth. The [installed example](../examples/room/cases.cpp) also consumes the public API.
+
+## Intensity-only clients
 
 The ordinary ray and regional renderers retain `SceneLighting`, `CellLight` and `IndexedLightField`. To feed an intensity-only client call `Field::slice` after update with the matching atlas, a Z plane, sample pitch in world units, unit conversion and optional Y reflection. Bind the resulting owned byte grid to `View::lightField` or adapt it to the host's supported shade selectors. The planar snapshot uses the current sources and 3D blockers, global ambient and luma coefficients 0.2126, 0.7152 and 0.0722. It omits surface-specific response and vertical variation at the destination. The grid outside the computed extent uses ambient. A slice larger than 16,777,216 cells is rejected. Never apply both a converted exposure and the full RGB map to the same scene. Composite HUD and presentation overlays afterward.
 
@@ -67,7 +125,7 @@ Build with `VORTEX_BUILD_RENDER_BENCHMARK=ON` to run `vortex_lighting_benchmark`
 
 ### Dynamic receivers and visibility reuse
 
-A caller that retains the immutable batch can supply Settings::fixedRevision and advance the scene revision for new moving batches. Field compares the ordered mask identities of moving occluders. Each identity includes orientation, transmission and, for cutouts, texture coverage and UVs. Moving billboards receive light at their centre and contribute no mask.
+A caller that retains the immutable batch can supply Settings::fixedRevision and advance the scene revision for new moving batches. Field compares the ordered mask identities of moving occluders. Each identity includes orientation, transmission and, for cutouts, texture coverage and UVs. The generic perspective billboard policy receives light at the centre and contributes no mask. The ray adapter can submit separate finite masked faces as described above.
 
 For each changed mask, the field accumulates a conservative box covering both its previous and current bounds. An unchanged light outside this box with a matching receiver and completed sample array can reuse the contribution without another blocker traversal or sort. A new light, moved light, new face, pending work, changed sampling or a new static batch takes the normal dependency path. A changed order can enlarge the box. It cannot narrow the affected set. This optimization does not change atlas sampling, visibility tests, probe spacing or shading.
 

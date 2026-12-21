@@ -55,6 +55,11 @@ public:
     size_t uploadBytes() const;
 private:
     struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows, lightScale; };
+    friend class SceneRenderer;
+    friend class SurfaceEffects;
+    struct LitColumn { Column base; float face, u, inverseHeight; };
+    std::vector<LitColumn> litColumns_;
+    bool lit_{};
     struct BoundarySample { int y,row; };
     struct ColumnSampling {
         double top{},height{};
@@ -66,7 +71,8 @@ private:
     bool appendWall(const first_person::View&, int x, const RayHit&, const ProjectedColumn&,
                     WallTexels, int begin, int end);
     std::vector<ColumnSampling> sampling_;
-    bool initializePipeline(SDL_GPUTextureFormat format, bool prepared);
+    bool initializePipeline(SDL_GPUTextureFormat format, bool prepared, bool lit = false);
+    SDL_GPUBuffer* probes_{}; // Owned and committed by SceneRenderer.
     struct SpanInstance { Uint32 x, begin, end, reverse, base, phase, step, divisor; SpanLight light; };
     std::vector<SpanInstance> spans_;
     bool prepared_{};
