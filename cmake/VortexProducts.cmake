@@ -1,4 +1,7 @@
 if(DEFINED product)
+    if(DEFINED identity_file)
+        file(READ "${identity_file}" identity)
+    endif()
     file(SHA256 "${product}" hash)
     get_filename_component(name "${product}" NAME)
     file(WRITE "${product}.identity" "${identity}\n${hash}  ${name}\n")

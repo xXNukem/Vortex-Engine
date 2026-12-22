@@ -173,7 +173,10 @@ function(vortex_record_product target)
             list(APPEND files "$<TARGET_FILE:${dependency}>")
         endif()
     endforeach()
+    # Nested cmd.exe invocations in Ninja can interpret the pipes as commands.
+    set(record "${CMAKE_CURRENT_BINARY_DIR}/${target}-$<CONFIG>.identity.in")
+    file(GENERATE OUTPUT "${record}" CONTENT "${source}|${variant}|$<CONFIG>")
     add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" "-Dfiles=${files}"
-        "-Dproduct=$<TARGET_FILE:${target}>" "-Didentity=${source}|${variant}|$<CONFIG>"
+        "-Dproduct=$<TARGET_FILE:${target}>" "-Didentity_file=${record}"
         -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/VortexProducts.cmake" VERBATIM)
 endfunction()

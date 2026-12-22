@@ -696,9 +696,48 @@ bool regionalPlanes(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
         atlas.invalidate();
         pairs[0]={{&tile},{&tile}};
         if (!frame()) return false;
+        if (size==13) {
+            // Both rows project Y=-3, hence floor(-3*11/4)=-9, row 2.
+            if (pixels[3*9+7]!=0x000296ff || pixels[5*9+7]!=0x000296ff)
+                return SDL_SetError("Incorrect negative plane repeat");
+            // Repeat the odd tile through both global plane pipelines.
+            const PlaneBank bank{{},{},&tile,&tile};
+            const auto draw=[&](const fp::View& v,double period) {
+                auto global=style;
+                global.planeRepeat=period;
+                auto reference=global;
+                reference.planes=&bank;
+                return fp::render(v,reference,pixels,buffers) &&
+                       atlas.renderSurfaces(renderer,v,global,pairs[0],{1,0}) &&
+                       compareFrame(device,renderer.colorTarget(),transfer,v.projection.width,v.projection.height,pixels);
+            };
+            // Large, exactly representable indices. The last column
+            // projects to -4*11*262144+4 and must sample row 4.
+            fp::View farView{{0,4./262144,0},{9,3,1,0,1.125,4,11},22,4,scene};
+            if (!draw(farView,11./262144)) return false;
+            if (pixels[8]!=0x000496ff || pixels[26]!=0x000496ff)
+                return SDL_SetError("Incorrect distant plane repeat");
+            farView.camera={};
+            if (!draw(farView,0x1p-30)) return false; // Whole repeats beyond UINT32_MAX.
+            farView.camera={0x1p34+.25,-0x1p34,0};
+            if (!draw(farView,4)) return false;
+            PreparedRayScene room;
+            room.walls.push_back(prepareRaySurface({-8,-8},{-8,8},{},0,16));
+            room.walls.push_back(prepareRaySurface({8,8},{8,-8},{},0,16));
+            fp::View lit{{},view.projection,2,4,room};
+            fp::RayLighting::Options options;
+            options.ambient=lighting::Color{.5f,.5f,.5f};
+            fp::RayLighting field(room,2,4,1,options);
+            lit.radiance=&field;
+            field.update(room,{},0);
+            if (!draw(lit,4)) return false;
+            field.setAmbient({.25f,.5f,.125f});
+            field.update(room,{},0);
+            if (!draw(lit,4)) return false;
+        }
         const auto generation=atlas.atlasGeneration();
         view.camera.x=0.25;
-        if (!frame() || atlas.atlasGeneration()!=generation) return false;
+        if (!frame() || !frame(.5) || atlas.atlasGeneration()!=generation) return false;
     }
     Texture invalid;
     pairs[0].floor.texture=&invalid;

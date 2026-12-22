@@ -52,13 +52,18 @@ Pixel fs(Vertex v) {
     float2 edge = round(numerator/denominator);
     float2 error = mad(-edge,denominator,numerator);
     float2 index = edge+(step(float2(0,0),error)-1);
-    float2 wrapped = fmod(index,size);
-    if (wrapped.x<0) wrapped.x+=size.x;
-    if (wrapped.y<0) wrapped.y+=size.y;
+    // DXIL fmod can turn whole texels into fractions (e.g. -9 mod 11).
+    // Use unsigned remainders for both signs. Only extreme projections
+    // outside the uint range need floating-point reduction first.
+    float2 magnitude = abs(index);
+    if (magnitude.x>=4294967296.) magnitude.x=round(fmod(magnitude.x,size.x));
+    if (magnitude.y>=4294967296.) magnitude.y=round(fmod(magnitude.y,size.y));
+    uint2 texel = uint2(magnitude) % tile.zw;
+    if (index.x<0 && texel.x!=0) texel.x=tile.z-texel.x;
+    if (index.y<0 && texel.y!=0) texel.y=tile.w-texel.y;
     float2 seam = heights.z*denominator*size;
-    uint2 texel = uint2(wrapped);
-    if (wrapped.x==size.x-1 && error.x<0 && -error.x<seam.x) texel.x=0;
-    if (wrapped.y==size.y-1 && error.y<0 && -error.y<seam.y) texel.y=0;
+    if (texel.x==tile.z-1 && error.x<0 && -error.x<seam.x) texel.x=0;
+    if (texel.y==tile.w-1 && error.y<0 && -error.y<seam.y) texel.y=0;
     uint w,h;
     atlas.GetDimensions(w,h);
     Pixel p;

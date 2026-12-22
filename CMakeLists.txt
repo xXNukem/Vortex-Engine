@@ -47,7 +47,11 @@ foreach(input IN LISTS vortex_inputs)
 endforeach()
 string(SHA256 VORTEX_SOURCE_FINGERPRINT "${vortex_manifest}")
 set_property(TARGET vortex_cpu PROPERTY VORTEX_SOURCE_FINGERPRINT "${VORTEX_SOURCE_FINGERPRINT}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt" "${vortex_manifest}")
+# CONFIGURE supplies the last newline. Keep the installed bytes identical
+# to the LF-delimited string hashed above, including on Windows.
+string(REGEX REPLACE "\n$" "" vortex_manifest_body "${vortex_manifest}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt"
+    CONTENT "@vortex_manifest_body@" @ONLY NEWLINE_STYLE UNIX)
 # Source consumers need the same identity even when installation is disabled.
 vortex_toolchain_id(VORTEX_TOOLCHAIN)
 set(VORTEX_VARIANT "version=${PROJECT_VERSION}|api=2|abi=5|${VORTEX_TOOLCHAIN}|cpu=1")

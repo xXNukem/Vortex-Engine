@@ -62,15 +62,51 @@ The largest single-channel difference was 180 at a wrap. Each wall difference
 matched the GPU-002 row-sampling reconstruction. Readback is confined to the
 verification path.
 
-Native D3D12 and Vulkan execution remain pending. GPU plane coordinates use
-32-bit float; extreme distance-to-repeat ratios can lose more precision than
-these measured views.
+### Windows texel wrapping
+
+The ordinary and ray-lit HLSL variants share the same projection. Once the
+edge residual selects a whole texel, wrap its absolute index with unsigned
+integer remainder, then reflect nonzero remainders for negative coordinates.
+This keeps exact multiples at zero. Indices with magnitude at least 2^32
+undergo floating-point reduction before conversion. This keeps the lookup
+inside its tile. Binary32 projection already loses unit resolution beyond
+2^24, so an exact world-space result at extreme ratios is not guaranteed.
+The separate Metal source retains its native remainder operation.
+
+In `vortex_scene_residency`, the 9 × 9 regional view projects pixels (7,3)
+and (7,5) to Y = −3. The 13 × 11 tile repeats every four units, giving
+`floor(−3 × 11 / 4) = −9` and row 2. DXC lowered HLSL `fmod` to division,
+signed fractional extraction and multiplication. A diagnostic readback on
+D3D12 returned `0x3ffffff8` (1.9999990463) after sign correction at both
+pixels, truncating to row 1. Rounding fixes that pair but still selects row
+3 for the exactly representable index −8,650,748 whose remainder is 4.
+The regression compares all RGBA channels with CPU for both cases and
+also exercises large camera translations, lit global surfaces and fisheye.
+
+Windows x64, MSVC 19.52, GeForce RTX 4080, SDL 3.4.22. The strict residency
+comparison passed with D3D12 and Vulkan. A local offscreen run of the
+`--verify-planes` demo used the same four poses and sizes listed above.
+The original D3D12 shader failed its first comparison with 592,076 differing
+pixels. Both revised backends reported 20, 47, 62 and 5 differences
+respectively, all within the demo's existing projected boundary checks.
+Coverage and wall pixels agreed. These non-cardinal poses exercise a
+different precision contract from the exact residency test.
 
 ## Prepared horizontal spans
 
 Initialize a separate gpu::Planes owner with initializeHorizontalSpans. Submit HorizontalSpan records in painter's order using prepareHorizontalSpans. Rectangle coordinates address a persistent gpu::Materials atlas. Signed 16.16 UVs are relative to the supplied screen origin and wrap modulo 2^32 before extracting the integer texel and repeating within the tile. Clipping preserves this origin. An optional alternate rectangle uses its own UV progression when the primary texel has zero alpha. To retain an indexed mask through palette conversion, encode it explicitly in the atlas alpha channel. An empty alternate leaves all four primary channels intact.
 
 Upload outside the render pass, then call drawHorizontalSpans with the same atlas binding. Use a matching viewport and a linear RGBA8 target without depth; load existing color to preserve untouched pixels. Upload buffers persist across frames. The native GPU equivalence test is vortex_gpu_horizontal_spans.
+
+The HLSL path takes unsigned remainders of the magnitudes of the signed
+integer parts, then reflects nonzero results for negative coordinates.
+The full signed 16.16 domain fits this calculation. In frame 0 of
+`vortex_gpu_horizontal_spans`, pixel (41,8) selects alternate coordinates
+(53,−31) in a 7 × 5 tile at (9,1). The old signed remainder sequence
+compiled to SPIR-V `OpSRem` and sampled (13,1) on the Windows Vulkan device.
+The corrected shader samples (13,5), matching D3D12 and the independent CPU
+reference. Both backends passed all three frames including span reordering
+and clearing.
 
 ## Bounded RGB planes
 

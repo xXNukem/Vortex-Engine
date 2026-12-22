@@ -23,8 +23,12 @@ Texture2D atlas : register(t0,space2);
 SamplerState nearestSampler : register(s0,space2);
 float4 sampleTile(uint4 tile,uint4 uv,uint dx) {
     int2 coord=asint(uv.xy+dx*uv.zw)>>16;
-    int2 size=int2(tile.zw);
-    uint2 pixel=tile.xy+uint2((coord%size+size)%size);
+    // Keep negative coordinates out of SPIR-V signed remainder. The
+    // integer part of signed 16.16 always has a representable magnitude.
+    uint2 texel=uint2(abs(coord))%tile.zw;
+    if (coord.x<0 && texel.x!=0) texel.x=tile.z-texel.x;
+    if (coord.y<0 && texel.y!=0) texel.y=tile.w-texel.y;
+    uint2 pixel=tile.xy+texel;
     uint w,h;
     atlas.GetDimensions(w,h);
     return atlas.SampleLevel(nearestSampler,(float2(pixel)+0.5)/float2(w,h),0);

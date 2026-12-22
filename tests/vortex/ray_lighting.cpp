@@ -116,6 +116,35 @@ int main() try {
     projection.radiance = &exposed;
     sprites::Instance sprite{6,4,1,.5,0};
     require((projection.gain(sprite) >> 8) == ambient,"shadowed sprite gain");
+    // At x=3 the fixed post covers slopes [-.2,.2]. At x=4 the open
+    // doorway admits slopes (-.5,.5). The two-row image is centred at z.
+    const sprites::Image image{{1,2,{{50,50,50},{50,50,50}}},0,1,{1,1}};
+    for (auto* pool : {&workers, static_cast<RenderWorkers*>(nullptr)}) {
+        for (bool open : {true,false}) {
+            geometry = scene(open ? 1. : 0.);
+            exposed.update(geometry,{lamp},0,pool,true);
+            for (double x : {4.5,5.,6.,7.5}) {
+                for (double slope : {0.,-.1,.1,-.35,.35,-.65,.65}) {
+                    const double y = 4 + slope * (x-2);
+                    const bool lit = open && std::abs(slope) > .2 && std::abs(slope) < .5;
+                    const auto correct = [&](unsigned rgb) {
+                        return lit ? rgb > ambient && (rgb & 65535u) == (ambient & 65535u) : rgb == ambient;
+                    };
+                    for (double z : {.5,1.,1.5}) {
+                        const sprites::Instance actor{x,y,z,.5,0};
+                        const auto direct = exposed.point(x,y,z);
+                        const auto gain = projection.gain(actor);
+                        const auto rows = projection.vertical(actor,image);
+                        require(exposed.field().visible(lamp.position,{x,y,z},exposed.atlas()) == lit,
+                                "post and doorway visibility");
+                        require(correct(direct) && gain == ((direct << 8) | 255u),"sprite point and gain");
+                        require(rows.middle == direct && correct(rows.top) && correct(rows.bottom),
+                                "vertical sprite shadow");
+                    }
+                }
+            }
+        }
+    }
     sprite.selfLit = true;
     require(exposed.resolve(0x807060ff,projection.gain(sprite) >> 8) == 0x807060ff,"self-lit sprite");
     const auto initial = exposed.map().words;

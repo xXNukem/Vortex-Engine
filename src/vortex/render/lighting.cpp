@@ -31,6 +31,12 @@ struct Box {
                lo.z <= b.hi.z;
     }
 };
+// Build both corners from the endpoints. In an inlined point query MSVC
+// 19.52 can read the previous stack contents when expanding a one-point box.
+Box bounds(Vector a, Vector b) {
+    return {{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
+            {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}};
+}
 Box bounds(const Quad& q) {
     Box b{q.corners[0].position, q.corners[0].position};
     for (const auto& v : q.corners)
@@ -205,16 +211,14 @@ struct Index {
         build(faces, middle, end);
     }
     template <class Callback>
-    void visit(const Box& box, const Callback& visitFace, std::size_t id = 0) const {
-        if (nodes.empty() || !nodes[id].box.meets(box)) return;
+    bool visitWhile(const Box& box, const Callback& visitFace, std::size_t id = 0) const {
+        if (nodes.empty() || !nodes[id].box.meets(box)) return true;
         const auto& node = nodes[id];
-        if (node.right) {
-            visit(box, visitFace, id + 1);
-            visit(box, visitFace, node.right);
-        } else {
-            for (auto i = node.begin; i < node.end; ++i)
-                visitFace(order[i]);
-        }
+        if (node.right)
+            return visitWhile(box, visitFace, id + 1) && visitWhile(box, visitFace, node.right);
+        for (auto i = node.begin; i < node.end; ++i)
+            if (!visitFace(order[i])) return false;
+        return true;
     }
 };
 struct Contribution {
@@ -277,8 +281,7 @@ Color probe(const Face& face, const Patch& p, const std::vector<Face>& faces, co
         // Include the endpoint tolerance used by through(). A blocker can
         // still cut the wider interpolation footprint outside this segment.
         const auto end = at + ray.direction * 1e-7;
-        Box path{origin, origin};
-        path.add(end);
+        const auto path = bounds(origin, end);
         Color color = white;
         for (auto k : p.blockers) {
             const auto& b = faces[k];
@@ -328,9 +331,14 @@ struct Field::State {
     std::optional<Id> fixedRevision;
     Id selectionRevision{};
     std::size_t fixedCount{}, fixedMaterials{};
+    template <class Callback> void visitWhile(const Box& box, const Callback& callback) const {
+        if (index.visitWhile(box, callback)) actors.visitWhile(box, callback);
+    }
     template <class Callback> void visit(const Box& box, const Callback& callback) const {
-        index.visit(box, callback);
-        actors.visit(box, callback);
+        visitWhile(box, [&](std::size_t i) {
+            callback(i);
+            return true;
+        });
     }
     Map field;
     Statistics stats;
@@ -668,13 +676,15 @@ struct Field::State {
         if (affects) ++stats.influencing;
     }
     Color trace(Vector from, Vector to, const Catalog& atlas) const {
-        Box box{from, from};
-        box.add(to);
+        const auto box = bounds(from, to);
+        const spatial::Ray segment{from, to - from};
         Color value = white;
-        visit(box, [&](std::size_t i) {
+        visitWhile(box, [&](std::size_t i) {
             const auto& f = faces[i];
-            if (f.mask && !(value == Color{}) && f.box.meets(box))
-                value = through(f.q, atlas, {from, to - from}, f.policy, value);
+            if (f.mask && f.box.meets(box))
+                value = through(f.q, atlas, segment, f.policy, value);
+            // Only complete occlusion makes all remaining intersections irrelevant.
+            return !(value == Color{});
         });
         return value;
     }

@@ -2,9 +2,11 @@
 
 ## Producer and host identity
 
+The installed source manifest uses LF on every host so its bytes match the string used to calculate the fingerprint. Product recording passes the identity through a generated file per target and configuration. This preserves literal pipe separators through nested Windows command shells, including Ninja post-build steps.
+
 Vortex::Core carries VORTEX_SOURCE_FINGERPRINT, VORTEX_VARIANT and VORTEX_TOOLCHAIN for source and installed builds. Use `vortex_identity(source variant)` in a provider or tool after selecting Core. The sorted SHA-256 manifest covers public headers, implementation, shaders, package scripts, the root build definition and the normative contract. A build tree also produces the manifest with VORTEX_INSTALL disabled. The hash identifies the input set, independently of a Git revision or checkout location.
 
-The variant records project version, public interface generation 1, binary layout generation 2, target platform, architecture, pointer width, compiler, selected ABI switches and engine features. These generation numbers start the compatibility record for this package. The ABI generation includes the extended effect pools. Increment it on incompatible layout changes. Never infer an earlier binary's origin from its name. Rebuild all static consumers together. A CPU host can choose CPU from a GPU-capable SDK. The producer's capability bits describe the SDK.
+The variant records project version, API and ABI generations, target platform, architecture, pointer width, compiler, selected ABI switches and engine features. ARCH-023 started the compatibility record at API 1 and ABI 2. The current build declares API 2 and ABI 5 in the root CMake file. Increment the ABI generation on incompatible layout changes. Never infer an earlier binary's origin from its name. Rebuild all static consumers together. A CPU host can choose CPU from a GPU-capable SDK. The producer's capability bits describe the SDK.
 
 Each installed static library has an adjacent .identity file with configuration, source, variant and archive SHA-256. Keep these records with the libraries when moving the prefix. `vortex_record_product(target dependencies...)` records local outputs and the named link inputs. Select dependencies using actual targets. A path embedded by a product to launch its own runtime remains the responsibility of that product.
 

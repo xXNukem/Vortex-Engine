@@ -2,6 +2,14 @@
 
 Vortex Core owns source data, clocks and transforms in `vortex/core/graphics/light.h`. Render owns visibility, coefficients and publication in `vortex/render/lighting.h`. Both work without SDL. The Perspective CPU and GPU backends consume the same published map. There is no dependency on a tool, level format, asset pack or gameplay policy.
 
+## Segment bounds on Windows
+
+For a visibility segment use component-wise minima and maxima of its two endpoints. The interpolation probe includes the existing endpoint tolerance. A zero-length extent is valid. An underestimated bound discards occluders before the intersection test.
+
+Point queries stop traversing both static and moving obstacles once all three transmission channels reach exactly zero. Further multiplicative attenuation cannot change this result. A partially transmissive or masked surface still permits the next intersection. Field updates and dependency collection always visit the complete set of candidates.
+
+With MSVC 19.52 x64 at /O2 the inlined expansion of a one-point box could read a stack slot before its first store. In the [ray lighting test](../tests/vortex/ray_lighting.cpp), direct sampling and sprite gain both traced (2,4,1) to (6,4,1). The latter obtained an upper Y below 4 and missed the post. Explicit endpoints give both queries the same bounds. The regression checks open and closed doors across 336 samples, including point, sprite, vertical and geometry queries with serial and parallel preparation. Sampling, attenuation, publication and the public interface are unchanged.
+
 ## Minimal external consumer
 
 Install the SDK, use `find_package(Vortex CONFIG REQUIRED COMPONENTS Core CPU)` and link `Vortex::CPU`. Rebuild all providers and hosts against the same headers and libraries. The source interface gained an optional virtual capability so mixing old provider binaries with these headers is unsafe. See [the standalone exposure client](../examples/inspect/exposure.cpp), [differential tests](../tests/vortex/lighting.cpp) and [Perspective](perspective.md).
