@@ -3,6 +3,7 @@
 #include <vortex/render/first_person/ray_lighting.h>
 
 #include "../render/first_person/planes/elevation_rows.h"
+#include "../render/first_person/regional_work.h"
 #include "vortex/gpu/diagnostics.h"
 #include "vortex/gpu/render_pass.h"
 #include "vortex/render/first_person/sprites/sprite_types.h"
@@ -27,6 +28,10 @@ struct SceneRenderer::Lighting {
 };
 
 SceneRenderer::SceneRenderer(SDL_GPUDevice* d, SDL_GPUTextureFormat f) : device(d), format(f) {}
+SceneRenderer::SceneRenderer(SDL_GPUDevice* d, SDL_GPUTextureFormat f, first_person::RenderWorkers& workers)
+    : SceneRenderer(d,f) {
+    regional = std::make_unique<vortex::detail::RegionalWork>(workers);
+}
 SceneRenderer::~SceneRenderer() {
     if(worldColor) SDL_ReleaseGPUTexture(device,worldColor);
     if(depth) SDL_ReleaseGPUTexture(device,depth);
@@ -225,14 +230,17 @@ bool SceneRenderer::renderWithRegions(const first_person::View& v,const first_pe
         return renderScene(v,style,atlas,resolve,context,{},{},settings,&groups,true,background,backdrop.full);
     }
     std::vector<Planes::Group> groups(atlas.tileCount());
+    const bool parallel=regional && regional->pool && p.height>=360 && !slots.empty();
+    if (parallel && !regional->project(v.camera,projection,layer.geometry))
+        return SDL_SetError("Regional projection failed");
     planes::RegionScratch scratch;
     std::vector<planes::RegionInterval> intervals;
     for (int y=0;!slots.empty() && y<p.height;++y) {
         if (p.height%2 && y==p.height/2) continue;
-        const auto row=planes::projectRow(v.camera,projection,y);
-        if (!row || !scratch.intervals(layer.geometry,*row,p.width,intervals))
+        const auto row=parallel ? regional->rows[y].projection : planes::projectRow(v.camera,projection,y);
+        if (!row || (!parallel && !scratch.intervals(layer.geometry,*row,p.width,intervals)))
             return SDL_SetError("Regional projection failed at row %d",y);
-        for (const auto& run:intervals) {
+        for (const auto& run:parallel ? regional->rows[y].intervals : intervals) {
             const auto& pair=slots[run.region];
             const auto id=row->ceiling ? pair.ceiling : pair.floor;
             auto& group=groups[id];
@@ -261,7 +269,9 @@ bool SceneRenderer::renderScene(const first_person::View& v,const first_person::
     }
     auto& wallPass = v.radiance ? lighting->walls : walls;
     auto& planePass = v.radiance ? lighting->planes : planes;
-    if (!wallPass.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
+    if (regional && regional->pool && groups && !elevated) {
+        if (!wallPass.prepareRanges(v,resolve,context,depths,style,maskedDepths,*regional->pool)) return false;
+    } else if (!wallPass.prepare(v, resolve, context, depths, style, maskedDepths)) return false;
     if (spritePass) {
         const sprites::Projection projection{width, height, v.planeAndSpriteFocal, p.eyeHeight, depths.data(),
                                              v.spriteReferenceHeight, v.light, v.lightField, v.radiance};

@@ -54,7 +54,7 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/VortexSourceManifest.txt"
     CONTENT "@vortex_manifest_body@" @ONLY NEWLINE_STYLE UNIX)
 # Source consumers need the same identity even when installation is disabled.
 vortex_toolchain_id(VORTEX_TOOLCHAIN)
-set(VORTEX_VARIANT "version=${PROJECT_VERSION}|api=2|abi=5|${VORTEX_TOOLCHAIN}|cpu=1")
+set(VORTEX_VARIANT "version=${PROJECT_VERSION}|api=2|abi=6|${VORTEX_TOOLCHAIN}|cpu=1")
 foreach(cap GPU FM SDL3)
     if(VORTEX_ENABLE_${cap})
         string(APPEND VORTEX_VARIANT "|${cap}=1")

@@ -3,7 +3,10 @@
 #include "vortex/render/first_person/vertical_spans.h"
 #include <SDL3/SDL_gpu.h>
 
+#include <memory>
 #include <vector>
+
+namespace vortex::detail { class WorkerPool; }
 
 namespace vortex::gpu {
 class Materials;
@@ -56,6 +59,14 @@ public:
 private:
     struct Column { float x, first, end, depth, top, rowsPerPixel, shade, texX, texY, rows, lightScale; };
     friend class SceneRenderer;
+    bool prepareRanges(const first_person::View&, ResolveWall, const void*, std::vector<double>&,
+                       const first_person::SceneStyle&, std::vector<WallDepthRun>&, vortex::detail::WorkerPool&);
+    bool prepareColumns(const first_person::View&, ResolveWall, const void*, std::vector<double>*, int, int);
+    bool prepareMasks(const first_person::View&, ResolveWall, const void*, const std::vector<double>&,
+                      const first_person::SceneStyle&, std::vector<WallDepthRun>&, int, int);
+    std::vector<std::unique_ptr<Walls>> batches_;
+    std::vector<WallDepthRun> runs_;
+    int firstColumn_ = 0;
     friend class SurfaceEffects;
     struct LitColumn { Column base; float face, u, inverseHeight; };
     std::vector<LitColumn> litColumns_;

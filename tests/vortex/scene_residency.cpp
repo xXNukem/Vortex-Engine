@@ -14,6 +14,7 @@
 #include <vortex/gpu/presenter.h>
 #include <vortex/gpu/scene_materials.h>
 #include <vortex/gpu/scene_renderer.h>
+#include <vortex/render/first_person/render_workers.h>
 #include <vortex/render/first_person/planes/grid_planes.h>
 #include <vortex/render/first_person/ray_lighting.h>
 #include <vortex/render/first_person/sprites/indexed_billboards.h>
@@ -33,7 +34,7 @@
 #include <vector>
 
 namespace {
-constexpr Uint32 downloadPixels = 8 * 2048;
+constexpr Uint32 downloadPixels = 641 * 361;
 
 bool softwareWindow() {
     auto* original = SDL_CreateWindow("Software fallback", 80, 60, 0);
@@ -585,6 +586,28 @@ bool absentSpriteSlot(SDL_GPUDevice* device) {
     return pass.updateImage(1,present);
 }
 
+bool cutoutUploads(SDL_GPUDevice* device) {
+    using namespace vortex;
+    sprites::Bank bank;
+    bank.images.push_back({{2,2,std::vector<Rgb>(4,{5,6,7})},1,2,{1,1,1,1}});
+    gpu::Sprites pass(device);
+    if (!pass.initialize(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,bank)) return false;
+    std::vector<double> opaque(32,16.);
+    sprites::Projection projection{32,32,16,4,opaque.data()};
+    std::vector<sprites::Instance> objects{{8,0,0,8,0}};
+    const auto prepare = [&](double depth) {
+        return pass.prepare({},projection,objects,{{16,0,32,depth}});
+    };
+    if (!prepare(7)) return false;
+    const auto full = pass.uploadBytes();
+    if (!prepare(9) || pass.uploadBytes() + 32*sizeof(Uint32) != full) return false;
+    // A tie still hides ordinary sprites. Surface impacts query the depth
+    // table even when the sprite plane lies in front of the masked wall.
+    if (!prepare(8) || pass.uploadBytes() + sizeof(Uint32) != full) return false;
+    objects.front().wallImpact = true;
+    return prepare(9) && pass.uploadBytes() >= full;
+}
+
 bool planeBoundary(SDL_GPUDevice* device,SDL_GPUTransferBuffer* transfer) {
     using namespace vortex;
     namespace fp=first_person;
@@ -870,6 +893,32 @@ bool maskedWalls(SDL_GPUDevice* device, SDL_GPUTransferBuffer* transfer) {
     };
     if (!frame() || pixels[10 * 32 + 10] != 0x0000ffff || pixels[20 * 32 + 10] != 0xff0000ff ||
         pixels[15 * 32 + 3] != 0x00ff00ff) return false;
+    // Uneven worker ranges, horizon skip, same-depth cutouts, resize,
+    // a failed draw and retry. Compare every channel to the CPU route.
+    for (unsigned count : {1u, 4u}) {
+        fp::RenderWorkers workers(count);
+        gpu::SceneRenderer parallel(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, workers);
+        auto bounded = style;
+        bounded.planes = nullptr;
+        auto wide = view;
+        const auto draw = [&] {
+            return atlas.renderCatalogWithRegions(parallel, wide, bounded, catalog, layerRegions, {1,0});
+        };
+        wide.projection = {641, 361, 1, 0, 1, 320, 4};
+        wide.planeAndSpriteFocal = 320;
+        auto validMask = mask;
+        mask.clear();
+        if (draw()) return false;
+        mask = validMask;
+        for (int height : {360, 361}) {
+            wide.projection.height = height;
+            for (double x : {3., 4., 8., 17.}) {
+                objects.front().x = x;
+                if (!fp::renderWithRegions(wide,bounded,layerRegions,pixels,buffers) || !draw() ||
+                    !compareFrame(device,parallel.colorTarget(),transfer,641,height,pixels)) return false;
+            }
+        }
+    }
     objects.front().x = 4;
     if (!frame() || pixels[20 * 32 + 10] != 0xff0000ff) return false;
     objects.front().x = 3;
@@ -1177,7 +1226,7 @@ int main(int argc,char** argv) {
         (overlayOnly || (absentSpriteSlot(device) && particleResidency(device,transfer) &&
          mappedPanorama(device,transfer) && gridAndBillboardScene(device,transfer) && preparedSpans(device,transfer) &&
          pairedTiles(device,transfer) && editedGridSlot(device,transfer) && materialPatches(device,transfer) &&
-         catalogPlayback(device,transfer) && planeBoundary(device,transfer) && regionalPlanes(device,transfer) && elevatedRegions(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
+         catalogPlayback(device,transfer) && cutoutUploads(device) && planeBoundary(device,transfer) && regionalPlanes(device,transfer) && elevatedRegions(device,transfer) && maskedWalls(device,transfer) && wallBoundary(device,transfer) && sceneUpdates(device,transfer)));
     if(!ok) std::fprintf(stderr,"%s\n",SDL_GetError());
     if(transfer) SDL_ReleaseGPUTransferBuffer(device,transfer);
     SDL_DestroyGPUDevice(device);

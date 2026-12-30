@@ -2,6 +2,7 @@
 #include <vortex/render/first_person/ray_lighting.h>
 
 #include "../worker_pool.h"
+#include "regional_work.h"
 #include "decals/decal_pass.h"
 #include "planes/plane_pass.h"
 #include "postprocess/fisheye_pass.h"
@@ -368,6 +369,16 @@ bool renderScene(const View& view, const SceneStyle& style, std::vector<std::uin
 }
 
 } // namespace
+
+// Internal GPU preparation ranges use the same per-thread ray scratch
+// as CPU rendering, never the single-caller StaticRayGrid scratch.
+bool visitWallRange(const View& view, ColumnVisitor visitor, void* context, int begin, int end)
+{
+    const auto visit = [&](int x, const RayHit& hit, const ProjectedColumn& column) {
+        return visitor(context, x, hit, column);
+    };
+    return walkColumns<false, true>(view, visit, {}, begin, end);
+}
 
 bool visitWallColumns(const View& view, ColumnVisitor visitor, void* context, Timing timing)
 {

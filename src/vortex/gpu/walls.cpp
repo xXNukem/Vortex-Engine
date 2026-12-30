@@ -1,5 +1,6 @@
 #include <vortex/gpu/walls.h>
 
+#include "../render/first_person/regional_work.h"
 #include "../render/first_person/walls/masked_walls.h"
 #include "prepared_shaders.h"
 #include "shader_setup.h"
@@ -11,6 +12,7 @@
 #include <vortex/gpu/materials.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -102,7 +104,7 @@ bool Walls::initializePipeline(SDL_GPUTextureFormat format, bool prepared, bool 
 // where a centre would cross a different texel boundary than the CPU sampler.
 void Walls::appendColumn(Column column,const ProjectedColumn& projected) {
     if (column.rows<=1) { columns_.push_back(column); return; }
-    auto& cache=sampling_[int(column.x)];
+    auto& cache=sampling_[int(column.x)-firstColumn_];
     const double height=projected.unclippedBottom-projected.unclippedTop;
     const int first=int(column.first),end=int(column.end),rows=int(column.rows);
     if (cache.top!=projected.unclippedTop || cache.height!=height ||
@@ -168,16 +170,25 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
     viewport_[0] = float(w);
     viewport_[1] = float(h);
     if (spriteColumnDepth) spriteColumnDepth->assign(w, INFINITY);
+    return prepareColumns(view,resolve,context,spriteColumnDepth,0,w);
+}
+
+bool Walls::prepareColumns(const first_person::View& view, ResolveWall resolve, const void* context,
+                           std::vector<double>* spriteColumnDepth, int begin, int end) {
+    const int h=view.projection.height;
     struct State { std::vector<double>* depths; Walls& walls; ResolveWall resolve; const void* context; int height; const first_person::View& view; };
     State state{spriteColumnDepth,*this,resolve,context,h,view};
-    return first_person::visitWallColumns(view, [](void* data,int x,const RayHit& hit,const ProjectedColumn& p) {
+    const auto emit = [](void* data,int x,const RayHit& hit,const ProjectedColumn& p) {
         auto& s = *static_cast<State*>(data);
         if (s.depths) (*s.depths)[x] = hit.distance;
         const auto first = float(wall_detail::coverageEdge(p.unclippedTop, s.height));
         const auto end = float(wall_detail::coverageEdge(p.unclippedBottom, s.height));
         if (first >= end) return true;
         return s.walls.appendWall(s.view, x, hit, p, s.resolve(s.context, hit), int(first), int(end));
-    }, &state);
+    };
+    if (begin == 0 && end == view.projection.width)
+        return first_person::visitWallColumns(view,emit,&state);
+    return first_person::visitWallRange(view,emit,&state,begin,end);
 }
 
 bool Walls::appendWall(const first_person::View& view, int x, const RayHit& hit,
@@ -205,6 +216,12 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
                     std::vector<WallDepthRun>& coverage) {
     coverage.clear();
     if (!prepare(view, resolve, context, &opaque)) return false;
+    return prepareMasks(view,resolve,context,opaque,style,coverage,0,view.projection.width);
+}
+
+bool Walls::prepareMasks(const first_person::View& view, ResolveWall resolve, const void* context,
+                         const std::vector<double>& opaque, const first_person::SceneStyle& style,
+                         std::vector<WallDepthRun>& coverage, int begin, int end) {
     const auto opaqueCount = columns_.size();
     const auto emit = [&](int x, const RayHit& hit, const ProjectedColumn& p,
                           const first_person::WallSample& sample, const std::vector<first_person::VerticalSpan>& runs) {
@@ -216,12 +233,49 @@ bool Walls::prepare(const first_person::View& view, ResolveWall resolve, const v
         }
         return true;
     };
-    if (!wall_detail::visitMasked(view, style, opaque, 0, view.projection.width, emit))
+    if (!wall_detail::visitMasked(view, style, opaque, begin, end, emit))
         return SDL_SetError("Invalid masked wall material or atlas column");
 
     // Visible runs are strictly nearer in double precision. Draw them first
     // so a D32 rounding tie cannot give the opaque background precedence.
     if (!coverage.empty()) std::rotate(columns_.begin(), columns_.begin() + opaqueCount, columns_.end());
+    return true;
+}
+
+bool Walls::prepareRanges(const first_person::View& view, ResolveWall resolve, const void* context,
+                          std::vector<double>& opaque, const first_person::SceneStyle& style,
+                          std::vector<WallDepthRun>& coverage, vortex::detail::WorkerPool& pool) {
+    const int width=view.projection.width;
+    if (width<640 || pool.threadCount()<2 || view.radiance || lit_ || !resolve || prepared_)
+        return prepare(view,resolve,context,opaque,style,coverage);
+    const auto count=std::min(pool.threadCount(),unsigned(width/128));
+    while (batches_.size()<count) batches_.push_back(std::make_unique<Walls>(nullptr));
+    std::atomic<bool> valid{true};
+    opaque.assign(width,INFINITY);
+    viewport_[0]=float(width);
+    viewport_[1]=float(view.projection.height);
+    vortex::detail::forRanges(&pool,count,1,[&](std::size_t begin,std::size_t end) {
+        for (auto i=begin;i<end;++i) {
+            const int first=int(i*width/count), past=int((i+1)*width/count);
+            auto& pass=*batches_[i];
+            pass.columns_.clear();
+            pass.runs_.clear();
+            pass.firstColumn_=first;
+            pass.sampling_.resize(past-first);
+            pass.columns_.reserve(past-first);
+            if (!pass.prepareColumns(view,resolve,context,&opaque,first,past) ||
+                !pass.prepareMasks(view,resolve,context,opaque,style,pass.runs_,first,past)) valid=false;
+        }
+    });
+    // Preserve masked-before-opaque depth ties within each disjoint column.
+    columns_.clear();
+    coverage.clear();
+    if (!valid) return SDL_SetError("Invalid regional wall batch");
+    for (unsigned i=0;i<count;++i) {
+        const auto& pass=*batches_[i];
+        columns_.insert(columns_.end(),pass.columns_.begin(),pass.columns_.end());
+        coverage.insert(coverage.end(),pass.runs_.begin(),pass.runs_.end());
+    }
     return true;
 }
 

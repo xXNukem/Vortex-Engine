@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-namespace vortex::detail { class WorkerPool; }
+namespace vortex::detail { class WorkerPool; struct RegionalWork; }
 namespace vortex::lighting { class Field; }
 namespace vortex::perspective { struct Frame; }
 
@@ -61,6 +61,7 @@ public:
                               std::size_t atlasSize);
 
 private:
+    friend struct vortex::detail::RegionalWork;
     friend struct vortex::perspective::Frame;
     friend class vortex::lighting::Field;
     std::unique_ptr<detail::WorkerPool> pool_;

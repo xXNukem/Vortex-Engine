@@ -1,5 +1,13 @@
 # GPU-002 wall pass
 
+## Parallel regional preparation
+
+The optional three-argument GPU SceneRenderer constructor borrows a RenderWorkers instance for the renderer's lifetime. Provide exclusive access to that pool during each draw and immutable, concurrency-safe callbacks. The original constructor keeps serial preparation. A single worker, small views and elevated geometry keep the serial paths where applicable. Rebuild consumers with ABI 6 because the private GPU pass layouts changed.
+
+For flat regions, Render computes scanline intervals with per-lane scratch and visits contiguous wall column ranges through the existing raycaster. GPU groups projected spans in screen order and merges disjoint column batches with masked runs first within each column. Only the calling thread accesses the device. Preparation joins before upload. A failed batch returns false and the next call prepares fresh results. Cached storage is released with the renderer.
+
+See `src/vortex/render/first_person/regional_work.h`, `src/vortex/gpu/scene_renderer.cpp` and `src/vortex/gpu/walls.cpp`. The maskedWalls case in `tests/vortex/scene_residency.cpp` compares full frames with CPU rendering using one and four workers, odd and even heights, invalid masks and retry.
+
 Elevated walls use clipped opaque and binary runs in the existing scene pass. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
 
 Build GPU-001 with GPU enabled in Release. Run the existing demo with

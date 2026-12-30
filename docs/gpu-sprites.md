@@ -1,5 +1,11 @@
 # GPU-004 sprites and transparency
 
+## Reusing indexed images
+
+Use `sprites::IndexedImageCache` when independent source frames or palettes can share equal-size image slots. The application keys each handle, selects the source and palette and calls beginFrame after the previous draw. The cache owns the Bank, protects slots used this frame and replaces the oldest matching slot via Bank::editImage. A handle carries a publication token so eviction or reset cannot alias new content. Resolve again after every beginFrame. Keep fixed slot identities for authored catalogs and use explicit Bank edits for changes to a known entry. See the leases case in `tests/vortex/scene_resources.cpp`.
+
+GPU Sprites retains the depth ranks and allocates a masked row table only where a cutout could occlude a projected sprite passing the opaque column limit. Equal depths keep their normal tie handling. Wall impact queries and unbounded projections retain full coverage. The cutoutUploads and maskedWalls cases in `tests/vortex/scene_residency.cpp` verify payload size and pixels.
+
 In elevated scenes sprites also test the accumulated D32 scene depth. See [variable-height regional scenes](variable-heights.md) for the public inputs, lifetime and tests.
 
 Build the standalone engine in Release with VORTEX_ENABLE_GPU enabled.

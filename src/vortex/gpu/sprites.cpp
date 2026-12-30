@@ -84,7 +84,7 @@ struct Sprites::State {
     std::vector<PlaneTile> slots;
     std::vector<Uint8> mask;
     std::vector<Word> words;
-    std::vector<double> depths;
+    std::vector<double> depths, farthest;
     std::vector<Projected> projected;
     std::vector<Draw> draws;
     std::vector<std::vector<Word>> bins;
@@ -293,11 +293,27 @@ bool Sprites::prepare(const CameraPose& camera, const sprites::Projection& p,
     // visible cutouts need a row table, indexed by a nonzero word offset.
     s.frame[3] = 0;
     if (!runs.empty()) {
+        // A cutout needs a per-row table only if it can hide a sprite
+        // that would pass the opaque column. Impact decals use different
+        // rank rules and must retain the complete wall depth table.
+        auto& farthest=s.farthest;
+        farthest.clear();
+        if (p.columnDepthLimit && std::none_of(s.projected.begin(),s.projected.end(),
+                [](const auto& pr) { return pr.object->wallImpact; })) {
+            farthest.resize(p.width);
+            for (const auto& pr : s.projected) {
+                for (int x=pr.bounds.x0; x<pr.bounds.x1; ++x) {
+                    if (pr.rect.depth < p.columnDepthLimit[x])
+                        farthest[x]=std::max(farthest[x],pr.rect.depth);
+                }
+            }
+        }
         s.frame[3] = Word(p.width);
         s.words.resize(2 * std::size_t(p.width));
         for (const auto& run : runs) {
             const auto entry = std::size_t(p.width) + run.x;
             if (!s.words[entry]) {
+                if (!farthest.empty() && run.distance > farthest[run.x]) continue;
                 if (s.words.size() + p.height > UINT32_MAX / sizeof(Word))
                     return SDL_SetError("Masked wall depth table exceeds buffer limit");
                 s.words[entry] = Word(s.words.size());

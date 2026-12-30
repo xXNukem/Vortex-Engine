@@ -2,6 +2,7 @@
 
 #include <vortex/core/graphics/texture_animation.h>
 #include <vortex/render/first_person/sprites/image_animation.h>
+#include <vortex/render/first_person/sprites/indexed_image_cache.h>
 #include <vortex/render/first_person/walls/wall_catalog.h>
 
 #include <array>
@@ -22,6 +23,33 @@ using namespace vortex::sprites;
 using vortex_test::check;
 using vortex_test::reject;
 
+
+void leases() {
+    IndexedImageCache cache;
+    IndexedImageCache::Handle a, b, c, wide;
+    std::array<Rgb,256> colors{};
+    std::uint8_t data[]{1,2};
+    int reads = 0;
+    const auto source = [&](int width) {
+        ++reads;
+        return IndexedImageSource{{data,2,width,1},width,1};
+    };
+    const auto one = [&] { return source(1); };
+    check(cache.resolve(a,colors,one)==0 && cache.resolve(b,colors,one)==1, "live slot evicted");
+    cache.beginFrame();
+    check(cache.resolve(a,colors,one)==0 && reads==2, "resident image decoded twice");
+    cache.beginFrame();
+    const auto untouched = cache.bank().imageRevision(0);
+    check(cache.resolve(c,colors,one)==1 && cache.bank().imageRevision(0)==untouched, "LRU revision");
+    check(cache.resolve(b,colors,one)==0 && reads==4, "stale handle after replacement");
+    cache.beginFrame();
+    check(cache.resolve(wide,colors,[&] { return source(2); })==2, "incompatible rectangle reused");
+    const auto rev = cache.bank().version.value;
+    reject([&] { cache.resolve(a,colors,[] { return IndexedImageSource{}; }); });
+    check(cache.bank().version.value==rev, "invalid source changed residency");
+    cache.clear();
+    check(cache.resolve(a,colors,one)==0 && cache.resolve(b,colors,one)==1, "clear reused a token");
+}
 
 void slots() {
     using Id=std::optional<int>;
@@ -212,6 +240,7 @@ void spritesAndPlayback() {
 
 int main() {
     try {
+        leases();
         slots();
         indexedCatalog();
         wallResources();

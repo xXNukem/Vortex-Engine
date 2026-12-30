@@ -12,6 +12,9 @@
 #include <utility>
 #include <vector>
 
+namespace vortex::detail { struct RegionalWork; }
+namespace vortex::first_person { class RenderWorkers; }
+
 namespace vortex::gpu {
 // Optional ordered world pass. Device outlives this render-thread owner.
 // Inputs are borrowed during render. colorTarget remains owned here until
@@ -19,6 +22,12 @@ namespace vortex::gpu {
 class SceneRenderer {
 public:
     SceneRenderer(SDL_GPUDevice* device, SDL_GPUTextureFormat format);
+    // Optional parallel preparation of flat regional scenes. Workers must
+    // outlive this renderer. Lend the pool exclusively for each synchronous
+    // draw. Wall, mask and lighting callbacks must support concurrent reads
+    // of stable inputs. All GPU commands stay on the calling thread.
+    // See docs/gpu-walls.md and tests/vortex/scene_residency.cpp.
+    SceneRenderer(SDL_GPUDevice*, SDL_GPUTextureFormat, first_person::RenderWorkers&);
     ~SceneRenderer();
     // Initializes base passes. A scene providing decals initializes paint on demand;
     // failure leaves base passes usable and the next request retries.
@@ -54,6 +63,7 @@ private:
     bool prepareLayers(const first_person::SceneStyle&);
     SDL_GPUDevice* device;
     SDL_GPUTextureFormat format;
+    std::unique_ptr<vortex::detail::RegionalWork> regional;
     struct Lighting;
     std::unique_ptr<Lighting> lighting;
     Walls walls{device};
