@@ -5,6 +5,7 @@
 #include <vortex/render/first_person/perspective.h>
 
 #include <memory>
+#include <initializer_list>
 #include <vector>
 
 namespace vortex::perspective {
@@ -29,6 +30,17 @@ public:
     void reset(Catalog&, std::size_t capacity, std::vector<decals::Material>);
     void append(Catalog&, Batch&, const std::vector<effects::Decal>&, const Camera&,
                 PaintClip clip = nullptr, const void* context = nullptr, PaintCrop crop = nullptr);
+    struct Window {
+        PaintCrop crop;
+        const void* context;
+    };
+    // Emit in window order, then mark order, publishing all dirty tiles once.
+    // The mask and clipContext are shared across windows. A null crop selects
+    // the whole receiver. Callbacks are synchronous and borrow their context.
+    // See tests/vortex/stepped_column.cpp for disjoint and overlapping windows.
+    void appendWindows(Catalog&, Batch&, const std::vector<effects::Decal>&, const Camera&,
+                       std::initializer_list<Window>, PaintClip clip = nullptr,
+                       const void* clipContext = nullptr);
 private:
     struct Slot {
         std::weak_ptr<effects::StainLayer> source;

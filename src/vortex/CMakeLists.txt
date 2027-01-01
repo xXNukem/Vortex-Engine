@@ -74,7 +74,7 @@ if(VORTEX_ENABLE_FM)
 endif()
 
 if(VORTEX_ENABLE_SDL3 AND TARGET SDL3::SDL3)
-    add_library(vortex_presentation_sdl STATIC platform/sdl_presentation.cpp)
+    add_library(vortex_presentation_sdl STATIC platform/sdl_presentation.cpp platform/frame_layers.cpp)
     add_library(Vortex::PresentationSDL ALIAS vortex_presentation_sdl)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         enable_language(OBJCXX)

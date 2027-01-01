@@ -193,6 +193,29 @@ inline bool composeIndexed(const IndexedMaterial& material,int pitch,IndexedRect
                            std::uint32_t* destination,int width,int height,int dstPitch,IndexedRect dst,
                            IndexedSampling sampling,bool flipX,bool flipY,float columnScale,bool columnMajor) {
     if(!material.palette) return false;
+    // Invert the Ratio sampler once per source column for magnified, keyed
+    // sheets. The first destination texel sampling i is ceil(i * dst / src).
+    // Only the vertical bounds may be clipped in this path.
+    if (sampling == IndexedSampling::Ratio && !flipX && !flipY && !columnMajor &&
+        columnScale == 0 && !material.translation && material.indices && destination &&
+        src.x == 0 && src.y == 0 && src.width == material.width && src.height == material.height &&
+        src.width > 0 && src.width <= 128 && src.height > 0 && pitch >= src.width &&
+        dst.width >= 2 * src.width && dst.height >= src.height && dst.x >= 0 &&
+        width >= dst.width && dst.x <= width - dst.width && height >= 0 && dstPitch >= width) {
+        std::array<int, 129> edge;
+        for (int i = 0; i <= src.width; ++i)
+            edge[i] = int((std::int64_t(i) * dst.width + src.width - 1) / src.width);
+        const int bottom = int(std::min<std::int64_t>(height, std::int64_t(dst.y) + dst.height));
+        for (int y = std::max(0, dst.y); y < bottom; ++y) {
+            const auto row = (std::int64_t(y) - dst.y) * src.height / dst.height;
+            const auto* in = material.indices + row * pitch;
+            auto* out = destination + std::size_t(y) * dstPitch + dst.x;
+            for (int i = 0; i < src.width; ++i)
+                if (in[i] != material.key)
+                    std::fill(out + edge[i], out + edge[i + 1], material.palette[in[i]]);
+        }
+        return true;
+    }
     return detail::visitIndexed(material.indices,material.width,material.height,pitch,src,
         destination,width,height,dstPitch,dst,sampling,{flipX,flipY,nullptr,columnScale,columnMajor},
         [&](std::uint32_t& out,std::uint8_t index) {

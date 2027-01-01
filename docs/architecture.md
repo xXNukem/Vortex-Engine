@@ -30,6 +30,42 @@ Core executes [opening groups](../include/vortex/core/geometry/opening_groups.h)
 
 [Frame sequences](../include/vortex/core/frame_sequence.h) execute native phase transitions, elapsed-time playback and ordered timed tracks. [Spatial lighting](../include/vortex/core/graphics/indexed_light_grid.h) applies bounded emitters to a pitched index plane or queries a sector's first contributing emitter. Tables, colors, thresholds and resulting game events belong to the caller. The portable [simulation tests](../tests/vortex/simulation_mechanisms.cpp) exercise these APIs without either game or SDL.
 
+## Stepped views, frame layers and event state
+
+[SteppedColumn](../include/vortex/render/first_person/raycast/stepped_column.h) advances
+a discrete grid ray and clips four bands per cell. Supply a distance metric and
+signed height numerators, then convert the visible bands to material spans.
+[ColumnBillboards](../include/vortex/render/first_person/sprites/column_billboard.h)
+clips masked images against the resulting openings. Both paths use the same
+column-major RGBA data from `appendTextureColumns`. A `SpanBatch` can go to
+`RenderWorkers::composeVerticalSpans` or [ColumnTarget](../include/vortex/gpu/column_target.h).
+The latter owns the offscreen target, material upload and readback. The caller
+keeps the device alive until the target is destroyed.
+
+For perspective scenes, [GridOrder](../include/vortex/render/first_person/raycast/grid_order.h)
+keeps a deterministic submission order within a caller-selected block.
+`PaintAtlas::appendWindows` emits multiple crops of the same simulation layers
+in one revision. Supply each crop in normalized tile coordinates and retain
+the same stain identity while changing the visible region.
+
+[FrameLayers](../include/vortex/platform/frame_layers.h) wraps a borrowed GPU
+color texture and an owned alpha overlay. Drop the wrappers before replacing the
+producer texture or releasing its renderer. Use `OutputExtent` to replay the
+draw queue on a GPU resize. Callbacks may run twice and must leave game state
+unchanged. The host presents the final frame.
+
+[EventState](../include/vortex/input/event_state.h) records routed SDL events
+at the simulation cursor. It complements window focus and capture in `SDLInput`.
+Device polling is explicit because it can observe later events in the same
+batch. The host chooses the active device and bindings.
+
+The independent C++17 clients in [stepped_column.cpp](../tests/vortex/stepped_column.cpp),
+[column_target.cpp](../tests/vortex/column_target.cpp) and
+[event_state.cpp](../tests/vortex/event_state.cpp) exercise these paths with
+synthetic inputs. They link against CPU, GPU with optional PresentationSDL,
+and InputSDL respectively. Define `TEST_FRAME_LAYERS` with SDL 3.4 or newer
+to include the shared-renderer test.
+
 ## Rendering data flow
 
 ```text

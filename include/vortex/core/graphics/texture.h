@@ -15,6 +15,28 @@ struct Texture {
     std::vector<Rgb> pixels; // Row-major RGB.
 };
 
+// Append a row-major texture as opaque 0xRRGGBBAA columns for vertical
+// spans. Returns its base in pixels. The caller exclusively owns the atlas
+// and may append empty placeholders. Invalid shapes or 32-bit address
+// overflow throw before modification. See tests/vortex/stepped_column.cpp.
+inline std::uint32_t appendTextureColumns(std::vector<std::uint32_t>& atlas, const Texture& texture) {
+    const auto count = texture.pixels.size();
+    if (texture.width < 0 || texture.height < 0 || std::uint64_t(texture.width) * texture.height != count)
+        throw std::invalid_argument("Invalid texture dimensions");
+    if (count > UINT32_MAX || atlas.size() > UINT32_MAX - count)
+        throw std::length_error("Column atlas exceeds span offsets");
+    const auto base = std::uint32_t(atlas.size());
+    if (!count) return base;
+    atlas.resize(base + count);
+    auto* out = atlas.data() + base;
+    for (int x = 0; x < texture.width; ++x)
+        for (int y = 0; y < texture.height; ++y) {
+            const auto c = texture.pixels[std::size_t(y) * texture.width + x];
+            *out++ = packOpaqueRgb(c.r, c.g, c.b);
+        }
+    return base;
+}
+
 // Dimensions and strides describe a borrowed index plane; the host validates
 // its storage. Each output pixel uses floor(x*sourceWidth/destWidth) and
 // floor(y*sourceHeight/destHeight), independently of the RGB palette.

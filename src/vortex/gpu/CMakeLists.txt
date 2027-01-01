@@ -7,7 +7,7 @@ target_include_directories(vortex_gpu PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../include>"
     "$<INSTALL_INTERFACE:include>")
 
-target_sources(vortex_gpu PRIVATE perspective.cpp texture_upload.cpp overlay_pass.cpp prepared_span_scene.cpp scene_renderer.cpp walls.cpp planes.cpp sprites.cpp materials.cpp surface_effects.cpp postprocess.cpp)
+target_sources(vortex_gpu PRIVATE column_target.cpp perspective.cpp texture_upload.cpp overlay_pass.cpp prepared_span_scene.cpp scene_renderer.cpp walls.cpp planes.cpp sprites.cpp materials.cpp surface_effects.cpp postprocess.cpp)
 target_link_libraries(vortex_gpu PUBLIC Vortex::CPU)
 # The indexed resolve and the RGBA passes share both material responses.
 set(response_source "${CMAKE_CURRENT_SOURCE_DIR}/light_response.inc")
