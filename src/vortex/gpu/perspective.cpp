@@ -194,7 +194,8 @@ bool Perspective::render(const Camera& camera,const Catalog& catalog,std::uint64
         z.store_op=SDL_GPU_STOREOP_DONT_CARE;
         const View view{pack(camera.eye,Camera::nearDepth),pack(camera.forward),
                         pack(camera.right*(2*camera.focal/camera.width)),pack(camera.up*(2*camera.focal/camera.height)),
-                        {tint.hover,tint.selected,tint.lighting?(tint.lighting->energyOnly?2u:1u):0u,catalog.overlayStart}};
+                        {tint.hover,tint.selected,(tint.lighting?(tint.lighting->energyOnly?2u:1u):0u) |
+                         (catalog.fixedTexel12?4u:0u),catalog.overlayStart}};
         SDL_PushGPUVertexUniformData(cmd,0,&view,sizeof(view));
         return recordRenderPass(cmd,targetInfo,&z,[&](auto* pass) {
             SDL_BindGPUGraphicsPipeline(pass,s.program);

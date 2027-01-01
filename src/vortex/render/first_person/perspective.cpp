@@ -37,8 +37,11 @@ Tile Catalog::appendSelection(const Texture& t, const std::vector<std::uint8_t>&
 }
 std::uint32_t Catalog::sample(Tile t,double u,double v) const {
     if (!t.width) return t.start;
-    const auto texel=[](double x,std::uint32_t n){
-        return std::min(n-1,std::uint32_t((x-std::floor(x))*n));
+    const auto texel=[this](double x,std::uint32_t n){
+        const auto local=(x-std::floor(x))*n;
+        if (!fixedTexel12) return std::min(n-1,std::uint32_t(local));
+        const double fixed=std::floor(local*4096.+.5)/4096.;
+        return fixed>=n ? 0u : std::uint32_t(fixed);
     };
     return rgba[t.start+texel(v,t.height)*t.width+texel(u,t.width)];
 }
@@ -95,9 +98,30 @@ void raster(Frame& frame,const Camera& camera,const Catalog& catalog,Tile tile,s
     const int right=int(std::clamp(std::max({p.x,q.x,r.x})+1,0.,camera.width));
     const int top=int(std::clamp(std::min({p.y,q.y,r.y}),0.,camera.height));
     const int bottom=int(std::clamp(std::max({p.y,q.y,r.y})+1,0.,camera.height));
+    // A clipped edge near the eye can span the whole screen while its
+    // triangle covers only a thin wedge. Intersect the three clockwise
+    // half-spaces per row before the unchanged barycentric coverage test.
+    // Keep an extra pixel and include the coverage epsilon and roundoff in
+    // each determinant. Small boxes are cheaper to visit directly.
+    const double extent=std::max({camera.width,camera.height,std::abs(p.x),std::abs(p.y),
+                                  std::abs(q.x),std::abs(q.y),std::abs(r.x),std::abs(r.y)});
+    const double slack=-area*1.00001e-10+64*std::numeric_limits<double>::epsilon()*extent*extent;
     for (int y=std::max(top,first);y<std::min(last,bottom);++y) {
-        auto i=std::size_t(y)*int(camera.width)+left;
-        for (int x=left;x<right;++x,++i) {
+        int begin=left,end=right;
+        if (right-left>=64 && std::isfinite(slack)) {
+            const auto trim=[&](Vector from,Vector to) {
+                const double dy=to.y-from.y;
+                if (dy==0.) return;
+                const double limit=from.x+((to.x-from.x)*(y+.5-from.y)-slack)/dy;
+                if (dy>0 && limit>begin+1) begin=int(std::min(camera.width,limit-1));
+                if (dy<0 && limit<end-2) end=int(std::max(0.,limit+2));
+            };
+            trim(p,q);
+            trim(q,r);
+            trim(r,p);
+        }
+        auto i=std::size_t(y)*int(camera.width)+begin;
+        for (int x=begin;x<end;++x,++i) {
             const double s=((x+.5-p.x)*(r.y-p.y)-(y+.5-p.y)*(r.x-p.x))/area;
             const double t=((y+.5-p.y)*(q.x-p.x)-(x+.5-p.x)*(q.y-p.y))/area;
             if (s< -1e-10 || t< -1e-10 || s+t>1.0000000001) continue;

@@ -31,6 +31,10 @@ struct Catalog {
     std::uint32_t overlayStart = UINT32_MAX;
     // Bump after changing only the tile descriptors of a published batch.
     std::uint64_t selectionRevision{};
+    // Optional repeat-nearest convention shared by tracing, CPU and GPU.
+    // Round fractional texel coordinates to 12 bits before choosing the
+    // texel. Exact boundaries belong to the next texel, including wrap.
+    bool fixedTexel12{};
     Tile append(const Texture&,const std::vector<std::uint8_t>& mask={});
     // Mask RGB independently of opacity for inspecting selected texels.
     // Null selects all. An empty selection selects black. An empty opacity mask means opaque.

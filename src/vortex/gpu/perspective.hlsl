@@ -32,9 +32,10 @@ Out vs(Quad q,uint i:SV_VertexID) {
     output.uv=float2(p.w,q.v[j]);
     output.tile=q.tile;
     output.st=float2(j==1u || j==2u?1.0:0.0,j>=2u?1.0:0.0);
-    output.light=uint2(q.face,view.tags.z);
+    output.light=uint2(q.face,view.tags.z&3u);
     output.tile.w=q.tile.w==0?0:q.tile.w==view.tags.y?2:q.tile.w==view.tags.x?1:0;
     if(q.tile.y!=0u && q.tile.x>=view.tags.w) output.tile.w|=4u;
+    if((view.tags.z&4u)!=0u) output.tile.w|=8u;
     return output;
 }
 float3 unpackLight(uint w) {
@@ -60,7 +61,13 @@ float4 fs(Out input):SV_Target {
     uint c=input.tile.x;
     if(input.tile.y!=0) {
         uint2 size=input.tile.yz;
-        uint2 xy=min(uint2((input.uv-floor(input.uv))*float2(size)),size-1u);
+        float2 local=(input.uv-floor(input.uv))*float2(size);
+        uint2 xy=min(uint2(local),size-1u);
+        if ((input.tile.w&8u)!=0u) {
+            xy=uint2(floor(local*4096.0+0.5)/4096.0);
+            if(xy.x>=size.x) xy.x=0u;
+            if(xy.y>=size.y) xy.y=0u;
+        }
         uint index=c+xy.y*size.x+xy.x;
 #if defined(__METAL_VERSION__) || defined(__spirv__)
         c=words[index];

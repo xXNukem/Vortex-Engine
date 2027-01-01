@@ -12,6 +12,15 @@ int main() {
     const Camera front({},0,0,101,101,50);
     const Quad face{{Vertex{{2,1,-1}},Vertex{{2,-1,-1}},Vertex{{2,-1,1}},Vertex{{2,1,1}}},{0xcc8822ff},1};
     Catalog atlas;
+    Catalog repeated;
+    repeated.rgba={0x111111ff,0x444444ff};
+    const Tile pair{0,2,1};
+    if (repeated.sample(pair,.5-1e-8,0)!=repeated.rgba[0]) return 8;
+    repeated.fixedTexel12=true;
+    if (repeated.sample(pair,.5-1e-8,0)!=repeated.rgba[1] ||
+        repeated.sample(pair,-1e-8,0)!=repeated.rgba[0] ||
+        repeated.sample(pair,-.0001,0)!=repeated.rgba[1] ||
+        repeated.sample(pair,-.5001,0)!=repeated.rgba[0]) return 9;
     Quad masked=face;
     masked.tile=atlas.append({1,1,{{255,255,255}}},{0});
     for (auto& p:masked.corners) p.position.x=1;
@@ -44,6 +53,21 @@ int main() {
     trace(overlapping,atlas,front.ray({50.5,50.5}),hits);
     if (hits.size()!=2 || hits[0].depth!=hits[1].depth || hits[0].orderDepth>=hits[1].orderDepth ||
         !frame.render(front,atlas,{},overlapping) || frame.rgba[5100]!=face.tile.start) return 6;
+    // A pitched surface straddles the eye. Compare every sample after
+    // near clipping and row culling to independent ray/triangle hits.
+    const Camera slanted({0,0,0},.2,.3,187,115,93);
+    const Quad floorQuad{{Vertex{{-1.1,-3.3,-1.7}},Vertex{{7.1,-3.3,-1.7}},
+                          Vertex{{7.1,2.1,-1.7}},Vertex{{-1.1,2.1,-1.7}}},{0x1605ffff},23};
+    const Batch clipped{floorQuad};
+    if (!frame.render(slanted,atlas,clipped,{})) return 10;
+    int count=0;
+    for (int y=0;y<115;++y) for(int x=0;x<187;++x) {
+        hits.clear();
+        trace(clipped,atlas,slanted.ray({x+.5,y+.5}),hits);
+        if (!hits.empty()) ++count;
+        if ((frame.rgba[y*187+x]==floorQuad.tile.start)!=!hits.empty()) return 11;
+    }
+    if (!count || count==187*115) return 12;
     using namespace vortex::world;
     Trial trial{"Test path",8,{{Change::entity,7,0,{.71,3}}}};
     trial.write("geometry.trial");

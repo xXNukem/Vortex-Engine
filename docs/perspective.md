@@ -145,3 +145,11 @@ upload or image replacement forces a complete refresh on the next draw.
 See the installed room example, `gore_v8_regressions.cpp` for scaled trajectories,
 texel equivalence, local axes, live cropping and resource reuse, and
 `perspective.cpp` in the tests for coverage and the common triangle edge.
+
+## Precision and candidate selection
+
+Set `perspective::Catalog::fixedTexel12` to round fractional texel coordinates to 12 bits before repeat-nearest selection. This applies to CPU rendering, picking and the GPU fragment pass. A rounded endpoint wraps to zero. The default retains continuous coordinates. Recompile consumers and libraries together after changing SDK headers. This convention stabilizes exact texel boundaries across processors. Edge coverage and interpolation at grazing angles can still differ.
+
+Large projected triangles use conservative row bounds on the CPU. The final barycentric and depth tests are unchanged. `first_person::GridVisibility` in `raycast/grid_visibility.h` enumerates conservative candidates for rectangular cells from a single eye. Emit the blocking surfaces from the visited side. The predicate must allow every boundary with any opening. Do not reuse the candidate set for displaced origins or indirect visibility. The CPU test compares candidates with independent rays. For a discrete projection, `raycast/stepped_grid.h` offers a caller-bounded, truncating fixed-point traversal and wrapped column intervals. Choose the grid rules at the call site.
+
+For finite segment tests in a grid, `vortex/effects/grid_ray.h` offers `effects::GridCast`. It accepts a synchronous lookup of open vertical ranges. Submit actor cylinders and the desired masks to resolve the nearest hit, with solid contact winning ties. Coordinates use positive Z up. State and query lifetimes are independent of any render batches. See `tests/vortex/grid_ray.cpp` for a standalone example.
